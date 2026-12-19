@@ -1,5 +1,5 @@
 /**
- * Shared v2.3 Concept-Matched Scene Specification:
+ * Shared v2.4 Concept-Matched Scene Specification:
  * Camera presets (starting with [1] Concept Key-Art View), balanced HDR lighting regimes,
  * 30-texture PBR material palette, 294-mesh glTF binder, gyroscope kinematics,
  * 40 branching 3D jagged electrical lightning filaments, and 84-cell sunken-pit physics layout.
@@ -111,11 +111,13 @@ export const LIGHTING_REGIMES = Object.freeze( {
 	},
 } );
 
-export function createChronosMaterialPalette( THREE, textures ) {
+export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 
-	const v2 = ( x, y ) => new THREE.Vector2( x, y );
+	// D3D12 BuiltinPipelines samples DataTextures at mip 0; gentle normal-scale damping prevents 4K sub-pixel normal shimmer
+	const ns = options.isWebGL === false ? 0.62 : 1.0;
+	const v2 = ( x, y ) => new THREE.Vector2( x * ns, y * ns );
 
-	// Wet polished dark-slate basalt stone (dielectric wet stone, metalness 0.18 so diffuse stone texture stays rich)
+	// Wet polished dark-slate basalt stone (dielectric wet stone, roughness 0.15 for crisp DXR 1.1 floor reflections)
 	const basaltFloor = new THREE.MeshStandardMaterial( {
 		name: 'BasaltFloorPBR',
 		color: 0xd8e2ec,
@@ -124,7 +126,7 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		normalScale: v2( 0.72, 0.72 ),
 		roughnessMap: textures.basaltRoughness,
 		metalnessMap: textures.basaltMetalness,
-		roughness: 0.17,
+		roughness: 0.15,
 		metalness: 0.18,
 	} );
 
