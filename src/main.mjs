@@ -1,10 +1,10 @@
 /**
- * Chronos Resonator v2 — Runtime Bootstrap, 3-Tier Auto-Detection & HUD Controller.
+ * Chronos Resonator v2.4 — Runtime Bootstrap, 3-Tier Auto-Detection & HUD Controller.
  */
 
 import { isNativeGpuSupported } from '@casimir-gpu/gpu';
 import { isCasimirRuntime } from '@casimir-gpu/sdk';
-import { decodeRawTextureSet } from './texture-decode.mjs';
+import { decodeRawTextureSet } from './texture-decode.mjs?v=2.4.0';
 
 const canvas = document.getElementById( 'viewport' );
 const bootOverlay = document.getElementById( 'boot-overlay' );
@@ -43,7 +43,7 @@ async function bootstrap() {
 
 			try {
 
-				const { createCasimirNativeEngine } = await import( './casimir-native-engine.mjs' );
+				const { createCasimirNativeEngine } = await import( './casimir-native-engine.mjs?v=2.4.0' );
 				engine = await createCasimirNativeEngine( {
 					canvas,
 					rawTextures,
@@ -55,7 +55,7 @@ async function bootstrap() {
 				if ( err?.fallbackToWebGL ) {
 
 					console.warn( '[Chronos] Native D3D12 SM 6.6 fallback to WebGL2:', err.message );
-					const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs' );
+					const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=2.4.0' );
 					engine = await createWebGLFallbackEngine( {
 						canvas,
 						rawTextures,
@@ -73,7 +73,7 @@ async function bootstrap() {
 
 		} else {
 
-			const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs' );
+			const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=2.4.0' );
 			engine = await createWebGLFallbackEngine( {
 				canvas,
 				rawTextures,

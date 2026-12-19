@@ -1,5 +1,5 @@
 /**
- * Tier 1 — Standard Browser WebGL2 Engine v2.3 (Chrome, Edge, Firefox, Safari).
+ * Tier 1 — Standard Browser WebGL2 Engine v2.4 (Chrome, Edge, Firefox, Safari).
  *
  * Loads the exact same 6 Blender glTF 2.0 assemblies (294 discrete named meshes + 40 branching
  * 3D electrical lightning filaments + 84 rigid-body energy cells = 418+ discrete 3D entities)
@@ -15,7 +15,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { buildEngineTextures } from './texture-decode.mjs';
+import { buildEngineTextures } from './texture-decode.mjs?v=2.4.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -25,7 +25,7 @@ import {
 	createGyroLightningArcs,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs';
+} from './scene-spec.mjs?v=2.4.0';
 
 function createWebGLThinFilmShell( waveguideTexture ) {
 
@@ -100,7 +100,7 @@ function createWebGLThinFilmShell( waveguideTexture ) {
 const OpticalVolumetricShader = {
 	uniforms: {
 		tDiffuse: { value: null },
-		uCoreScreen: { value: new THREE.Vector4( 0.5, 0.46, 1.0, 0.85 ) },
+		uCoreScreen: { value: new THREE.Vector4( 0.5, 0.46, 1.0, 0.32 ) },
 		uSkylightScreen: { value: new THREE.Vector3( 0.5, 0.08, 1.0 ) },
 		uFlareTint: { value: new THREE.Vector3( 0.36, 0.90, 1.0 ) },
 		uEnabled: { value: 1.0 },
@@ -147,7 +147,7 @@ const OpticalVolumetricShader = {
 					vec2 coreUv = vec2( uCoreScreen.x, 1.0 - uCoreScreen.y );
 					vec2 toCore = coreUv - vUv;
 					float distCore = length( toCore );
-					if ( distCore < 0.65 ) {
+					if ( distCore < 0.48 ) {
 						vec2 stepUv = toCore * 0.019;
 						vec2 sampleUv = vUv + stepUv * jitter;
 						vec3 accumShafts = vec3( 0.0 );
@@ -161,8 +161,8 @@ const OpticalVolumetricShader = {
 							decay *= 0.92;
 						}
 
-						float radialMask = exp( - distCore * 3.6 );
-						color += accumShafts * ( 0.011 * uCoreScreen.w * uCoreScreen.z * radialMask ) * ( 0.55 + 0.55 * uFlareTint );
+						float radialMask = exp( - distCore * 4.8 );
+						color += accumShafts * ( 0.0085 * uCoreScreen.w * uCoreScreen.z * radialMask ) * ( 0.55 + 0.55 * uFlareTint );
 					}
 				}
 
@@ -180,7 +180,7 @@ const OpticalVolumetricShader = {
 						sDecay *= 0.92;
 					}
 					float coneMask = exp( - abs( vUv.x - skyUvTarget.x ) * 3.2 ) * smoothstep( 0.22, 0.98, vUv.y );
-					color += sAccum * ( 0.016 * uCoreScreen.w * coneMask ) * vec3( 0.86, 0.93, 1.0 );
+					color += sAccum * ( 0.013 * uCoreScreen.w * coneMask ) * vec3( 0.86, 0.93, 1.0 );
 				}
 			}
 
@@ -332,7 +332,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	scene.environment = envRT.texture;
 	scene.environmentIntensity = LIGHTING_REGIMES.twilight.envIntensity;
 
-	const palette = createChronosMaterialPalette( THREE, textures );
+	const palette = createChronosMaterialPalette( THREE, textures, { isWebGL: true } );
 
 	const skyDome = new THREE.Mesh(
 		new THREE.SphereGeometry( 52, 40, 24 ),
@@ -351,12 +351,12 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb' ),
-		loader.loadAsync( './assets/models/control_deck.glb' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.4.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.4.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.4.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.4.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=2.4.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.4.0' ),
 	] );
 
 	const assemblies = {
@@ -715,7 +715,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	];
 
 	let activeRegime = 'twilight';
-	let shaftDensity = 0.85;
+	let shaftDensity = 0.32;
 	let volumetricEnabled = true;
 	let targetCamPos = null;
 	let targetCamLook = null;
@@ -848,7 +848,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	return {
 		tier: 1,
 		tierBadgeText: '[ TIER 1 · STANDARD BROWSER · WEBGL2 PBR + IBL ]',
-		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0',
+		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.4',
 		tierNotice: notice,
 		capabilities: {
 			isNative: false,
@@ -1000,7 +1000,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		},
 		setFloorRoughness( val ) {
 
-			palette.basaltFloor.roughness = Math.max( 0.03, Math.min( 0.8, Number( val ) || 0.17 ) );
+			palette.basaltFloor.roughness = Math.max( 0.03, Math.min( 0.8, Number( val ) || 0.15 ) );
 
 		},
 		dispose() {

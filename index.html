@@ -3,7 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CHRONOS RESONATOR // Casimir Quantum Foundry Showcase</title>
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <title>CHRONOS RESONATOR v2.4 // Casimir Quantum Foundry Showcase</title>
   <style>
     :root {
       color-scheme: dark;
@@ -461,18 +464,18 @@
 
   <script type="importmap">
   {
-    "imports": {
-      "three": "./vendor/three-webgl/three.module.min.js",
-      "three/addons/": "./vendor/three-webgl/addons/",
-      "@casimir-gpu/three": "./vendor/casimir-gpu/three/index.mjs",
-      "@casimir-gpu/three/addons/": "./vendor/casimir-gpu/three/addons/",
-      "@casimir-gpu/three/tsl": "./vendor/casimir-gpu/three/tsl.mjs",
-      "@casimir-gpu/gpu": "./vendor/casimir-gpu/gpu/index.mjs",
-      "@casimir-gpu/gpu/binary-command-encoder": "./vendor/casimir-gpu/gpu/binary-command-encoder.mjs",
-      "@casimir-gpu/gpu/cbuffer-packer": "./vendor/casimir-gpu/gpu/cbuffer-packer.mjs",
-      "@casimir-gpu/jolt-physics": "./vendor/casimir-gpu/jolt-physics/index.mjs",
-      "@casimir-gpu/sdk": "./vendor/casimir-gpu/sdk/index.mjs"
-    }
+      "imports": {
+          "three": "./vendor/three-webgl/three.module.min.js",
+          "three/addons/": "./vendor/three-webgl/addons/",
+          "@casimir-gpu/three": "./vendor/casimir-gpu/three/index.mjs",
+          "@casimir-gpu/three/addons/": "./vendor/casimir-gpu/three/addons/",
+          "@casimir-gpu/three/tsl": "./vendor/casimir-gpu/three/tsl.mjs",
+          "@casimir-gpu/gpu": "./vendor/casimir-gpu/gpu/index.mjs",
+          "@casimir-gpu/gpu/binary-command-encoder": "./vendor/casimir-gpu/gpu/binary-command-encoder.mjs",
+          "@casimir-gpu/gpu/cbuffer-packer": "./vendor/casimir-gpu/gpu/cbuffer-packer.mjs",
+          "@casimir-gpu/jolt-physics": "./vendor/casimir-gpu/jolt-physics/index.mjs",
+          "@casimir-gpu/sdk": "./vendor/casimir-gpu/sdk/index.mjs"
+      }
   }
   </script>
 </head>
@@ -481,8 +484,8 @@
 
   <div id="boot-overlay">
     <div class="boot-card">
-      <div class="boot-tag">[ CASIMIR REAL-TIME GRAPHICS BENCHMARK · V2 CONCEPT EDITION ]</div>
-      <h2 class="boot-title">CHRONOS RESONATOR</h2>
+      <div class="boot-tag">[ CASIMIR REAL-TIME GRAPHICS BENCHMARK · V2.4 DXR EDITION ]</div>
+      <h2 class="boot-title">CHRONOS RESONATOR v2.4</h2>
       <p class="boot-subtitle">
         Streaming 6 Blender glTF 2.0 assemblies (390+ discrete 3D objects), 30 Nano Banana 3
         seamless PBR &amp; telemetry textures, and compiling runtime shader pipelines...
@@ -502,7 +505,7 @@
     <section class="panel telemetry-panel" aria-label="Runtime telemetry">
       <div id="tier-badge" class="tier-badge">[ DETECTING RUNTIME TIER ]</div>
       <div class="scene-heading">
-        <h1>CHRONOS RESONATOR</h1>
+        <h1>CHRONOS RESONATOR <span style="color:var(--accent-cyan);font-size:10px;">v2.4</span></h1>
         <span id="backend-label">INIT</span>
       </div>
 
@@ -558,7 +561,7 @@
         <span>[ NANO BANANA 3 TARGET CONCEPT ART ]</span>
         <button id="btn-close-concept" style="padding:2px 6px;">✕</button>
       </div>
-      <img src="./assets/concept_art.jpg" alt="Nano Banana 3 Concept Art of Chronos Resonator" />
+      <img src="./assets/concept_art.jpg?v=2.4.0" alt="Nano Banana 3 Concept Art of Chronos Resonator" />
     </figure>
 
     <!-- Top-Right Control Deck -->
@@ -608,13 +611,13 @@
       </div>
       <div class="slider-row">
         <span>Shaft Density</span>
-        <input id="slider-shafts" type="range" min="0" max="1.6" step="0.05" value="0.85" />
-        <span id="val-shafts" class="slider-val">0.85</span>
+        <input id="slider-shafts" type="range" min="0" max="1.6" step="0.04" value="0.32" />
+        <span id="val-shafts" class="slider-val">0.32</span>
       </div>
       <div class="slider-row">
         <span>Floor Polish</span>
-        <input id="slider-roughness" type="range" min="0.04" max="0.55" step="0.01" value="0.17" />
-        <span id="val-roughness" class="slider-val">0.17</span>
+        <input id="slider-roughness" type="range" min="0.04" max="0.55" step="0.01" value="0.15" />
+        <span id="val-roughness" class="slider-val">0.15</span>
       </div>
 
       <div class="section-title">05 / Jolt Physics &amp; Reference</div>
@@ -639,6 +642,6 @@
     <div class="shortcut-hint">[C] Concept PiP · [Click] Fire · [Space] Pulse · [1-5] Views · [H] HUD</div>
   </div>
 
-  <script type="module" src="./src/main.mjs"></script>
+  <script type="module" src="./src/main.mjs?v=2.4.0"></script>
 </body>
 </html>

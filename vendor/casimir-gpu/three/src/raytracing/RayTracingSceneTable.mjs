@@ -111,7 +111,8 @@ export class RayTracingSceneTable {
 
 		}
 
-		const emission = colour( material.emissive, 0 );
+		const emScale = Number( material.emissiveIntensity ?? 1 );
+		const emission = colour( material.emissive, 0 ).map( ( c, i ) => i < 3 ? c * emScale : c );
 		const mapBase = index * WORDS;
 		const put = ( slot, value ) => {
 
