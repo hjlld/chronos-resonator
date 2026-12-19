@@ -1,0 +1,30 @@
+{
+  "name": "@casimir-gpu/jolt-physics",
+  "version": "0.20261219.1",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "index.mjs",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "tsconfig.json"
+  ],
+  "homepage": "https://casimir.graphics",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hjlld/casimir.git",
+    "directory": "packages/jolt-physics"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "description": "Deterministic native Jolt physics for JavaScript applications, with safe browser fallbacks."
+}

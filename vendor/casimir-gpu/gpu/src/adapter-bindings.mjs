@@ -1,0 +1,323 @@
+import { unwrap } from './helpers.mjs';
+
+
+export function installAdapterBindings( device, context ) {
+
+	Object.assign( device, {
+		/**
+			* Resets native device state and invalidates cached generations.
+			* @function
+			* @name reset
+			* @memberof NativeGpuDevice#
+			* @instance
+			*/
+		reset() {
+
+			return context.raw ? !! context.raw.reset() : false;
+
+		},
+
+		/**
+			* Returns the current device reset generation.
+			* @function
+			* @name getResetGeneration
+			* @memberof NativeGpuDevice#
+			* @instance
+			* @returns {number} Computed numeric value.
+			*/
+		getResetGeneration() {
+
+			if ( ! context.raw || typeof context.raw.getResetGeneration !== 'function' ) return 0;
+			return Number( context.raw.getResetGeneration() ) >>> 0;
+
+		},
+
+		/**
+			* Returns backend, limits, features, and vendor support information.
+			* @function
+			* @name getAdapterInfo
+			* @memberof NativeGpuDevice#
+			* @instance
+			* @returns {void} Pushes the scope without returning a value.
+			*/
+		getAdapterInfo() {
+
+			if ( context.raw ) return context.raw.getAdapterInfo();
+			return {
+				valid: false,
+				vendorId: 0,
+				api: 'none',
+				dxrTier: 0,
+				shaderModel: 0,
+				maxBufferBytesMB: 0,
+				activeResourceCount: 0,
+				framesExecuted: 0,
+				deviceName: 'Standard Browser (Native GPU Unavailable)',
+				features: {
+					dxr: false,
+					dlss: false,
+					dlssRayReconstruction: false,
+					dlssFrameGen: false,
+					reflex: false,
+					fsr3: false,
+					fsr3FrameGen: false,
+					dxcJit: false,
+					meshShader: false,
+					bindlessSm66: false,
+					int64TypedAtomics: false,
+					int64GroupSharedAtomics: false,
+					waveOps: false,
+					nativeFp16: false,
+					vrsTier2: false,
+					asyncCompute: false,
+					executeIndirectCount: false,
+					directStorage: false,
+					rov: false,
+					conservativeRaster: false,
+					videoEncode: false,
+					videoDecode: false,
+				},
+				vendor: {
+					slVersion: '',
+					dlssVersion: '',
+					dlssRrVersion: '',
+					fsrUpscaleVersion: '',
+					fsrFrameGenVersion: '',
+					reflexMode: 0,
+					dlssSrEvaluated: false,
+					dlssRrEvaluated: false,
+					fsr3Evaluated: false,
+				},
+				apiSupport: {
+					compute: false,
+					bufferUav: false,
+					textureWrite: false,
+					dxrRayQuery: false,
+					webGpuZeroCopy: false,
+					restirDi: false,
+					restirGi: false,
+					bindlessSm66: false,
+					meshShader: false,
+					executeIndirectCount: false,
+					vrsTier2: false,
+					asyncCompute: false,
+					transientPool: false,
+					directStorage: false,
+					videoEncode: false,
+					videoDecode: false,
+					rtpso: false,
+					rtExtensions: { ser: false, omm: false },
+					directStorageBackend: 'unavailable',
+					gdeflateSupported: false,
+				},
+				limits: {
+					maxBufferBytesMB: 0,
+					maxConstantDwords: 64,
+					resourceBindingTier: 0,
+					shadingRateImageTileSize: 0,
+					maxSrvDescriptors: 0,
+					maxUavDescriptors: 0,
+					maxBindlessResources: 0,
+				},
+			};
+
+		},
+
+		/**
+			* Returns the latest compilation diagnostic for a shader.
+			* @param {ShaderResource} shader - Shader resource.
+			* @function
+			* @name getLastShaderDiag
+			* @memberof NativeGpuDevice#
+			* @instance
+			* @returns {void} Pushes the scope without returning a value.
+			*/
+		getLastShaderDiag( shader = null ) {
+
+			const expected = unwrap( shader ) || context.state.lastCreatedShader;
+			const diag = context.raw ? context.raw.getLastShaderDiag() : {
+				seq: 0, shaderHandle: 0, ok: true, warningCount: 0, message: '',
+			};
+			if ( expected && Number( diag?.shaderHandle ) !== expected ) {
+
+				const reflection = context.raw?.getShaderReflection?.( expected );
+				if ( reflection?.ok === true && Number( reflection.shaderHandle ?? expected ) === Number( expected ) ) {
+
+					return { seq: 1, shaderHandle: expected, ok: true, warningCount: 0, message: '' };
+
+				}
+
+				if ( reflection?.ok === false && reflection.failed === true ) {
+
+					return { seq: 1, shaderHandle: expected, ok: false, warningCount: 0,
+						message: String( reflection.error || 'Shader compilation failed' ) };
+
+				}
+
+				return {
+					...diag,
+					ok: false,
+					expectedShaderHandle: expected,
+					staleDiagnostic: true,
+					message: `Shader diagnostic belongs to handle ${diag?.shaderHandle ?? 0}, not ${expected}`,
+				};
+
+			}
+
+			return diag;
+
+		},
+
+
+		async waitForShader( shader, options = {} ) {
+
+			const maxFrames = Math.max( 1, Math.trunc( Number( options.maxFrames ) || 240 ) );
+			const label = String( options.label || 'Shader' );
+			let lastDiagnostic = null;
+			for ( let frame = 0; frame < maxFrames; frame ++ ) {
+
+				const diagnostic = device.getLastShaderDiag( shader );
+				lastDiagnostic = diagnostic;
+				if ( diagnostic?.ok === true && ! diagnostic.staleDiagnostic ) {
+
+					return { diagnostic, reflection: device.getShaderReflection( shader ) };
+
+				}
+
+				if ( diagnostic?.ok === false && ! diagnostic.staleDiagnostic ) {
+
+					const error = new Error( `${label} compilation failed: ${diagnostic.message || diagnostic.error || 'unknown DXC error'}` );
+					error.name = 'ShaderCompilationError'; error.diagnostic = diagnostic; throw error;
+
+				}
+
+				device.pumpFrame();
+				await new Promise( ( resolve ) => typeof requestAnimationFrame === 'function'
+					? requestAnimationFrame( () => resolve() ) : setTimeout( resolve, 0 ) );
+
+			}
+
+			const error = new Error( `${label} compilation diagnostic timed out` );
+			error.name = 'ShaderCompilationError'; error.diagnostic = lastDiagnostic; throw error;
+
+		},
+
+
+		getShaderReflection( shader ) {
+
+			if ( ! context.raw || typeof context.raw.getShaderReflection !== 'function' ) return null;
+			return context.raw.getShaderReflection( unwrap( shader ) );
+
+		},
+
+
+		getLastError() {
+
+			if ( context.raw ) return context.raw.getLastError();
+			return {
+				seq: 0,
+				code: 'E_OK',
+				category: 'validation',
+				phase: '',
+				context: '',
+				message: '',
+			};
+
+		},
+
+
+		getErrorHistory( sinceSeq = 0 ) {
+
+			if ( context.raw && typeof context.raw.getErrorHistory === 'function' ) {
+
+				return context.raw.getErrorHistory( Math.max( 0, Number( sinceSeq ) || 0 ) );
+
+			}
+
+			return { errorSeq: 0, recentErrors: [] };
+
+		},
+
+		/**
+			* Clears the reported device error.
+			* @function
+			* @name clearLastError
+			* @memberof NativeGpuDevice#
+			* @instance
+			*/
+		clearLastError() {
+
+			if ( ! context.raw || typeof context.raw.clearLastError !== 'function' ) return false;
+			return !! context.raw.clearLastError();
+
+		},
+
+		/**
+			* Returns a bindless descriptor index for a resource view.
+			* @param {ResourceRef|number} handle - Resource handle.
+			* @param {string} viewType - Descriptor view type.
+			* @function
+			* @name getDescriptorIndex
+			* @memberof NativeGpuDevice#
+			* @instance
+			* @returns {number} Computed numeric value.
+			*/
+		getDescriptorIndex( handle, viewType = 'srv' ) {
+
+			if ( ! context.raw || typeof context.raw.getDescriptorIndex !== 'function' ) return 0;
+			const nativeHandle = unwrap( handle );
+			if ( ! nativeHandle ) {
+
+				throw new Error(
+					`getDescriptorIndex received an empty resource handle (${viewType})`,
+				);
+
+			}
+
+			return context.raw.getDescriptorIndex(
+				nativeHandle,
+				viewType === 'uav' ? 'uav' : 'srv',
+			);
+
+		},
+
+		/**
+			* Pushes a filtering device validation scope.
+			* @param {string} filter - Diagnostic filter.
+			* @function
+			* @name pushErrorScope
+			* @memberof NativeGpuDevice#
+			* @instance
+			* @returns {void} Pushes the scope without returning a value.
+			*/
+		pushErrorScope( filter = 'validation' ) {
+
+			if ( context.raw && typeof context.raw.pushErrorScope === 'function' ) {
+
+				context.raw.pushErrorScope( filter );
+
+			} else {
+
+				context.state.fallbackScopes.push( filter );
+
+			}
+
+		},
+
+
+		popErrorScope( waitFrames = 3 ) {
+
+			if ( context.raw && typeof context.raw.popErrorScope === 'function' ) {
+
+				return context.raw.popErrorScope( waitFrames );
+
+			}
+
+			context.state.fallbackScopes.pop();
+			return Promise.resolve( null );
+
+		},
+
+	} );
+
+}

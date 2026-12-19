@@ -1,0 +1,72 @@
+/**
+ * HLSL source for copying a frame before denoised composition.
+ * @type {string}
+ */
+export const ATROUS_COPY_SHADER = `
+cbuffer Copy : register(b0) { uint4 p; };
+[numthreads(8,8,1)] void CopyMain(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= p.z || id.y >= p.w) return;
+  Texture2D<float4> source = ResourceDescriptorHeap[NonUniformResourceIndex(p.x)];
+  RWTexture2D<float4> target = ResourceDescriptorHeap[NonUniformResourceIndex(p.y)];
+  target[id.xy] = source.Load(int3(id.xy, 0));
+}`;
+
+/**
+ * HLSL source for composing denoised ray-traced signals.
+ * @type {string}
+ */
+export const ATROUS_COMPOSE_SHADER = `
+cbuffer Compose : register(b0) {
+  uint4 p; uint4 q; uint4 r; float4 camera;
+  float4x4 invViewProj;
+};
+float4 Load4(uint index, int2 pixel) {
+  if (index == 0u) return float4(0,0,0,0);
+  Texture2D<float4> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+  return texture.Load(int3(pixel, 0));
+}
+float Load1(uint index, int2 pixel) {
+  if (index == 0u) return 0.0f;
+  Texture2D<float> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+  return texture.Load(int3(pixel, 0));
+}
+[numthreads(8,8,1)] void ComposeMain(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= r.x || id.y >= r.y) return;
+  int2 pixel = int2(id.xy);
+  float4 base = Load4(p.x, pixel);
+  float depth = Load1(p.y, pixel);
+  float4 normalRoughness = Load4(p.z, pixel);
+  RWTexture2D<float4> target =
+      ResourceDescriptorHeap[NonUniformResourceIndex(p.w)];
+  if (depth >= 0.999999f) { target[id.xy] = base; return; }
+  float4 nr = normalRoughness;
+  float4 am = Load4(q.x, pixel);
+  float3 normal = normalize(nr.xyz * 2.0f - 1.0f);
+  float roughness = saturate(nr.a);
+  float3 albedo = am.rgb;
+  float metalness = saturate(am.a);
+  float shadow = q.y != 0u ? saturate(Load4(q.y, pixel).x) : 1.0f;
+  float ao = q.z != 0u ? saturate(Load4(q.z, pixel).x) : 1.0f;
+  float3 di = Load4(q.w, pixel).rgb;
+  float3 gi = Load4(r.z, pixel).rgb;
+  float3 reflection = Load4(r.w, pixel).rgb;
+  float3 direct = q.w != 0u
+      ? di + base.rgb * 0.15f
+      : base.rgb * (q.y != 0u ? lerp(0.10f, 1.0f, shadow) : 1.0f);
+  if (q.w != 0u && q.y != 0u) direct *= lerp(0.10f, 1.0f, shadow);
+  direct *= lerp(0.25f, 1.0f, ao);
+  float3 color = direct + gi * albedo * (1.0f - metalness) *
+      lerp(0.5f, 1.0f, ao);
+  if (r.w != 0u) {
+    float2 uv = (float2(id.xy) + 0.5f) / float2(r.x, r.y);
+    float4 world = mul(invViewProj, float4(uv.x * 2.0f - 1.0f,
+        1.0f - uv.y * 2.0f, depth, 1.0f));
+    float3 view = normalize(camera.xyz - world.xyz / world.w);
+    float NoV = saturate(dot(normal, view));
+    float3 F0 = lerp(float3(0.04f,0.04f,0.04f), albedo, metalness);
+    float3 F = F0 + (1.0f - F0) * pow(1.0f - NoV, 5.0f);
+    color += reflection * F * saturate(1.0f - roughness);
+  }
+  if (any(isnan(color)) || any(isinf(color))) color = 0.0f;
+  target[id.xy] = float4(color, 1.0f);
+}`;

@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CHRONOS RESONATOR // Casimir Quantum Foundry Showcase</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-void: #04070c;
+      --panel-bg: rgba(7, 12, 20, 0.84);
+      --panel-border: rgba(116, 209, 255, 0.22);
+      --panel-border-strong: rgba(116, 209, 255, 0.48);
+      --text-primary: #e8f2fa;
+      --text-muted: #8aa4bc;
+      --accent-cyan: #5ce1ff;
+      --accent-amber: #ffb44c;
+      --accent-nvidia: #86ef5d;
+      --accent-warn: #ff7b6b;
+      --font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, ui-monospace, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-void);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    #viewport {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    /* Boot / Asset Streaming Overlay */
+    #boot-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 44%, #0d1828 0%, #04070c 72%);
+      transition: opacity 0.45s ease, visibility 0.45s ease;
+    }
+
+    #boot-overlay.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .boot-card {
+      width: min(540px, 90vw);
+      padding: 24px 26px;
+      border: 1px solid var(--panel-border-strong);
+      background: rgba(6, 11, 18, 0.92);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+    }
+
+    .boot-tag {
+      color: var(--accent-cyan);
+      font-size: 10px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+
+    .boot-title {
+      margin: 0 0 8px 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: #ffffff;
+    }
+
+    .boot-subtitle {
+      margin: 0 0 18px 0;
+      color: var(--text-muted);
+      line-height: 1.55;
+      font-size: 11px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(116, 209, 255, 0.2);
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 4%;
+      background: linear-gradient(90deg, var(--accent-cyan), var(--accent-amber));
+      transition: width 0.16s ease;
+    }
+
+    .boot-log {
+      display: flex;
+      justify-content: space-between;
+      color: var(--text-muted);
+      font-size: 10px;
+    }
+
+    /* HUD Layout */
+    .hud-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 20;
+      transition: opacity 0.25s ease;
+    }
+
+    .hud-layer.hud-hidden {
+      opacity: 0;
+      pointer-events: none !important;
+    }
+
+    .hud-layer.hud-hidden * {
+      pointer-events: none !important;
+    }
+
+    .panel {
+      pointer-events: auto;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.46);
+    }
+
+    /* Top-Left Telemetry & Tier Panel */
+    .telemetry-panel {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      width: min(405px, calc(100vw - 28px));
+      padding: 12px 14px;
+    }
+
+    .tier-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 8px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      border: 1px solid var(--accent-cyan);
+      color: var(--accent-cyan);
+      background: rgba(92, 225, 255, 0.1);
+      margin-bottom: 8px;
+    }
+
+    .tier-badge.tier-3 {
+      border-color: var(--accent-nvidia);
+      color: var(--accent-nvidia);
+      background: rgba(134, 239, 93, 0.12);
+    }
+
+    .tier-badge.tier-2 {
+      border-color: var(--accent-cyan);
+      color: var(--accent-cyan);
+      background: rgba(92, 225, 255, 0.12);
+    }
+
+    .tier-badge.tier-1 {
+      border-color: var(--accent-amber);
+      color: var(--accent-amber);
+      background: rgba(255, 180, 76, 0.12);
+    }
+
+    .scene-heading {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+
+    .scene-heading h1 {
+      margin: 0;
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      color: #ffffff;
+    }
+
+    .scene-heading span {
+      color: var(--text-muted);
+      font-size: 10px;
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin: 8px 0;
+    }
+
+    .metric-cell {
+      padding: 6px 8px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(3, 7, 13, 0.65);
+    }
+
+    .metric-label {
+      color: var(--text-muted);
+      font-size: 9px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 2px;
+    }
+
+    .metric-val {
+      color: #ffffff;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .kv-rows {
+      display: grid;
+      gap: 4px;
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.09);
+      font-size: 10px;
+    }
+
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .kv-key {
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .kv-val {
+      color: var(--text-primary);
+      text-align: right;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .pass-chain {
+      margin-top: 7px;
+      padding: 5px 7px;
+      background: rgba(2, 6, 12, 0.72);
+      border: 1px solid rgba(92, 225, 255, 0.14);
+      color: #a9cbe4;
+      font-size: 9.5px;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+
+    /* Concept Art Reference PiP Card */
+    .concept-pip {
+      position: fixed;
+      left: 14px;
+      bottom: 62px;
+      width: min(390px, calc(100vw - 28px));
+      padding: 8px;
+      display: none;
+    }
+
+    .concept-pip.visible {
+      display: block;
+    }
+
+    .concept-pip-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 9.5px;
+      color: var(--accent-amber);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .concept-pip img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border: 1px solid rgba(255, 180, 76, 0.35);
+    }
+
+    /* Top-Right Interactive Controls Deck */
+    .control-panel {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      width: min(352px, calc(100vw - 28px));
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+      padding: 12px 14px;
+    }
+
+    .section-title {
+      color: var(--accent-cyan);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      margin: 10px 0 6px 0;
+    }
+
+    .section-title:first-child {
+      margin-top: 0;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid rgba(138, 164, 188, 0.3);
+      background: rgba(11, 18, 30, 0.85);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 6px 9px;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--accent-cyan);
+      background: rgba(92, 225, 255, 0.16);
+      color: #ffffff;
+    }
+
+    button.active {
+      border-color: var(--accent-cyan);
+      background: var(--accent-cyan);
+      color: #041019;
+      font-weight: 700;
+    }
+
+    button.amber-btn {
+      border-color: rgba(255, 180, 76, 0.45);
+      color: #ffd89d;
+    }
+
+    button.amber-btn:hover:not(:disabled) {
+      border-color: var(--accent-amber);
+      background: rgba(255, 180, 76, 0.22);
+      color: #ffffff;
+    }
+
+    button.amber-btn.active {
+      border-color: var(--accent-amber);
+      background: var(--accent-amber);
+      color: #1c1002;
+    }
+
+    button:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .slider-row {
+      display: grid;
+      grid-template-columns: 98px 1fr 38px;
+      align-items: center;
+      gap: 8px;
+      margin-top: 5px;
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .slider-row input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent-cyan);
+      cursor: pointer;
+    }
+
+    .slider-val {
+      text-align: right;
+      color: var(--text-primary);
+    }
+
+    /* Bottom Camera & Quick-Action Bar */
+    .bottom-bar {
+      position: fixed;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 10px;
+      max-width: calc(100vw - 28px);
+    }
+
+    .shortcut-hint {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      color: var(--text-muted);
+      font-size: 10px;
+      pointer-events: auto;
+      background: rgba(5, 9, 15, 0.76);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      padding: 5px 9px;
+    }
+
+    .notice-banner {
+      margin-top: 8px;
+      padding: 6px 8px;
+      border: 1px solid rgba(255, 180, 76, 0.35);
+      background: rgba(255, 180, 76, 0.08);
+      color: #ffdca8;
+      font-size: 9.5px;
+      line-height: 1.45;
+      display: none;
+    }
+
+    .notice-banner.visible {
+      display: block;
+    }
+
+    @media (max-width: 960px) {
+      .control-panel {
+        top: auto;
+        bottom: 64px;
+        right: 14px;
+        max-height: 40vh;
+      }
+      .shortcut-hint {
+        display: none;
+      }
+    }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three-webgl/three.module.min.js",
+      "three/addons/": "./vendor/three-webgl/addons/",
+      "@casimir-gpu/three": "./vendor/casimir-gpu/three/index.mjs",
+      "@casimir-gpu/three/addons/": "./vendor/casimir-gpu/three/addons/",
+      "@casimir-gpu/three/tsl": "./vendor/casimir-gpu/three/tsl.mjs",
+      "@casimir-gpu/gpu": "./vendor/casimir-gpu/gpu/index.mjs",
+      "@casimir-gpu/gpu/binary-command-encoder": "./vendor/casimir-gpu/gpu/binary-command-encoder.mjs",
+      "@casimir-gpu/gpu/cbuffer-packer": "./vendor/casimir-gpu/gpu/cbuffer-packer.mjs",
+      "@casimir-gpu/jolt-physics": "./vendor/casimir-gpu/jolt-physics/index.mjs",
+      "@casimir-gpu/sdk": "./vendor/casimir-gpu/sdk/index.mjs"
+    }
+  }
+  </script>
+</head>
+<body>
+  <canvas id="viewport"></canvas>
+
+  <div id="boot-overlay">
+    <div class="boot-card">
+      <div class="boot-tag">[ CASIMIR REAL-TIME GRAPHICS BENCHMARK · V2 CONCEPT EDITION ]</div>
+      <h2 class="boot-title">CHRONOS RESONATOR</h2>
+      <p class="boot-subtitle">
+        Streaming 6 Blender glTF 2.0 assemblies (390+ discrete 3D objects), 30 Nano Banana 3
+        seamless PBR &amp; telemetry textures, and compiling runtime shader pipelines...
+      </p>
+      <div class="progress-track">
+        <div id="boot-progress" class="progress-fill"></div>
+      </div>
+      <div class="boot-log">
+        <span id="boot-stage">Probing runtime capabilities...</span>
+        <span id="boot-pct">4%</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="hud-layer" class="hud-layer">
+    <!-- Top-Left Telemetry -->
+    <section class="panel telemetry-panel" aria-label="Runtime telemetry">
+      <div id="tier-badge" class="tier-badge">[ DETECTING RUNTIME TIER ]</div>
+      <div class="scene-heading">
+        <h1>CHRONOS RESONATOR</h1>
+        <span id="backend-label">INIT</span>
+      </div>
+
+      <div class="metrics-grid">
+        <div class="metric-cell">
+          <div class="metric-label">Frame Rate</div>
+          <div id="metric-fps" class="metric-val">-- FPS</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label">CPU / GPU</div>
+          <div id="metric-ms" class="metric-val">-- ms</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label">Objects / Sim</div>
+          <div id="metric-sim" class="metric-val">--</div>
+        </div>
+      </div>
+
+      <div class="kv-rows">
+        <div class="kv-row">
+          <span class="kv-key">Adapter</span>
+          <span id="kv-adapter" class="kv-val">Detecting...</span>
+        </div>
+        <div class="kv-row">
+          <span class="kv-key">Scene Complexity</span>
+          <span id="kv-scene-stats" class="kv-val">390+ Discrete 3D Objects</span>
+        </div>
+        <div class="kv-row">
+          <span class="kv-key">Render → Display</span>
+          <span id="kv-resolution" class="kv-val">-- × --</span>
+        </div>
+        <div class="kv-row">
+          <span class="kv-key">Upscaler / Latency</span>
+          <span id="kv-upscaler" class="kv-val">--</span>
+        </div>
+        <div class="kv-row">
+          <span class="kv-key">Lighting / GI</span>
+          <span id="kv-gi" class="kv-val">--</span>
+        </div>
+        <div class="kv-row">
+          <span class="kv-key">Ray Pick Target</span>
+          <span id="kv-pick" class="kv-val">Move cursor / Click to fire</span>
+        </div>
+      </div>
+
+      <div id="pass-chain" class="pass-chain">RenderGraph: initializing...</div>
+      <div id="tier-notice" class="notice-banner"></div>
+    </section>
+
+    <!-- Floating Nano Banana 3 Concept Art PiP Reference Card -->
+    <figure id="concept-pip" class="panel concept-pip" style="margin:0;">
+      <div class="concept-pip-header">
+        <span>[ NANO BANANA 3 TARGET CONCEPT ART ]</span>
+        <button id="btn-close-concept" style="padding:2px 6px;">✕</button>
+      </div>
+      <img src="./assets/concept_art.jpg" alt="Nano Banana 3 Concept Art of Chronos Resonator" />
+    </figure>
+
+    <!-- Top-Right Control Deck -->
+    <aside class="panel control-panel" aria-label="Graphics and simulation controls">
+      <div class="section-title">01 / Illumination Regime</div>
+      <div class="btn-row" id="regime-buttons">
+        <button data-regime="twilight" class="active">Concept Balance</button>
+        <button data-regime="forge" class="amber-btn">Molten Forge</button>
+        <button data-regime="cherenkov">Cherenkov Cyan</button>
+      </div>
+
+      <div class="section-title">02 / Ray Tracing &amp; Path Tracer</div>
+      <div class="btn-row">
+        <button id="btn-mode-hybrid" class="active">Hybrid Real-Time</button>
+        <button id="btn-mode-pathtrace" class="amber-btn">Path Trace + RR</button>
+      </div>
+      <div class="btn-row" style="margin-top:5px;">
+        <button id="btn-toggle-dxr" class="active">DXR Refl+Shadow+AO</button>
+        <button id="btn-toggle-gi" class="active">ReSTIR GI</button>
+        <button id="btn-toggle-dlssrr">DLSS Ray Recon</button>
+      </div>
+
+      <div class="section-title">03 / Temporal Upscaling &amp; Reflex</div>
+      <div class="btn-row" id="upscaler-buttons">
+        <button data-upscaler="dlss-quality">DLSS Quality</button>
+        <button data-upscaler="dlss-performance">DLSS Perf</button>
+        <button data-upscaler="fsr3-quality">FSR 3.1 Quality</button>
+        <button data-upscaler="taa">TAA 100%</button>
+        <button data-upscaler="native">Native 100%</button>
+      </div>
+      <div class="btn-row" style="margin-top:5px;">
+        <button id="btn-toggle-reflex">NVIDIA Reflex Boost</button>
+      </div>
+
+      <div class="section-title">04 / Custom @casimir-gpu/gpu &amp; Optics</div>
+      <div class="btn-row">
+        <button id="btn-toggle-volumetric" class="active">Volumetric Shafts</button>
+        <button id="btn-toggle-bloom" class="active">HDR Bloom</button>
+        <button id="btn-toggle-dof">Cinematic DoF</button>
+        <button id="btn-toggle-mblur">Motion Blur</button>
+      </div>
+
+      <div class="slider-row">
+        <span>Thin-Film (nm)</span>
+        <input id="slider-film" type="range" min="320" max="720" step="5" value="520" />
+        <span id="val-film" class="slider-val">520</span>
+      </div>
+      <div class="slider-row">
+        <span>Shaft Density</span>
+        <input id="slider-shafts" type="range" min="0" max="1.6" step="0.05" value="0.85" />
+        <span id="val-shafts" class="slider-val">0.85</span>
+      </div>
+      <div class="slider-row">
+        <span>Floor Polish</span>
+        <input id="slider-roughness" type="range" min="0.04" max="0.55" step="0.01" value="0.13" />
+        <span id="val-roughness" class="slider-val">0.13</span>
+      </div>
+
+      <div class="section-title">05 / Jolt Physics &amp; Reference</div>
+      <div class="btn-row">
+        <button id="btn-fire-sphere" class="amber-btn">[F] Fire Plasma</button>
+        <button id="btn-magnetic-pulse">[Space] Magnetic Pulse</button>
+        <button id="btn-reset-cells">[R] Drop 84 Cells</button>
+        <button id="btn-toggle-concept" class="amber-btn">[C] Concept Art PiP</button>
+      </div>
+    </aside>
+
+    <!-- Bottom Camera Shot Bar -->
+    <nav class="panel bottom-bar" aria-label="Camera presets">
+      <button data-cam="overview" class="active">[1] Concept Art View</button>
+      <button data-cam="core">[2] Core &amp; Pylons</button>
+      <button data-cam="floor">[3] Pit &amp; Wet Basalt</button>
+      <button data-cam="louvers">[4] Molten Forge</button>
+      <button data-cam="monoliths">[5] Consoles &amp; Spheres</button>
+      <button id="btn-orbit-auto">Auto-Orbit: Off</button>
+    </nav>
+
+    <div class="shortcut-hint">[C] Concept PiP · [Click] Fire · [Space] Pulse · [1-5] Views · [H] HUD</div>
+  </div>
+
+  <script type="module" src="./src/main.mjs"></script>
+</body>
+</html>

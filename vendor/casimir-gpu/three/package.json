@@ -1,0 +1,71 @@
+{
+  "name": "@casimir-gpu/three",
+  "version": "0.20261219.1",
+  "type": "module",
+  "license": "MIT",
+  "description": "Unified Three.js r187 scene graph with a native D3D12 RenderGraph, HLSL SM 6.6 TSL node materials, ray tracing, upscalers, Jolt physics, and Code2Video addons.",
+  "homepage": "https://casimir.graphics",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hjlld/casimir.git",
+    "directory": "packages/three"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    },
+    "./renderer": {
+      "types": "./renderer.d.ts",
+      "import": "./renderer.mjs"
+    },
+    "./renderer.mjs": {
+      "types": "./renderer.d.ts",
+      "import": "./renderer.mjs"
+    },
+    "./tsl": {
+      "types": "./tsl.d.ts",
+      "import": "./tsl.mjs"
+    },
+    "./tsl.mjs": {
+      "types": "./tsl.d.ts",
+      "import": "./tsl.mjs"
+    },
+    "./upstream": {
+      "import": "./src/upstream/index.mjs"
+    },
+    "./addons/*": {
+      "types": "./addons/*.d.ts",
+      "import": "./addons/*.mjs"
+    },
+    "./addons/*.mjs": {
+      "types": "./addons/*.d.ts",
+      "import": "./addons/*.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "native.d.ts",
+    "native-exports.d.ts",
+    "r187-types",
+    "renderer.mjs",
+    "renderer.d.ts",
+    "tsl.mjs",
+    "tsl.d.ts",
+    "UPSTREAM_THREE.json",
+    "src",
+    "addons",
+    "LICENSE.THREE.md"
+  ],
+  "dependencies": {
+    "@casimir-gpu/gpu": "0.20261219.1",
+    "@casimir-gpu/jolt-physics": "0.20261219.1"
+  }
+}

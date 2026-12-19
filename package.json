@@ -1,0 +1,21 @@
+{
+  "name": "casimir-chronos-resonator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chronos Resonator — Real-time Direct3D 12 SM 6.6, DXR 1.1, ReSTIR GI, DLSS/FSR 3.1, Jolt Physics & WebGL2 3-Tier Showcase for Casimir Browser",
+  "scripts": {
+    "dev": "vite --port 5173 --host",
+    "serve": "npx --yes serve -l 5173 ."
+  },
+  "dependencies": {
+    "@casimir-gpu/gpu": "^0.20261219.0",
+    "@casimir-gpu/jolt-physics": "^0.20261219.0",
+    "@casimir-gpu/sdk": "^0.20261219.1",
+    "@casimir-gpu/three": "^0.20261219.0",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

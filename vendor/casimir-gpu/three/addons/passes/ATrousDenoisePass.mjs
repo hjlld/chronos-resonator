@@ -1,0 +1,249 @@
+import { RTPassBase } from './RTPassBase.mjs';
+import { ATROUS_COMPOSE_SHADER, ATROUS_COPY_SHADER } from './ATrousDenoiseShader.mjs';
+import { waitNextFrame, waitShaderDiagnostic } from '../../src/renderer/UniformPacker.mjs';
+
+/** Edge-aware à-trous denoiser for ray-traced shadows, reflections, ReSTIR, and path-traced signals. */
+export class ATrousDenoisePass extends RTPassBase {
+
+	/**
+		* Creates a denoising pass.
+		* @param {ConstructorParameters<typeof import('@casimir-gpu/three/addons/passes/ATrousDenoisePass').ATrousDenoisePass>[0]} [options] - Iterations, input and guide passes, composition, and inherited options.
+		*/
+	constructor( options = {} ) {
+
+		super( options, 'denoise' );
+		this.type = 'ATrousDenoisePass'; this.id = options.id || this.type;
+		this.name = options.name || this.id;
+		this.iterations = Math.max( 1, Math.min( 4, Math.trunc( options.iterations || 3 ) ) );
+		this.shadowPass = options.shadowPass || null;
+		this.aoPass = options.aoPass || null;
+		this.reflectionPass = options.reflectionPass || null;
+		this.restirDiPass = options.restirDiPass || null;
+		this.restirGiPass = options.restirGiPass || null;
+		this.inputPass = options.inputPass || null;
+		this.guidePass = options.guidePass || null;
+		this._ping = null; this._pong = null;
+		this._frameSnapshot = null;
+		this.compose = options.compose !== false;
+		this.dependencies = Array.isArray( options.dependencies )
+			? options.dependencies.slice() : [ 'TransparentForwardPass' ];
+		const dependencies = new Set( this.dependencies );
+		for ( const key of [ 'inputPass', 'shadowPass', 'aoPass', 'reflectionPass',
+			'restirDiPass', 'restirGiPass' ] ) {
+
+			const pass = this[ key ];
+			if ( pass && ( pass.id || pass.name || pass.type ) ) {
+
+				dependencies.add( pass.id || pass.name || pass.type );
+
+			}
+
+		}
+
+		this.dependencies = [ ...dependencies ];
+		this._auxiliary = null;
+
+	}
+
+	/**
+		* Compiles filter, copy, and composition pipelines.
+		* @param {Parameters<import('@casimir-gpu/three/addons/passes/ATrousDenoisePass').ATrousDenoisePass["compile"]>[0]} device - Native graphics device.
+		* @param {Parameters<import('@casimir-gpu/three/addons/passes/ATrousDenoisePass').ATrousDenoisePass["compile"]>[1]} renderer - Active renderer.
+		* @returns {Promise<this>} Compiled pass.
+		*/
+	async compile( device, renderer ) {
+
+		await super.compile( device, renderer );
+		const make = async ( source, entry ) => {
+
+			const shader = device.createShaderModule( { source, stage: 'compute',
+				entryPoint: entry, target: 'cs_6_6' } );
+			await waitShaderDiagnostic( device, shader, `${this.name} ${entry}` );
+			const pipeline = device.createComputePipeline( { shader, bindless: true } );
+			return { shader, pipeline };
+
+		};
+
+		this._auxiliary = {
+			copy: await make( ATROUS_COPY_SHADER, 'CopyMain' ),
+			compose: await make( ATROUS_COMPOSE_SHADER, 'ComposeMain' ),
+		};
+		await waitNextFrame( device );
+		return this;
+
+	}
+
+	_ensureOutputs() {
+
+		const width = this.width, height = this.height;
+		if ( this._ping?.width === width && this._ping?.height === height &&
+			this._frameSnapshot ) return;
+		for ( const texture of [ this._ping, this._pong, this._frameSnapshot ] ) {
+
+			if ( texture?.handle ) this._device.destroy( texture );
+
+		}
+
+		this._ping = this._createTexture();
+		this._pong = this._createTexture();
+		this._frameSnapshot = this._createTexture();
+
+	}
+
+	_discover( graph ) {
+
+		const declarations = graph?.passes || [];
+		const enabled = ( candidate ) => candidate && candidate.enabled !== false &&
+		declarations.every( ( entry ) => ! ( entry.pass === candidate ||
+			entry.id === candidate.id || entry.name === candidate.name ) || entry.enabled );
+		const find = ( kind ) => declarations.find( ( entry ) =>
+			entry.enabled !== false && entry.pass?.enabled !== false &&
+		entry.pass?.type === kind )?.pass || null;
+		const active = {};
+		for ( const key of [ 'shadowPass', 'aoPass', 'reflectionPass',
+			'restirDiPass', 'restirGiPass' ] ) {
+
+			active[ key ] = enabled( this[ key ] ) ? this[ key ] : find( {
+				shadowPass: 'DXRShadowPass', aoPass: 'RTAOPass',
+				reflectionPass: 'DXRReflectionPass', restirDiPass: 'ReSTIRDIPass',
+				restirGiPass: 'ReSTIRGIPass',
+			}[ key ] );
+
+		}
+
+		active.inputPass = enabled( this.inputPass ) ? this.inputPass :
+			active.restirGiPass || active.restirDiPass || active.reflectionPass ||
+		active.aoPass || active.shadowPass;
+		active.guidePass = active.shadowPass || active.aoPass || null;
+		return active;
+
+	}
+
+	/**
+		* Records multi-iteration filtering and optional frame composition.
+		* @param {Parameters<import('@casimir-gpu/three/addons/passes/ATrousDenoisePass').ATrousDenoisePass["record"]>[0]} encoder - Command encoder.
+		* @param {Parameters<import('@casimir-gpu/three/addons/passes/ATrousDenoisePass').ATrousDenoisePass["record"]>[1]} [context] - Graph, frame targets, and renderer state.
+		* @returns {this} This pass.
+		*/
+	record( encoder, context = {} ) {
+
+		if ( this.enabled === false ) return this;
+		const renderer = this._renderer;
+		const width = renderer.renderWidth || renderer.viewport.width;
+		const height = renderer.renderHeight || renderer.viewport.height;
+		if ( this._autoSize && renderer?.viewport &&
+			( this.width !== width || this.height !== height ) ) {
+
+			this.width = width;
+			this.height = height;
+			if ( this._ping?.handle ) this._device.destroy( this._ping );
+			if ( this._pong?.handle ) this._device.destroy( this._pong );
+			if ( this._frameSnapshot?.handle ) this._device.destroy( this._frameSnapshot );
+			this._ping = null; this._pong = null; this._frameSnapshot = null;
+
+		}
+
+		const active = this._discover( context.graph || this._renderer?.renderGraph );
+		this._activeInputPass = active.inputPass;
+		this._activeGuidePass = active.guidePass;
+		if ( ! active.inputPass ) {
+
+			this._activeInputPass = null;
+			return this;
+
+		}
+
+		this._ensureOutputs();
+		let source = active.inputPass;
+		let destination = this._ping;
+		for ( let round = 0; round < this.iterations; round ++ ) {
+
+			this._filterInput = source;
+			this.filterStep = 1 << round;
+			this._output = destination;
+			super.record( encoder, context );
+			source = { outputResource: destination };
+			destination = destination === this._ping ? this._pong : this._ping;
+
+		}
+
+		this._filterInput = null;
+		this._output = source.outputResource;
+		this.outputResource = source.outputResource;
+		if ( this.compose && context.frameTarget?.handle && this._auxiliary ) {
+
+			const gpu = this._device, target = context.frameTarget;
+			const descriptor = ( resource, view ) => resource?.handle
+				? gpu.getDescriptorIndex( resource, view ) : 0;
+			const copy = new Uint32Array( 16 );
+			copy.set( [ descriptor( target, 'srv' ),
+				descriptor( this._frameSnapshot, 'uav' ), this.width, this.height ] );
+			encoder.dispatchCompute( { pipeline: this._auxiliary.copy.pipeline,
+				workgroups: [ Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 ],
+				constants: copy } );
+			const constants = new Uint32Array( 64 );
+			const floats = new Float32Array( constants.buffer );
+			const channel = ( key ) => active[ key ] ? descriptor(
+				active[ key ] === active.inputPass ? this.outputResource :
+					active[ key ].outputResource, 'srv' ) : 0;
+			constants.set( [
+				descriptor( this._frameSnapshot, 'srv' ), descriptor( renderer.gBuffer.depth, 'srv' ),
+				descriptor( renderer.gBuffer.normalRoughness, 'srv' ), descriptor( target, 'uav' ),
+				descriptor( renderer.gBuffer.albedoMetallic, 'srv' ),
+				channel( 'shadowPass' ), channel( 'aoPass' ), channel( 'restirDiPass' ),
+				this.width, this.height, channel( 'restirGiPass' ),
+				channel( 'reflectionPass' ),
+			] );
+			if ( renderer.gBufferPipeline._cameraPosition ) {
+
+				floats.set( renderer.gBufferPipeline._cameraPosition, 12 );
+
+			}
+
+			if ( renderer.gBufferPipeline._viewProjectionInverse ) {
+
+				floats.set( renderer.gBufferPipeline._viewProjectionInverse, 16 );
+
+			}
+
+			encoder.dispatchCompute( { pipeline: this._auxiliary.compose.pipeline,
+				workgroups: [ Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 ],
+				constants } );
+
+		}
+
+		this._activeInputPass = null;
+		return this;
+
+	}
+
+	/** Releases denoiser pipelines and temporary textures. */
+	dispose() {
+
+		this._output = null;
+		super.dispose();
+		for ( const texture of [ this._ping, this._pong ] ) {
+
+			if ( texture?.handle ) this._device?.destroy( texture );
+
+		}
+
+		this._ping = null; this._pong = null;
+		this._frameSnapshot?.handle && this._device?.destroy( this._frameSnapshot );
+		this._frameSnapshot = null;
+		if ( this._auxiliary ) {
+
+			for ( const item of Object.values( this._auxiliary ) ) {
+
+				this._device.destroy( item.pipeline );
+				this._device.destroy( item.shader );
+
+			}
+
+			this._auxiliary = null;
+
+		}
+
+	}
+
+}

@@ -1,0 +1,51 @@
+{
+  "name": "@casimir-gpu/gpu",
+  "version": "0.20261219.1",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "index.mjs",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    },
+    "./binary-command-encoder": {
+      "types": "./binary-command-encoder.d.ts",
+      "import": "./binary-command-encoder.mjs"
+    },
+    "./binary-command-encoder.mjs": {
+      "types": "./binary-command-encoder.d.ts",
+      "import": "./binary-command-encoder.mjs"
+    },
+    "./cbuffer-packer": {
+      "types": "./cbuffer-packer.d.ts",
+      "import": "./cbuffer-packer.mjs"
+    },
+    "./cbuffer-packer.mjs": {
+      "types": "./cbuffer-packer.d.ts",
+      "import": "./cbuffer-packer.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "binary-command-encoder.mjs",
+    "binary-command-encoder.d.ts",
+    "cbuffer-packer.mjs",
+    "cbuffer-packer.d.ts",
+    "src",
+    "tsconfig.json"
+  ],
+  "homepage": "https://casimir.graphics",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hjlld/casimir.git",
+    "directory": "packages/gpu"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "description": "A WebGPU-inspired native graphics API for high-performance D3D12 rendering, compute, ray tracing, and recording from JavaScript."
+}

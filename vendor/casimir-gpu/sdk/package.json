@@ -1,0 +1,31 @@
+{
+  "name": "@casimir-gpu/sdk",
+  "version": "0.20261219.1",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "index.mjs",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "src",
+    "tsconfig.json"
+  ],
+  "homepage": "https://casimir.graphics",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hjlld/casimir.git",
+    "directory": "packages/sdk"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "description": "A browser-safe SDK for configuring Casimir native graphics enhancement levels and scene APIs."
+}
