@@ -1,11 +1,11 @@
 """
-Headless Blender 3.4 Procedural 3D Masterpiece Builder for Casimir "Chronos Resonator v2.2".
+Headless Blender 3.4 Procedural 3D Masterpiece Builder for Casimir "Chronos Resonator v2.3".
 Top-to-bottom 16:9 framing calibrated directly against the Nano Banana 3 key concept art:
-  - Circular spider-web mullion Skylight Oculus + Overhead Truss Bridge visible at top center
+  - Continuous monolithic swept concrete barrel-vault arch ribs + Skylight Oculus & Truss Bridge
   - Safety-yellow box-girder overhead bridge gantry crane + hanging chain hoists
-  - Crane-suspended monumental 4-ring nested astrolabe gyroscope + pit plasma column
+  - Crane-suspended monumental 4-ring nested astrolabe gyroscope + compact core & surgical pit filament
   - 5-tier stepped sunken octagonal reactor pit + 16 double-track golden-brass floor inlays
-  - 6 angled 13-turn 3D-ribbed copper-coil containment pylons + robotic laser emitter arms
+  - 6 angled 13-turn 3D-ribbed copper-coil containment pylons + needle-sharp collimated laser beams
   - Unobstructed Left Molten Forge crucible pouring liquid amber slag & Right Cleanroom portal
   - 8 frosted Dewar cryogenic tanks + 6 rear accumulators + smooth 18-point S-curve floor hoses
   - Twin curved foreground operator consoles, 12 CRT/OLED telemetry screens, amber beacons & 4 chairs
@@ -17,7 +17,8 @@ import bpy
 import bmesh
 from mathutils import Vector, Matrix
 
-OUT_DIR = "/working_dir/c_d2c8ca6040ccdbf1/artifacts/file_generation/ttl=63d/intermediate/casimir-chronos-resonator/assets/models"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+OUT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "assets", "models"))
 os.makedirs(OUT_DIR, exist_ok=True)
 
 CORE_Z = 3.32
@@ -47,24 +48,24 @@ def make_pbr_material(name, base_color=(0.8, 0.8, 0.8, 1.0), metallic=0.0, rough
 
 def get_materials():
     return {
-        "BasaltFloor": make_pbr_material("Mat_BasaltFloor", (0.66, 0.69, 0.74, 1.0), metallic=0.22, roughness=0.13),
+        "BasaltFloor": make_pbr_material("Mat_BasaltFloor", (0.66, 0.69, 0.74, 1.0), metallic=0.18, roughness=0.16),
         "ConcreteVault": make_pbr_material("Mat_ConcreteVault", (0.56, 0.58, 0.61, 1.0), metallic=0.04, roughness=0.86),
         "TitaniumDark": make_pbr_material("Mat_TitaniumDark", (0.46, 0.51, 0.57, 1.0), metallic=0.86, roughness=0.30),
         "ForgedBrass": make_pbr_material("Mat_ForgedBrass", (0.92, 0.73, 0.42, 1.0), metallic=0.94, roughness=0.21),
-        "CopperCoil": make_pbr_material("Mat_CopperCoil", (0.95, 0.50, 0.22, 1.0), metallic=0.96, roughness=0.20, emissive=(0.55, 0.16, 0.03), emissive_strength=0.9),
+        "CopperCoil": make_pbr_material("Mat_CopperCoil", (0.95, 0.50, 0.22, 1.0), metallic=0.96, roughness=0.20, emissive=(0.55, 0.16, 0.03), emissive_strength=0.8),
         "CryoSteel": make_pbr_material("Mat_CryoSteel", (0.76, 0.81, 0.86, 1.0), metallic=0.80, roughness=0.32),
         "YellowCrane": make_pbr_material("Mat_YellowCrane", (0.88, 0.64, 0.16, 1.0), metallic=0.24, roughness=0.42),
         "MirrorChrome": make_pbr_material("Mat_MirrorChrome", (0.94, 0.96, 0.99, 1.0), metallic=0.99, roughness=0.05),
         "GlazedCeramic": make_pbr_material("Mat_GlazedCeramic", (0.92, 0.89, 0.83, 1.0), metallic=0.04, roughness=0.24),
         "DarkUpholstery": make_pbr_material("Mat_DarkUpholstery", (0.14, 0.16, 0.19, 1.0), metallic=0.08, roughness=0.68),
-        "WaveguideAmber": make_pbr_material("Mat_WaveguideAmber", (1.0, 0.56, 0.14, 1.0), metallic=0.2, roughness=0.2, emissive=(1.0, 0.50, 0.10), emissive_strength=8.5),
-        "WaveguideCyan": make_pbr_material("Mat_WaveguideCyan", (0.18, 0.86, 1.0, 1.0), metallic=0.2, roughness=0.2, emissive=(0.14, 0.82, 1.0), emissive_strength=9.5),
-        "MoltenSlag": make_pbr_material("Mat_MoltenSlag", (1.0, 0.46, 0.06, 1.0), metallic=0.05, roughness=0.22, emissive=(1.0, 0.42, 0.05), emissive_strength=14.0),
-        "TelemetryScreen": make_pbr_material("Mat_TelemetryScreen", (0.06, 0.14, 0.18, 1.0), metallic=0.1, roughness=0.12, emissive=(0.38, 0.95, 0.98), emissive_strength=4.2),
-        "LaserBeamCyan": make_pbr_material("Mat_LaserBeamCyan", (0.55, 0.96, 1.0, 1.0), metallic=0.0, roughness=0.1, emissive=(0.35, 0.92, 1.0), emissive_strength=14.0),
-        "WarmLampBulb": make_pbr_material("Mat_WarmLampBulb", (1.0, 0.92, 0.78, 1.0), metallic=0.0, roughness=0.2, emissive=(1.0, 0.88, 0.70), emissive_strength=10.0),
-        "SkylightGlow": make_pbr_material("Mat_SkylightGlow", (0.86, 0.94, 1.0, 1.0), metallic=0.0, roughness=0.3, emissive=(0.78, 0.90, 1.0), emissive_strength=6.5),
-        "QuantumCore": make_pbr_material("Mat_QuantumCore", (0.65, 0.95, 1.0, 1.0), metallic=0.92, roughness=0.08, emissive=(0.42, 0.92, 1.0), emissive_strength=14.0),
+        "WaveguideAmber": make_pbr_material("Mat_WaveguideAmber", (1.0, 0.56, 0.14, 1.0), metallic=0.2, roughness=0.2, emissive=(1.0, 0.50, 0.10), emissive_strength=5.0),
+        "WaveguideCyan": make_pbr_material("Mat_WaveguideCyan", (0.18, 0.86, 1.0, 1.0), metallic=0.2, roughness=0.2, emissive=(0.14, 0.82, 1.0), emissive_strength=5.5),
+        "MoltenSlag": make_pbr_material("Mat_MoltenSlag", (1.0, 0.46, 0.06, 1.0), metallic=0.05, roughness=0.22, emissive=(1.0, 0.42, 0.05), emissive_strength=8.0),
+        "TelemetryScreen": make_pbr_material("Mat_TelemetryScreen", (0.06, 0.14, 0.18, 1.0), metallic=0.1, roughness=0.12, emissive=(0.38, 0.95, 0.98), emissive_strength=3.2),
+        "LaserBeamCyan": make_pbr_material("Mat_LaserBeamCyan", (0.72, 0.98, 1.0, 1.0), metallic=0.0, roughness=0.08, emissive=(0.45, 0.94, 1.0), emissive_strength=4.8),
+        "WarmLampBulb": make_pbr_material("Mat_WarmLampBulb", (1.0, 0.92, 0.78, 1.0), metallic=0.0, roughness=0.2, emissive=(1.0, 0.88, 0.70), emissive_strength=4.5),
+        "SkylightGlow": make_pbr_material("Mat_SkylightGlow", (0.86, 0.94, 1.0, 1.0), metallic=0.0, roughness=0.35, emissive=(0.76, 0.88, 1.0), emissive_strength=1.8),
+        "QuantumCore": make_pbr_material("Mat_QuantumCore", (0.82, 0.98, 1.0, 1.0), metallic=0.65, roughness=0.06, emissive=(0.60, 0.96, 1.0), emissive_strength=9.5),
     }
 
 
@@ -141,6 +142,55 @@ def add_polygonal_ring(bm, r_in, r_out, z0, z1, segs=8, rot_offset=0.0):
         bm.faces.new((vb_i[j], vb_o[j], vb_o[i], vb_i[i]))
         bm.faces.new((vt_i[i], vt_i[j], vb_i[j], vb_i[i]))
         bm.faces.new((vb_o[i], vb_o[j], vt_o[j], vt_o[i]))
+
+
+def add_continuous_arch_rib_span(bm, ry, ang_start, ang_end, vault_base_z, vault_rise_z, span_x=11.22, half_y=0.25, half_rad=0.27, steps=28):
+    """Sweeps a monolithic continuous curved rectangular concrete arch beam from ang_start to ang_end."""
+    if ang_end - ang_start <= 1e-3:
+        return
+    rings = []
+    y_vec = Vector((0.0, 1.0, 0.0))
+    for i in range(steps + 1):
+        t = i / float(steps)
+        ang = ang_start + (ang_end - ang_start) * t
+        cx = math.sin(ang) * span_x
+        cz = vault_base_z + math.cos(ang) * vault_rise_z
+        center = Vector((cx, ry, cz))
+        # Normal to ellipse (span_x * sin(ang), vault_rise_z * cos(ang))
+        nx = math.sin(ang) / max(span_x, 1e-4)
+        nz = math.cos(ang) / max(vault_rise_z, 1e-4)
+        rad_vec = Vector((nx, 0.0, nz)).normalized()
+        v0 = bm.verts.new(center - y_vec * half_y - rad_vec * half_rad)
+        v1 = bm.verts.new(center + y_vec * half_y - rad_vec * half_rad)
+        v2 = bm.verts.new(center + y_vec * half_y + rad_vec * half_rad)
+        v3 = bm.verts.new(center - y_vec * half_y + rad_vec * half_rad)
+        rings.append((v0, v1, v2, v3))
+
+    for i in range(steps):
+        a0, a1, a2, a3 = rings[i]
+        b0, b1, b2, b3 = rings[i + 1]
+        bm.faces.new((a0, b0, b1, a1))  # Inner intrados soffit
+        bm.faces.new((a1, b1, b2, a2))  # +Y side face
+        bm.faces.new((a2, b2, b3, a3))  # Outer extrados back
+        bm.faces.new((a3, b3, b0, a0))  # -Y side face
+
+    s0, s1, s2, s3 = rings[0]
+    bm.faces.new((s0, s1, s2, s3))
+    e0, e1, e2, e3 = rings[-1]
+    bm.faces.new((e3, e2, e1, e0))
+
+
+def add_swept_concrete_arch_rib(bm, ry, vault_base_z, vault_rise_z, oculus_y, oculus_r):
+    max_ang = math.pi * 0.435
+    dy = abs(ry - oculus_y)
+    cut_r = oculus_r + 0.14
+    if dy < cut_r:
+        x_cut = math.sqrt(max(0.0, cut_r * cut_r - dy * dy))
+        ang_cut = math.asin(min(0.98, x_cut / 11.22))
+        add_continuous_arch_rib_span(bm, ry, -max_ang, -ang_cut, vault_base_z, vault_rise_z, steps=20)
+        add_continuous_arch_rib_span(bm, ry, ang_cut, max_ang, vault_base_z, vault_rise_z, steps=20)
+    else:
+        add_continuous_arch_rib_span(bm, ry, -max_ang, max_ang, vault_base_z, vault_rise_z, steps=40)
 
 
 def add_gear_ring_bmesh(bm, radius, tube_w, thickness, teeth=24, tooth_h=0.08, segs=96):
@@ -326,11 +376,10 @@ def build_foundry_chamber():
             )
         finalize_mesh_object(f"BrassFloorChannel_Radial_{idx:02d}", bm_tr, mats["ForgedBrass"], parent=root, uv_scale=1.1, smooth=False)
 
-    # D. Concrete Structural Piers, Walls & Proportioned Barrel-Vault Ceiling (Vault Crown z = 10.25m, Oculus at y = -4.35!)
-    # Calibrated so the Circular Spider-Web Skylight Oculus & Overhead Truss Bridge sit cleanly inside the top 18% of Camera [1]!
+    # D. Concrete Structural Piers, Walls & Monolithic Barrel-Vault Ceiling (Vault Crown z = 10.27m, Oculus at y = -4.35!)
     vault_base_z = 6.72
-    vault_rise_z = 3.55  # Crown at z = 10.27m!
-    oculus_y = -4.35     # Three.js z = +4.35m (right over the foreground hall ceiling in the 16:9 Concept View!)
+    vault_rise_z = 3.55
+    oculus_y = -4.35
     oculus_r = 2.85
 
     pier_ys = [-14.2, -10.2, -6.2, -2.2, 1.8, 5.6, 9.4]
@@ -351,48 +400,25 @@ def build_foundry_chamber():
         bmesh.ops.create_cube(bm_w, size=1.0, matrix=Matrix.Translation((wx, wy, wz)) @ Matrix.Diagonal((dx, dy, dz, 1.0)))
         finalize_mesh_object(w_name, bm_w, mats["ConcreteVault"], parent=root, uv_scale=0.28, smooth=False)
 
-    rib_ys = [-14.0, -10.8, -7.6, -4.35, -1.1, 2.2, 5.8, 9.4]
+    # Monolithic continuous curved concrete arch ribs (no disconnected blocks!)
+    rib_ys = [-14.0, -10.8, -7.6, -4.35, -1.1, 2.2, 5.8, 9.4, 10.1]
     for r_idx, ry in enumerate(rib_ys, start=1):
         bm_rib = bmesh.new()
-        arch_segs = 18
-        for s in range(arch_segs):
-            t0 = (s + 0.5) / arch_segs
-            ang = (t0 - 0.5) * math.pi * 0.86
-            rx = math.sin(ang) * 11.2
-            rz = vault_base_z + math.cos(ang) * vault_rise_z
-            if math.hypot(rx, ry - oculus_y) < oculus_r + 0.12:
-                continue
-            m = (
-                Matrix.Translation((rx, ry, rz))
-                @ Matrix.Rotation(ang, 4, 'Y')
-                @ Matrix.Diagonal((1.35, 0.50, 0.52, 1.0))
-            )
-            bmesh.ops.create_cube(bm_rib, size=1.0, matrix=m)
-        finalize_mesh_object(f"ConcreteBarrelVaultRib_{r_idx:02d}", bm_rib, mats["ConcreteVault"], parent=root, uv_scale=0.34, smooth=False, bevel_width=0.018)
-
-    # Ninth decorative rear arch rib
-    bm_rib9 = bmesh.new()
-    for s in range(18):
-        ang = (((s + 0.5) / 18.0) - 0.5) * math.pi * 0.86
-        bmesh.ops.create_cube(
-            bm_rib9, size=1.0,
-            matrix=Matrix.Translation((math.sin(ang) * 11.2, 10.1, vault_base_z + math.cos(ang) * vault_rise_z))
-            @ Matrix.Rotation(ang, 4, 'Y') @ Matrix.Diagonal((1.35, 0.50, 0.52, 1.0))
-        )
-    finalize_mesh_object("ConcreteBarrelVaultRib_09", bm_rib9, mats["ConcreteVault"], parent=root, uv_scale=0.34, smooth=False)
+        add_swept_concrete_arch_rib(bm_rib, ry, vault_base_z, vault_rise_z, oculus_y, oculus_r)
+        finalize_mesh_object(f"ConcreteBarrelVaultRib_{r_idx:02d}", bm_rib, mats["ConcreteVault"], parent=root, uv_scale=0.32, smooth=True)
 
     bm_shell = bmesh.new()
-    shell_x_segs, shell_y_segs = 22, 22
+    shell_x_segs, shell_y_segs = 28, 26
     for ix in range(shell_x_segs):
         t0, t1 = ix / shell_x_segs, (ix + 1) / shell_x_segs
         a0, a1 = (t0 - 0.5) * math.pi * 0.88, (t1 - 0.5) * math.pi * 0.88
-        x0, z0 = math.sin(a0) * 11.45, (vault_base_z + 0.1) + math.cos(a0) * (vault_rise_z + 0.08)
-        x1, z1 = math.sin(a1) * 11.45, (vault_base_z + 0.1) + math.cos(a1) * (vault_rise_z + 0.08)
+        x0, z0 = math.sin(a0) * 11.45, (vault_base_z + 0.12) + math.cos(a0) * (vault_rise_z + 0.10)
+        x1, z1 = math.sin(a1) * 11.45, (vault_base_z + 0.12) + math.cos(a1) * (vault_rise_z + 0.10)
         for iy in range(shell_y_segs):
             y0 = -15.2 + (iy / shell_y_segs) * 26.0
             y1 = -15.2 + ((iy + 1) / shell_y_segs) * 26.0
             cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
-            if math.hypot(cx, cy - oculus_y) < oculus_r:
+            if math.hypot(cx, cy - oculus_y) < oculus_r - 0.05:
                 continue
             v0 = bm_shell.verts.new((x0, y0, z0))
             v1 = bm_shell.verts.new((x1, y0, z1))
@@ -403,19 +429,19 @@ def build_foundry_chamber():
 
     for p_idx, ang_deg in enumerate([-56, -34, -18, 18, 34, 56], start=1):
         ang = math.radians(ang_deg)
-        px = math.sin(ang) * 11.15
+        px = math.sin(ang) * 11.20
         pz = vault_base_z + math.cos(ang) * vault_rise_z
         bm_pur = bmesh.new()
         if abs(px) < oculus_r + 0.15:
-            bmesh.ops.create_cube(bm_pur, size=1.0, matrix=Matrix.Translation((px, -11.2, pz)) @ Matrix.Rotation(ang, 4, 'Y') @ Matrix.Diagonal((0.34, 7.8, 0.38, 1.0)))
-            bmesh.ops.create_cube(bm_pur, size=1.0, matrix=Matrix.Translation((px, 4.5, pz)) @ Matrix.Rotation(ang, 4, 'Y') @ Matrix.Diagonal((0.34, 11.6, 0.38, 1.0)))
+            bmesh.ops.create_cube(bm_pur, size=1.0, matrix=Matrix.Translation((px, -11.2, pz)) @ Matrix.Rotation(ang, 4, 'Y') @ Matrix.Diagonal((0.32, 7.8, 0.36, 1.0)))
+            bmesh.ops.create_cube(bm_pur, size=1.0, matrix=Matrix.Translation((px, 4.5, pz)) @ Matrix.Rotation(ang, 4, 'Y') @ Matrix.Diagonal((0.32, 11.6, 0.36, 1.0)))
         else:
-            bmesh.ops.create_cube(bm_pur, size=1.0, matrix=Matrix.Translation((px, -2.2, pz)) @ Matrix.Rotation(ang, 4, 'Y') @ Matrix.Diagonal((0.34, 25.6, 0.38, 1.0)))
+            bmesh.ops.create_cube(bm_pur, size=1.0, matrix=Matrix.Translation((px, -2.2, pz)) @ Matrix.Rotation(ang, 4, 'Y') @ Matrix.Diagonal((0.32, 25.6, 0.36, 1.0)))
         finalize_mesh_object(f"VaultLongitudinalPurlin_{p_idx:02d}", bm_pur, mats["ConcreteVault"], parent=root, uv_scale=0.35, smooth=False)
 
     # E. Circular Skylight Oculus Compression Ring, Spider-Web Mullions, Diffuser & Overhead Truss Bridge
     bm_oc_ring = bmesh.new()
-    add_polygonal_ring(bm_oc_ring, oculus_r - 0.08, oculus_r + 0.52, 9.78, 10.62, segs=32)
+    add_polygonal_ring(bm_oc_ring, oculus_r - 0.08, oculus_r + 0.52, 9.78, 10.62, segs=36)
     for v in bm_oc_ring.verts:
         v.co.y += oculus_y
     finalize_mesh_object("SkylightOculusConcreteRing", bm_oc_ring, mats["ConcreteVault"], parent=root, uv_scale=0.4, smooth=True, bevel_width=0.02)
@@ -606,7 +632,7 @@ def build_foundry_chamber():
         finalize_mesh_object(f"HighBayPendantShade_{idx:02d}", bm_sh, mats["TitaniumDark"], parent=root, uv_scale=1.2, smooth=True)
 
         bm_bulb = bmesh.new()
-        bmesh.ops.create_uvsphere(bm_bulb, u_segments=16, v_segments=12, radius=0.15, matrix=Matrix.Translation((lx, ly, lz - 0.12)))
+        bmesh.ops.create_uvsphere(bm_bulb, u_segments=16, v_segments=12, radius=0.14, matrix=Matrix.Translation((lx, ly, lz - 0.11)))
         finalize_mesh_object(f"HighBayPendantBulb_{idx:02d}", bm_bulb, mats["WarmLampBulb"], parent=root, uv_scale=1.0, smooth=True)
 
     for idx, (sx, sy) in enumerate([(-9.3, -9.2), (-9.3, -5.2), (-9.3, 4.8), (9.3, -9.2), (9.3, -5.2), (9.3, 4.8)], start=1):
@@ -651,11 +677,12 @@ def build_chronos_gyroscope():
 
     bm_spike = bmesh.new()
     bmesh.ops.create_cone(bm_spike, cap_ends=True, cap_tris=False, segments=20, radius1=0.36, radius2=0.44, depth=0.24, matrix=Matrix.Translation((0, 0, 0.84)))
-    bmesh.ops.create_cone(bm_spike, cap_ends=True, cap_tris=False, segments=20, radius1=0.03, radius2=0.25, depth=0.48, matrix=Matrix.Translation((0, 0, 0.50)))
+    bmesh.ops.create_cone(bm_spike, cap_ends=True, cap_tris=False, segments=20, radius1=0.024, radius2=0.25, depth=0.48, matrix=Matrix.Translation((0, 0, 0.50)))
     finalize_mesh_object("GyroBottomPlumbSpike", bm_spike, mats["ForgedBrass"], parent=stator_node, uv_scale=1.3, smooth=True)
 
+    # Surgical needle-thin central pit plasma guide filament (wrapped by live jagged pit lightning arcs)
     bm_pit_beam = bmesh.new()
-    bmesh.ops.create_cone(bm_pit_beam, cap_ends=True, cap_tris=False, segments=16, radius1=0.11, radius2=0.045, depth=3.02,
+    bmesh.ops.create_cone(bm_pit_beam, cap_ends=True, cap_tris=False, segments=12, radius1=0.0085, radius2=0.0045, depth=2.96,
                           matrix=Matrix.Translation((0, 0, -1.22)))
     finalize_mesh_object("StatorEmitterCyan", bm_pit_beam, mats["LaserBeamCyan"], parent=stator_node, uv_scale=1.0, smooth=True)
 
@@ -674,7 +701,7 @@ def build_chronos_gyroscope():
     finalize_mesh_object("OuterGimbalTitaniumAxles", bm_outer_ti, mats["TitaniumDark"], parent=outer_gimbal, uv_scale=1.2, smooth=True)
 
     bm_outer_glow = bmesh.new()
-    add_gear_ring_bmesh(bm_outer_glow, 1.86, 0.045, 0.25, teeth=24, tooth_h=0.006, segs=96)
+    add_gear_ring_bmesh(bm_outer_glow, 1.86, 0.036, 0.24, teeth=24, tooth_h=0.005, segs=96)
     bmesh.ops.rotate(bm_outer_glow, verts=bm_outer_glow.verts, cent=(0, 0, 0), matrix=Matrix.Rotation(math.radians(68.0), 3, 'X'))
     finalize_mesh_object("OuterGimbalAmberGlow", bm_outer_glow, mats["WaveguideAmber"], parent=outer_gimbal, uv_scale=1.2, smooth=True)
 
@@ -694,7 +721,7 @@ def build_chronos_gyroscope():
         finalize_mesh_object(f"MiddleGimbalBrassPod_{k+1:02d}", bm_pod, mats["ForgedBrass"], parent=middle_gimbal, uv_scale=1.5, smooth=True)
 
     bm_mid_glow = bmesh.new()
-    add_gear_ring_bmesh(bm_mid_glow, 1.46, 0.042, 0.22, teeth=20, tooth_h=0.005, segs=96)
+    add_gear_ring_bmesh(bm_mid_glow, 1.46, 0.034, 0.21, teeth=20, tooth_h=0.004, segs=96)
     bmesh.ops.rotate(bm_mid_glow, verts=bm_mid_glow.verts, cent=(0, 0, 0), matrix=Matrix.Rotation(math.radians(52.0), 3, 'Y'))
     finalize_mesh_object("MiddleGimbalCyanGlow", bm_mid_glow, mats["WaveguideCyan"], parent=middle_gimbal, uv_scale=1.4, smooth=True)
 
@@ -713,9 +740,10 @@ def build_chronos_gyroscope():
     bmesh.ops.rotate(bm_in_c, verts=bm_in_c.verts, cent=(0, 0, 0), matrix=Matrix.Rotation(math.pi * 0.5, 3, 'Y'))
     finalize_mesh_object("InnerAstrolabeBrass_C", bm_in_c, mats["ForgedBrass"], parent=inner_cage, uv_scale=1.5, smooth=True)
 
+    # Compact, intense plasma singularity (r = 0.34m) leaving wide air gap for branching lightning arcs
     core_node = make_empty("QuantumCoreNode", location=(0.0, 0.0, 0.0), parent=inner_cage)
     bm_core = bmesh.new()
-    bmesh.ops.create_icosphere(bm_core, subdivisions=4, radius=0.52)
+    bmesh.ops.create_icosphere(bm_core, subdivisions=4, radius=0.34)
     finalize_mesh_object("CasimirQuantumCore", bm_core, mats["QuantumCore"], parent=core_node, uv_scale=1.0, smooth=True)
 
     return export_glb(os.path.join(OUT_DIR, "chronos_gyroscope.glb"))
@@ -826,12 +854,13 @@ def build_containment_pylons():
                               matrix=arm_frame @ Matrix.Translation((0.0, 0.02, arm_len + 0.44)))
         finalize_mesh_object(f"PylonLaserEmitterNozzle_{idx:02d}", bm_noz, mats["ForgedBrass"], parent=root, uv_scale=1.5, smooth=True)
 
-        nozzle_tip_dist = arm_len + 0.52
-        beam_len = max(0.5, dist_to_core - nozzle_tip_dist - 0.50)
+        # Needle-sharp collimated cyan confinement laser beam terminating cleanly at core boundary (r ~ 0.34m)
+        nozzle_tip_dist = arm_len + 0.51
+        beam_len = max(0.5, dist_to_core - nozzle_tip_dist - 0.34)
         bm_beam = bmesh.new()
         bmesh.ops.create_cone(
             bm_beam, cap_ends=True, cap_tris=False, segments=12,
-            radius1=0.032, radius2=0.015, depth=beam_len,
+            radius1=0.011, radius2=0.006, depth=beam_len,
             matrix=arm_frame @ Matrix.Translation((0.0, 0.02, nozzle_tip_dist + beam_len * 0.5))
         )
         finalize_mesh_object(f"PylonPlasmaConfinementBeam_{idx:02d}", bm_beam, mats["LaserBeamCyan"], parent=root, uv_scale=1.0, smooth=True)
@@ -898,7 +927,6 @@ def build_cryo_infrastructure():
                                       matrix=Matrix.Translation((sx, ry, 2.88)) @ Matrix.Diagonal((1.0, 1.0, 0.5, 1.0)))
             finalize_mesh_object(f"CryoRearAccumulator_{side_tag}{r_idx}", bm_rt, mats["CryoSteel"], parent=root, uv_scale=0.9, smooth=True)
 
-    # Smooth Catmull-Rom S-Curve Corrugated Braided Floor Hoses hugging the wet basalt floor!
     hose_ctrl_paths = [
         [(-7.62, -8.25, 0.68), (-7.35, -8.10, 0.22), (-6.85, -7.85, 0.08), (-5.65, -7.35, 0.08), (-4.65, -5.85, 0.08), (-3.55, -4.15, 0.08), (-2.85, -3.45, 0.16)],
         [(-7.62, -6.40, 0.68), (-7.30, -6.30, 0.20), (-6.65, -6.05, 0.075), (-5.45, -5.35, 0.075), (-4.25, -4.15, 0.075), (-3.15, -3.35, 0.15)],
@@ -1006,7 +1034,6 @@ def build_control_deck():
             bmesh.ops.create_cube(bm_cseat, size=1.0, matrix=c_frame @ Matrix.Translation((arm_x, 0.02, 0.55)) @ Matrix.Diagonal((0.035, 0.04, 0.16, 1.0)))
         finalize_mesh_object(f"OperatorChairSeat_{idx:02d}", bm_cseat, mats["DarkUpholstery"], parent=root, uv_scale=1.2, smooth=True, bevel_width=0.012)
 
-    # Place 4 Reference Calibration Spheres neatly in the rear-right diagnostic alcove (y = +3.5..+5.5) so they don't crowd the foreground aisle!
     cal_spots = [
         ("CalibrationMirrorChrome", (6.05, 3.25, 0.0), mats["MirrorChrome"]),
         ("CalibrationForgedBrass", (6.45, 3.95, 0.0), mats["ForgedBrass"]),
