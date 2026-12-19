@@ -63,7 +63,8 @@ export function packBuiltinDraw( floatView, uintView, offset, mesh, material, fr
 		( packNormalScaleWord( normalScale?.y ?? normalScale ?? 1 ) << 16 );
 	const geometry = resources.geometryRecord || resources.cache.getGeometry( mesh );
 	uintView[ offset + 39 ] = geometry?.instanceMatrix ? resources.cache.getDescriptorIndex( geometry.instanceMatrix, 'srv' ) : 0;
-	floatView[ offset + 40 ] = emissive.r; floatView[ offset + 41 ] = emissive.g; floatView[ offset + 42 ] = emissive.b; floatView[ offset + 43 ] = material.alphaTest ?? 0;
+	const emInt = Number( material.emissiveIntensity ?? 1 );
+	floatView[ offset + 40 ] = emissive.r * emInt; floatView[ offset + 41 ] = emissive.g * emInt; floatView[ offset + 42 ] = emissive.b * emInt; floatView[ offset + 43 ] = material.alphaTest ?? 0;
 	floatView[ offset + 44 ] = frame.ambient[ 0 ]; floatView[ offset + 45 ] = frame.ambient[ 1 ]; floatView[ offset + 46 ] = frame.ambient[ 2 ];
 	uintView[ offset + 47 ] = resources.skeletonIndex ?? 0;
 	floatView[ offset + 48 ] = frame.cameraPos[ 0 ]; floatView[ offset + 49 ] = frame.cameraPos[ 1 ]; floatView[ offset + 50 ] = frame.cameraPos[ 2 ];

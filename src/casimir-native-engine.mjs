@@ -1,8 +1,8 @@
 /**
- * Casimir Native Direct3D 12 Engine v2.4 (Handles BOTH Tier 2: Casimir Base without Streamline
+ * Casimir Native Direct3D 12 Engine v2.5 (Handles BOTH Tier 2: Casimir Base without Streamline
  * AND Tier 3: Casimir with NVIDIA Streamline DLSS / Ray Reconstruction / Reflex).
  *
- * v2.4 Architecture Upgrades:
+ * v2.5 Architecture Upgrades:
  *   - Zero-GC `installFastRayTracingUpdater` cuts per-frame JS scene-table/TLAS CPU overhead
  *     from ~14.6 ms to ~1.1 ms and restores `emissive * emissiveIntensity` in DXR surface records.
  *   - Fused SM 6.6 `ChronosDXRHybridPass` (selective glossy DXR reflections with real `foundryEnv`
@@ -33,7 +33,7 @@ import { DLSS } from '@casimir-gpu/three/addons/vendor/DLSS.mjs';
 import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.4.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=2.5.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -42,7 +42,7 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.4.0';
+} from './scene-spec.mjs?v=2.5.0';
 import {
 	createChronosDXRHybridPass,
 	createChronosHDRBloomPass,
@@ -51,13 +51,13 @@ import {
 	createOpticalVolumetricPostPass,
 	createQuantumCoreShell,
 	installFastRayTracingUpdater,
-} from './custom-gpu-passes.mjs?v=2.4.0';
+} from './custom-gpu-passes.mjs?v=2.5.0';
 
 export async function createCasimirNativeEngine( { canvas, rawTextures, onBootProgress } ) {
 
 	const report = ( pct, label ) => typeof onBootProgress === 'function' && onBootProgress( pct, label );
 
-	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v2.4)...' );
+	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v2.5)...' );
 	const renderer = new THREE.NativeRenderer( { canvas, clearColor: 0x04070c } );
 	const device = renderer.device;
 	if ( ! device?.isNative ) {
@@ -82,7 +82,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	controls.dampingFactor = 0.06;
 	controls.minDistance = 2.4;
 	controls.maxDistance = 20.5;
-	controls.maxPolarAngle = Math.PI * 0.495;
+	controls.maxPolarAngle = Math.PI * 0.565;
 	controls.autoRotate = false;
 	controls.autoRotateSpeed = 0.25;
 	controls.target.set( ...CAMERA_PRESETS.overview.target );
@@ -116,12 +116,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.4.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.4.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.4.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.4.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.4.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.4.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.5.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.5.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.5.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.5.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=2.5.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.5.0' ),
 	] );
 
 	const assemblies = {
@@ -438,8 +438,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		dxrHybridPass = createChronosDXRHybridPass( THREE, {
 			id: 'DXRHybridLighting',
-			maxRoughness: 0.42,
-			giEnabled: true,
+			maxRoughness: 0.29,
+			giEnabled: false,
 			envTexture: textures.foundryEnv,
 		} );
 		syncDxrRegime( LIGHTING_REGIMES.twilight );
@@ -542,9 +542,9 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	// 9. Dedicated-Mip Karis HDR Bloom, DoF, Motion Blur, True ACES Filmic Tone-Mapping & Direct-ComputePass Volumetric Grade
 	const bloomPass = createChronosHDRBloomPass( THREE, {
 		id: 'BloomPass',
-		threshold: 1.35,
-		knee: 0.55,
-		strength: 0.24,
+		threshold: 1.08,
+		knee: 0.45,
+		strength: 0.34,
 		radius: 1.0,
 	} );
 	const dofPass = new DepthOfFieldPass( {
@@ -565,7 +565,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const toneMapPass = new ToneMappingPass( {
 		id: 'ToneMappingPass',
 		mode: 'aces',
-		exposure: 1.08,
+		exposure: 1.02,
 		saturation: 1.06,
 	} );
 	const volumetricPostPass = createOpticalVolumetricPostPass( THREE );
@@ -625,7 +625,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	let activeRegime = 'twilight';
 	let renderMode = 'hybrid';
 	let dxrEnabled = dxrSupported;
-	let giEnabled = dxrSupported;
+	let giEnabled = false;
 	let shaftDensity = 0.32;
 	let targetCamPos = null;
 	let targetCamLook = null;
@@ -758,6 +758,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		dofPass.focusDistance += ( targetDofFocus - dofPass.focusDistance ) * 0.08;
 		controls.update( dt );
+		if ( camera.position.y < 0.45 ) camera.position.y = 0.45;
 
 		pulseBoost = Math.max( 0, pulseBoost - dt * 0.75 );
 
@@ -855,7 +856,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	window.addEventListener( 'resize', onResize );
 
-	report( 1.0, 'Casimir Native Direct3D 12 v2.4 pipeline active.' );
+	report( 1.0, 'Casimir Native Direct3D 12 v2.5 pipeline active.' );
 	frameId = requestAnimationFrame( tick );
 
 	const dlssVersions = DLSS.getSupportedVersions( device );
@@ -881,7 +882,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			: ( dxrSupported
 				? '[ TIER 2 · CASIMIR D3D12 + DXR 1.1 + AMD FSR 3.1 ]'
 				: '[ TIER 2 · CASIMIR D3D12 SM 6.6 + AMD FSR 3.1 ]' ),
-		backendLabel: 'DIRECT3D 12 · SM 6.6 · v2.4',
+		backendLabel: 'DIRECT3D 12 · SM 6.6 · v2.5',
 		tierNotice,
 		capabilities: {
 			isNative: true,
@@ -956,7 +957,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 					giText = giEnabled
 						? `Fused DXR Refl/Shadow/AO + GI (${dxrHybridPass.sampleCount}x TAA)`
-						: 'Fused DXR Refl + Area Shadow + RTAO';
+						: 'Selective DXR Floor/Metal Refl + Skylight Shadow';
 
 				}
 
@@ -1096,7 +1097,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			palette.basaltFloor.roughness = r;
 			if ( dxrHybridPass ) {
 
-				dxrHybridPass.maxRoughness = Math.max( 0.36, r + 0.24 );
+				dxrHybridPass.maxRoughness = Math.max( 0.26, r + 0.14 );
 				dxrHybridPass.resetHistory();
 
 			}
