@@ -248,11 +248,48 @@ float packedEnvironmentIntensity() {
 		return float(lightCount >> 16u) * 0.00390625f;
 }
 float3 sampleEnvironmentDirection(uint index, float3 direction, float level) {
-		float2 eqUv = float2(atan2(direction.z, direction.x) * 0.15915494f + 0.5f,
-		acos(clamp(direction.y, -1.0f, 1.0f)) * 0.31830989f);
+		float3 d = normalize(direction);
+		float2 eqUv = float2(atan2(d.z, d.x) * 0.15915494f + 0.5f,
+		acos(clamp(d.y, -1.0f, 1.0f)) * 0.31830989f);
 		Texture2D<float4> envTex = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
 		return envTex.SampleLevel(CasimirLinearWrapSampler, eqUv, level).rgb *
 		packedEnvironmentIntensity();
+}
+float3 sampleDiffuseIrradiance(uint index, float3 n) {
+		float3 up = abs(n.y) < 0.94f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+		float3 t = normalize(cross(up, n));
+		float3 b = cross(n, t);
+		const float2 dirs[7] = {
+			float2( 0.7071f,  0.0000f),
+			float2(-0.7071f,  0.0000f),
+			float2( 0.0000f,  0.7071f),
+			float2( 0.0000f, -0.7071f),
+			float2( 0.6124f,  0.6124f),
+			float2(-0.6124f,  0.6124f),
+			float2( 0.0000f, -0.8400f)
+		};
+		float3 sum = min(sampleEnvironmentDirection(index, n, 0.0f), 0.45f) * 0.16f;
+		[unroll] for (uint k = 0u; k < 7u; ++k) {
+			float2 d2 = dirs[k];
+			float z = sqrt(max(0.0f, 1.0f - dot(d2, d2)));
+			float3 dir = normalize(t * d2.x + b * d2.y + n * z);
+			sum += min(sampleEnvironmentDirection(index, dir, 0.0f), 0.45f) * 0.12f;
+		}
+		return sum * 0.38f;
+}
+float3 sampleRoughEnvironment(uint index, float3 refl, float roughness) {
+		float spread = roughness * roughness * 0.34f;
+		if (spread < 0.004f) return sampleEnvironmentDirection(index, refl, 0.0f);
+		float3 up = abs(refl.y) < 0.94f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+		float3 t = normalize(cross(up, refl));
+		float3 b = cross(refl, t);
+		float peakClamp = lerp(8.0f, 0.55f, saturate(roughness * 1.25f));
+		float3 s = min(sampleEnvironmentDirection(index, refl, 0.0f), peakClamp) * 0.36f;
+		s += min(sampleEnvironmentDirection(index, normalize(refl + t * spread), 0.0f), peakClamp) * 0.16f;
+		s += min(sampleEnvironmentDirection(index, normalize(refl - t * spread), 0.0f), peakClamp) * 0.16f;
+		s += min(sampleEnvironmentDirection(index, normalize(refl + b * spread), 0.0f), peakClamp) * 0.16f;
+		s += min(sampleEnvironmentDirection(index, normalize(refl - b * spread), 0.0f), peakClamp) * 0.16f;
+		return s;
 }
 float3 shadePbr(VertexOutput input, float3 base, float roughness, float metalness, float3 emission, float3 n) {
 		float3 view = normalize(cameraPos.xyz - input.worldPosition);
@@ -270,10 +307,10 @@ float3 shadePbr(VertexOutput input, float3 base, float roughness, float metalnes
 		max(ambient.rgb, float3(0.08f, 0.09f, 0.11f)) * 0.6f;
 		result += environment * iblFresnel * (1.0f - 0.55f * roughness);
 		} else {
-		float3 envSpecular = sampleEnvironmentDirection(envMapIndex, reflection, roughness * 4.0f);
-		float3 envDiffuse = sampleEnvironmentDirection(envMapIndex, n, 4.0f);
+		float3 envSpecular = sampleRoughEnvironment(envMapIndex, reflection, roughness);
+		float3 envDiffuse = sampleDiffuseIrradiance(envMapIndex, n);
 		result += (1.0f - iblFresnel) * (1.0f - metalness) * base * envDiffuse +
-		iblFresnel * envSpecular * (1.0f - 0.5f * roughness);
+		iblFresnel * envSpecular * (1.0f - 0.42f * roughness);
 		}
 		uint count = min(lightCount & 0xffffu, 128u);
 		if (count == 0u || lightsIndex == 0u) return result;
@@ -284,11 +321,30 @@ float3 shadePbr(VertexOutput input, float3 base, float roughness, float metalnes
 		float distance = length(toLight);
 		float3 l = light.directionIntensity.xyz;
 		float attenuation = light.directionIntensity.w;
-		if (light.colorType.w > 0.5f) {
+		if (light.colorType.w < 0.5f) {
+		if (l.y > 0.15f && input.worldPosition.y < 10.65f) {
+			float tRoof = (10.85f - input.worldPosition.y) / l.y;
+			float2 roofXZ = input.worldPosition.xz + l.xz * tRoof;
+			float roofVis = 1.0f - smoothstep(3.35f, 4.75f, length(roofXZ));
+			if (input.worldPosition.y < 6.1f) {
+				float tCrane = (6.45f - input.worldPosition.y) / l.y;
+				float2 craneXZ = input.worldPosition.xz + l.xz * tCrane;
+				float girderOcc = (1.0f - smoothstep(0.32f, 0.68f, abs(craneXZ.y))) * (1.0f - smoothstep(7.8f, 8.8f, abs(craneXZ.x)));
+				roofVis *= (1.0f - girderOcc * 0.60f);
+			}
+			attenuation *= roofVis;
+		}
+		} else {
 		l = toLight / max(distance, 0.0001f);
-		float range = max(light.positionRange.w, 0.0001f);
-		attenuation = saturate(1.0f - distance / range);
-		attenuation *= attenuation;
+		float range = light.positionRange.w;
+		float distFalloff = 1.0f / max(distance * distance, 0.04f);
+		if (range > 0.0f) {
+			float dRatio = saturate(distance / range);
+			float dRatio2 = dRatio * dRatio;
+			float win = saturate(1.0f - dRatio2 * dRatio2);
+			distFalloff *= win * win;
+		}
+		attenuation = light.directionIntensity.w * distFalloff;
 		if (light.colorType.w > 1.5f) {
 			float cone = dot(-l, normalize(light.spot.xyz));
 			attenuation *= smoothstep(light.spot.z, light.spot.y, cone);

@@ -1,5 +1,5 @@
 /**
- * Chronos Resonator v2.4 — Custom Direct3D 12 Shader Model 6.6 GPU Compute, Hybrid DXR 1.1,
+ * Chronos Resonator v2.5 — Custom Direct3D 12 Shader Model 6.6 GPU Compute, Hybrid DXR 1.1,
  * HLSL Materials & Post-Processing built directly on `@casimir-gpu/gpu` & `@casimir-gpu/three`:
  *
  *   1. `installFastRayTracingUpdater`: Eliminates 14ms/frame JS string-concatenation & ArrayBuffer
@@ -223,7 +223,7 @@ struct RTSurface {
   float pad3;
 };
 `;
-import { CORE_CENTER } from './scene-spec.mjs?v=2.4.0';
+import { CORE_CENTER } from './scene-spec.mjs?v=2.5.0';
 
 const _f32Scratch = new Float32Array( 1 );
 const _u32Scratch = new Uint32Array( _f32Scratch.buffer );
@@ -507,7 +507,179 @@ export function installFastRayTracingUpdater( renderer ) {
 
 	}
 
+	// Live SDK Runtime Fixes (immune to browser-cached vendor/@casimir-gpu/three):
+	//  (a) BuiltinUniformEncoder: multiply material.emissive by material.emissiveIntensity!
+	//  (b) BuiltinPipelines Standard fragment: fix PointLight intensity overwrite + physical inverse-square
+	//      falloff, 8-tap cosine hemisphere diffuse IBL (/ pi), 5-tap roughness-filtered specular IBL,
+	//      and circular Skylight Oculus roof shadow mask on directional sunLight.
+	const builtins = renderer?.builtins;
+	if ( builtins && ! builtins._chronosPbrPatched ) {
+
+		builtins._chronosPbrPatched = true;
+		const origPackInto = builtins.packInto.bind( builtins );
+		builtins.packInto = function patchedPackInto( float32View, uint32View, baseWordOffset, mesh, material, frame, resources ) {
+
+			const stride = origPackInto( float32View, uint32View, baseWordOffset, mesh, material, frame, resources );
+			const em = material?.emissive;
+			if ( em ) {
+
+				const emInt = Number( material.emissiveIntensity ?? 1 );
+				float32View[ baseWordOffset + 40 ] = Number( em.r ?? 0 ) * emInt;
+				float32View[ baseWordOffset + 41 ] = Number( em.g ?? 0 ) * emInt;
+				float32View[ baseWordOffset + 42 ] = Number( em.b ?? 0 ) * emInt;
+
+			}
+
+			return stride;
+
+		};
+
+		const origShader = builtins._shader.bind( builtins );
+		builtins._shader = async function patchedBuiltinShader( source, stage, entryPoint, label ) {
+
+			let patchedSource = source;
+			if ( label === 'Standard fragment' && ! source.includes( 'sampleDiffuseIrradiance' ) ) {
+
+				patchedSource = source
+					.replace(
+						/float3 sampleEnvironmentDirection\([\s\S]*?if \(light\.colorType\.w > 1\.5f\) \{\s*float cone = dot\(-l, normalize\(light\.spot\.xyz\)\);\s*attenuation \*= smoothstep\(light\.spot\.z, light\.spot\.y, cone\);\s*\}\s*\}/,
+						`float3 sampleEnvironmentDirection(uint index, float3 direction, float level) {
+		float3 d = normalize(direction);
+		float2 eqUv = float2(atan2(d.z, d.x) * 0.15915494f + 0.5f,
+		acos(clamp(d.y, -1.0f, 1.0f)) * 0.31830989f);
+		Texture2D<float4> envTex = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+		return envTex.SampleLevel(CasimirLinearWrapSampler, eqUv, level).rgb *
+		packedEnvironmentIntensity();
 }
+float3 sampleDiffuseIrradiance(uint index, float3 n) {
+		float3 up = abs(n.y) < 0.94f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+		float3 t = normalize(cross(up, n));
+		float3 b = cross(n, t);
+		const float2 dirs[7] = {
+			float2( 0.7071f,  0.0000f), float2(-0.7071f,  0.0000f),
+			float2( 0.0000f,  0.7071f), float2( 0.0000f, -0.7071f),
+			float2( 0.6124f,  0.6124f), float2(-0.6124f,  0.6124f),
+			float2( 0.0000f, -0.8400f)
+		};
+		float3 sum = min(sampleEnvironmentDirection(index, n, 0.0f), 0.45f) * 0.16f;
+		[unroll] for (uint k = 0u; k < 7u; ++k) {
+			float2 d2 = dirs[k];
+			float z = sqrt(max(0.0f, 1.0f - dot(d2, d2)));
+			float3 dir = normalize(t * d2.x + b * d2.y + n * z);
+			sum += min(sampleEnvironmentDirection(index, dir, 0.0f), 0.45f) * 0.12f;
+		}
+		return sum * 0.38f;
+}
+float3 sampleRoughEnvironment(uint index, float3 refl, float roughness) {
+		float spread = roughness * roughness * 0.34f;
+		if (spread < 0.004f) return sampleEnvironmentDirection(index, refl, 0.0f);
+		float3 up = abs(refl.y) < 0.94f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+		float3 t = normalize(cross(up, refl));
+		float3 b = cross(refl, t);
+		float peakClamp = lerp(8.0f, 0.55f, saturate(roughness * 1.25f));
+		float3 s = min(sampleEnvironmentDirection(index, refl, 0.0f), peakClamp) * 0.36f;
+		s += min(sampleEnvironmentDirection(index, normalize(refl + t * spread), 0.0f), peakClamp) * 0.16f;
+		s += min(sampleEnvironmentDirection(index, normalize(refl - t * spread), 0.0f), peakClamp) * 0.16f;
+		s += min(sampleEnvironmentDirection(index, normalize(refl + b * spread), 0.0f), peakClamp) * 0.16f;
+		s += min(sampleEnvironmentDirection(index, normalize(refl - b * spread), 0.0f), peakClamp) * 0.16f;
+		return s;
+}
+float3 shadePbr(VertexOutput input, float3 base, float roughness, float metalness, float3 emission, float3 n) {
+		float3 view = normalize(cameraPos.xyz - input.worldPosition);
+		uint envMapIndex = flags >> 16u;
+		float3 result = emission + ambient.rgb * base * (1.0f - metalness * 0.75f);
+		float normalVisibility = max(dot(n, view), 0.0001f);
+		float3 f0 = lerp(float3(0.04f, 0.04f, 0.04f), base, metalness);
+		float3 iblFresnel = f0 + (max(float3(1.0f - roughness, 1.0f - roughness, 1.0f - roughness),
+		f0) - f0) * pow(1.0f - normalVisibility, 5.0f);
+		float3 reflection = reflect(-view, n);
+		if (envMapIndex == 0xffffu) {
+		float skyT = saturate(reflection.y * 0.5f + 0.5f);
+		float3 environment = lerp(float3(0.06f, 0.07f, 0.09f),
+		float3(0.38f, 0.44f, 0.54f), skyT) +
+		max(ambient.rgb, float3(0.08f, 0.09f, 0.11f)) * 0.6f;
+		result += environment * iblFresnel * (1.0f - 0.55f * roughness);
+		} else {
+		float3 envSpecular = sampleRoughEnvironment(envMapIndex, reflection, roughness);
+		float3 envDiffuse = sampleDiffuseIrradiance(envMapIndex, n);
+		result += (1.0f - iblFresnel) * (1.0f - metalness) * base * envDiffuse +
+		iblFresnel * envSpecular * (1.0f - 0.42f * roughness);
+		}
+		uint count = min(lightCount & 0xffffu, 128u);
+		if (count == 0u || lightsIndex == 0u) return result;
+		StructuredBuffer<LightData> lights = ResourceDescriptorHeap[NonUniformResourceIndex(lightsIndex)];
+		[loop] for (uint i = 0u; i < count; ++i) {
+		LightData light = lights[i];
+		float3 toLight = light.positionRange.xyz - input.worldPosition;
+		float distance = length(toLight);
+		float3 l = light.directionIntensity.xyz;
+		float attenuation = light.directionIntensity.w;
+		if (light.colorType.w < 0.5f) {
+		if (l.y > 0.15f && input.worldPosition.y < 10.65f) {
+			float tRoof = (10.85f - input.worldPosition.y) / l.y;
+			float2 roofXZ = input.worldPosition.xz + l.xz * tRoof;
+			float roofVis = 1.0f - smoothstep(3.35f, 4.75f, length(roofXZ));
+			if (input.worldPosition.y < 6.1f) {
+				float tCrane = (6.45f - input.worldPosition.y) / l.y;
+				float2 craneXZ = input.worldPosition.xz + l.xz * tCrane;
+				float girderOcc = (1.0f - smoothstep(0.32f, 0.68f, abs(craneXZ.y))) * (1.0f - smoothstep(7.8f, 8.8f, abs(craneXZ.x)));
+				roofVis *= (1.0f - girderOcc * 0.60f);
+			}
+			attenuation *= roofVis;
+		}
+		} else {
+		l = toLight / max(distance, 0.0001f);
+		float range = light.positionRange.w;
+		float distFalloff = 1.0f / max(distance * distance, 0.04f);
+		if (range > 0.0f) {
+			float dRatio = saturate(distance / range);
+			float dRatio2 = dRatio * dRatio;
+			float win = saturate(1.0f - dRatio2 * dRatio2);
+			distFalloff *= win * win;
+		}
+		attenuation = light.directionIntensity.w * distFalloff;
+		if (light.colorType.w > 1.5f) {
+			float cone = dot(-l, normalize(light.spot.xyz));
+			attenuation *= smoothstep(light.spot.z, light.spot.y, cone);
+		}
+		}`
+					);
+
+			}
+
+			return origShader( patchedSource, stage, entryPoint, label );
+
+		};
+
+	}
+
+	// Hardware RT-core RAY_FLAG_CULL_NON_OPAQUE fast-path even if GBufferPipeline.mjs was cached
+	const dev = renderer?.device;
+	if ( dev && ! dev._chronosGbufPatched && typeof dev.createShaderModule === 'function' ) {
+
+		dev._chronosGbufPatched = true;
+		const origCreateShader = dev.createShaderModule.bind( dev );
+		dev.createShaderModule = function patchedCreateShader( desc ) {
+
+			if ( desc?.entryPoint === 'GBufferMain' && typeof desc.source === 'string' && desc.source.includes( 'RAY_FLAG_NONE' ) ) {
+
+				const fastSrc = desc.source.replace(
+					/RayQuery<RAY_FLAG_NONE>\s+query;[\s\S]*?while\s*\(query\.Proceed\(\)\)\s*\{[\s\S]*?\}\s*\}/,
+					'RayQuery<RAY_FLAG_CULL_NON_OPAQUE> query; query.TraceRayInline(tlas, RAY_FLAG_CULL_NON_OPAQUE, 0x01u, ray); query.Proceed();'
+				);
+				return origCreateShader( { ...desc, source: fastSrc } );
+
+			}
+
+			return origCreateShader( desc );
+
+		};
+
+	}
+
+}
+
+export const installCasimirEngineFixes = installFastRayTracingUpdater;
 
 /**
  * 2. Fused SM 6.6 Hardware DXR 1.1 Hybrid Ray-Tracing Pass (`ChronosDXRHybridPass`).
@@ -595,16 +767,24 @@ bool TraceOccluded( RaytracingAccelerationStructure tlas, float3 orig, float3 di
 
 float3 ShadeHitPoint( RTSurface s, float3 sunDir, float sunInt, float3 corePos, float coreInt, float3 forgePos, float forgeInt, uint envSrv, float envInt ) {
 	float3 col = s.emission;
-	float3 albedo = s.baseColor * ( 1.0f - s.metalness * 0.65f );
-	col += albedo * ( saturate( dot( s.normal, sunDir ) ) * sunInt * 0.22f ) * float3( 0.86f, 0.92f, 1.0f );
+	float3 albedo = s.baseColor * ( 1.0f - s.metalness * 0.55f );
+	// Skylight cone directional
+	float roofVis = 1.0f;
+	if ( sunDir.y > 0.15f && s.position.y < 10.65f ) {
+		float2 rXZ = s.position.xz + sunDir.xz * ( ( 10.85f - s.position.y ) / sunDir.y );
+		roofVis = 1.0f - smoothstep( 3.35f, 4.75f, length( rXZ ) );
+	}
+	col += albedo * ( saturate( dot( s.normal, sunDir ) ) * sunInt * roofVis * 0.30f ) * float3( 0.86f, 0.92f, 1.0f );
+	// Quantum Core physical inverse-square point light
 	float3 toCore = corePos - s.position;
-	float d2Core = max( dot( toCore, toCore ), 0.25f );
-	col += albedo * ( saturate( dot( s.normal, toCore * rsqrt( d2Core ) ) ) * ( coreInt / ( 1.0f + d2Core * 0.45f ) ) * 0.16f ) * float3( 0.32f, 0.92f, 1.0f );
+	float d2Core = max( dot( toCore, toCore ), 0.08f );
+	col += albedo * ( saturate( dot( s.normal, toCore * rsqrt( d2Core ) ) ) * ( coreInt / d2Core ) * 0.32f ) * float3( 0.32f, 0.92f, 1.0f );
+	// West Molten Forge physical inverse-square point light
 	float3 toForge = forgePos - s.position;
-	float d2Forge = max( dot( toForge, toForge ), 0.35f );
-	col += albedo * ( saturate( dot( s.normal, toForge * rsqrt( d2Forge ) ) ) * ( forgeInt / ( 1.0f + d2Forge * 0.55f ) ) * 0.16f ) * float3( 1.0f, 0.46f, 0.14f );
-	col += s.baseColor * SampleFoundryEnv( envSrv, s.normal, envInt ) * 0.18f;
-	return min( max( col, 0.0f ), 12.0f );
+	float d2Forge = max( dot( toForge, toForge ), 0.12f );
+	col += albedo * ( saturate( dot( s.normal, toForge * rsqrt( d2Forge ) ) ) * ( forgeInt / d2Forge ) * 0.32f ) * float3( 1.0f, 0.46f, 0.14f );
+	col += s.baseColor * min( SampleFoundryEnv( envSrv, s.normal, envInt ), 0.45f ) * 0.14f;
+	return min( max( col, 0.0f ), 14.0f );
 }
 
 float4 LoadPrevBilinear( Texture2D<float4> tex, float2 uv, uint w, uint h ) {
@@ -652,18 +832,22 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float3 tang = normalize( cross( upRef, normal ) );
 	float3 bitang = cross( normal, tang );
 
-	// 1. Soft Skylight/Sun DXR Area Shadow
+	// 1. Selective Skylight-Cone DXR Area Shadow (only trace where the roof oculus is actually open!)
 	float3 sunDir = normalize( sunDirAndInt.xyz );
-	float3 sTang = normalize( cross( abs( sunDir.y ) < 0.94f ? float3( 0, 1, 0 ) : float3( 1, 0, 0 ), sunDir ) );
-	float3 sBit = cross( sunDir, sTang );
-	float sAng = r1 * 6.2831853f;
-	float sRad = sqrt( r2 ) * 0.075f;
-	float3 jitterSun = normalize( sunDir + ( sTang * cos( sAng ) + sBit * sin( sAng ) ) * sRad );
-	float shadowVis = dot( normal, sunDir ) > 0.02f
-		? ( TraceOccluded( tlas, rayOrigin, jitterSun, 26.0f ) ? 0.28f : 1.0f )
-		: 0.58f;
+	float shadowVis = 1.0f;
+	if ( sunDir.y > 0.15f && worldPos.y < 10.65f && dot( normal, sunDir ) > 0.02f ) {
+		float2 roofXZ = worldPos.xz + sunDir.xz * ( ( 10.85f - worldPos.y ) / sunDir.y );
+		if ( length( roofXZ ) < 4.75f ) {
+			float3 sTang = normalize( cross( abs( sunDir.y ) < 0.94f ? float3( 0, 1, 0 ) : float3( 1, 0, 0 ), sunDir ) );
+			float3 sBit = cross( sunDir, sTang );
+			float sAng = r1 * 6.2831853f;
+			float sRad = sqrt( r2 ) * 0.065f;
+			float3 jitterSun = normalize( sunDir + ( sTang * cos( sAng ) + sBit * sin( sAng ) ) * sRad );
+			if ( TraceOccluded( tlas, rayOrigin, jitterSun, 18.0f ) ) shadowVis = 0.35f;
+		}
+	}
 
-	// 2. Short-Range Cosine-Weighted Contact AO + Optional 1-Bounce Diffuse GI
+	// 2. Tight 0.72m Geometric Crevice Contact AO + Optional 1-Bounce Diffuse GI
 	float phi = 6.2831853f * Ign2D( float2( id.xy ) + float2( 41.0f, 13.0f ), fMod );
 	float xi = Ign2D( float2( id.xy ) + float2( 7.0f, 53.0f ), fMod );
 	float cosR = sqrt( xi );
@@ -672,7 +856,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float aoVis = 1.0f;
 	float3 giBounce = float3( 0.0f, 0.0f, 0.0f );
 	bool doGi = ( u2.z & 2u ) != 0u;
-	float maxGiDist = doGi ? 6.5f : 1.35f;
+	float maxGiDist = doGi ? 5.8f : 0.72f;
 
 	RayDesc aoRay = { rayOrigin, 0.008f, hemiDir, maxGiDist };
 	RayQuery<RAY_FLAG_CULL_NON_OPAQUE> aoQ;
@@ -680,13 +864,13 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	aoQ.Proceed();
 	if ( aoQ.CommittedStatus() == COMMITTED_TRIANGLE_HIT ) {
 		float hitT = aoQ.CommittedRayT();
-		if ( hitT < 1.35f ) {
-			aoVis = saturate( hitT / 1.35f ) * 0.75f + 0.25f;
+		if ( hitT < 0.72f ) {
+			aoVis = saturate( hitT / 0.72f ) * 0.72f + 0.28f;
 		}
 		if ( doGi ) {
 			RTSurface giSurf = RTEvaluateSurface( table, aoQ.CommittedInstanceID(), aoQ.CommittedPrimitiveIndex(), aoQ.CommittedTriangleBarycentrics() );
 			if ( dot( giSurf.normal, hemiDir ) > 0.0f ) giSurf.normal = -giSurf.normal;
-			giBounce = ShadeHitPoint( giSurf, sunDir, sunDirAndInt.w, corePosAndInt.xyz, corePosAndInt.w, forgePosAndInt.xyz, forgePosAndInt.w, u1.y, camPosAndEnv.w ) * 0.28f;
+			giBounce = ShadeHitPoint( giSurf, sunDir, sunDirAndInt.w, corePosAndInt.xyz, corePosAndInt.w, forgePosAndInt.xyz, forgePosAndInt.w, u1.y, camPosAndEnv.w ) * 0.24f;
 		}
 	}
 
@@ -811,8 +995,11 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float occ = denoised.a;
 	float3 rtSignal = denoised.rgb;
 
-	// Modulate direct raster PBR with DXR soft shadows + contact AO (preserving normal-map micro-detail!)
-	float3 color = base.rgb * lerp( 0.48f, 1.06f, occ );
+	// Protect HDR self-emissive surfaces & hot highlights so DXR AO/shadow NEVER dims Bloom emitters!
+	float basePeak = max( base.r, max( base.g, base.b ) );
+	float occProtect = saturate( ( basePeak - 0.85f ) * 0.85f );
+	float effOcc = lerp( occ, 1.0f, occProtect );
+	float3 color = base.rgb * lerp( 0.54f, 1.0f, effOcc );
 
 	float maxRough = max( camPosAndMaxRough.w, 0.05f );
 	if ( rough < maxRough ) {
@@ -822,12 +1009,12 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		float NoV = saturate( dot( nC, V ) );
 		float oneMinus = 1.0f - NoV;
 		float fresnelPow = oneMinus * oneMinus * oneMinus * oneMinus * oneMinus;
-		float3 F0 = lerp( float3( 0.048f, 0.048f, 0.048f ), albedo, metal );
+		float3 F0 = lerp( float3( 0.055f, 0.055f, 0.055f ), albedo, metal );
 		float3 F = F0 + ( 1.0f - F0 ) * fresnelPow;
 		float glossWeight = saturate( 1.0f - rough / maxRough );
-		color += rtSignal * F * ( glossWeight * 0.72f );
+		color += rtSignal * F * ( glossWeight * 0.82f );
 	} else {
-		color += rtSignal * albedo * ( 1.0f - metal ) * occ;
+		color += rtSignal * albedo * ( 1.0f - metal ) * effOcc;
 	}
 
 	if ( any( isnan( color ) ) || any( isinf( color ) ) ) color = base.rgb;
@@ -844,8 +1031,8 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 		id: options.id || 'DXRHybridLighting',
 		name: options.name || 'DXRHybridLighting',
 		enabled: options.enabled !== false,
-		giEnabled: options.giEnabled !== false,
-		maxRoughness: Number( options.maxRoughness ?? 0.38 ),
+		giEnabled: options.giEnabled === true,
+		maxRoughness: Number( options.maxRoughness ?? 0.29 ),
 		needsGBuffer: options.enabled !== false,
 		isRayTracingPass: true,
 		dependencies: [ 'OpaqueForwardPass' ],
@@ -1913,10 +2100,11 @@ export function createQuantumCoreShell( THREE, waveguideTexture ) {
 }
 
 /**
- * 6. Bulletproof Dedicated-Mip Karis Anti-Firefly HDR Bloom Pass (`ChronosHDRBloomPass`).
- * Uses dedicated `device.createTexture` mip textures (no TransientTexturePool aliasing),
- * explicit CPU-passed `(inWidth, inHeight, outWidth, outHeight)` root constants, and manual
- * clamped bilinear `.Load()` interpolation (no static sampler wrap risk).
+ * 6. Multi-Scale 4-Mip Separable 9-Tap Wide Gaussian HDR Bloom Pass (`ChronosHDRBloomPass` v2.5).
+ * Matches/surpasses Three.js `UnrealBloomPass` wide atmospheric glow at 4K (`1/2`, `1/4`, `1/8`, `1/16`
+ * separable H+V 9-tap Gaussian pyramid + `max(Luma, maxRGB * 0.62)` soft-knee extraction so saturated
+ * molten-orange lava, warm tungsten bulbs, electric-cyan Quantum Core, lasers & CRT screens all bloom
+ * richly) with explicit CPU-passed `(inW, inH, outW, outH)` and clamped `.Load()` bilinear upsampling.
  */
 const CHRONOS_BLOOM_DOWN_HLSL = `
 cbuffer Params : register( b0 ) { uint4 gParams[ 4 ]; };
@@ -1927,7 +2115,7 @@ float Luma( float3 c ) {
 
 float3 SanitizeHdr( float3 c ) {
 	if ( any( isnan( c ) ) || any( isinf( c ) ) ) return float3( 0.0f, 0.0f, 0.0f );
-	return clamp( c, 0.0f, 20.0f );
+	return clamp( c, 0.0f, 18.0f );
 }
 
 [numthreads( 8, 8, 1 )]
@@ -1949,27 +2137,26 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float knee = max( asfloat( gParams[ 1 ].y ), 1.0e-4f );
 	uint isFirstMip = gParams[ 1 ].z;
 
-	const int2 offsets[ 13 ] = {
-		int2( 0, 0 ), int2( -2, 0 ), int2( 2, 0 ), int2( 0, -2 ), int2( 0, 2 ),
-		int2( -1, -1 ), int2( 1, -1 ), int2( -1, 1 ), int2( 1, 1 ),
-		int2( -2, -2 ), int2( 2, -2 ), int2( -2, 2 ), int2( 2, 2 )
+	const int2 offsets[ 9 ] = {
+		int2( 0, 0 ), int2( -1, 0 ), int2( 1, 0 ), int2( 0, -1 ), int2( 0, 1 ),
+		int2( -1, -1 ), int2( 1, -1 ), int2( -1, 1 ), int2( 1, 1 )
 	};
 
 	float3 sum = float3( 0.0f, 0.0f, 0.0f );
 	float weightSum = 0.0f;
 
 	[unroll]
-	for ( int i = 0; i < 13; i ++ ) {
+	for ( int i = 0; i < 9; i ++ ) {
 		int2 coord = clamp( center + offsets[ i ], int2( 0, 0 ), inMax );
 		float3 c = SanitizeHdr( srcTex.Load( int3( coord, 0 ) ).rgb );
-		float baseW = ( i == 0 ) ? 1.0f : 0.25f;
+		float baseW = ( i == 0 ) ? 0.25f : ( i < 5 ? 0.125f : 0.0625f );
 
 		if ( isFirstMip != 0u ) {
-			float lum = Luma( c );
-			float soft = saturate( ( lum - threshold + knee ) / ( 2.0f * knee ) );
-			float contrib = max( lum - threshold, 0.0f ) + soft * soft * knee * 0.5f;
-			c *= contrib / max( lum, 1.0e-4f );
-			baseW *= 1.0f / ( 1.0f + Luma( c ) * 0.16f );
+			// Peak-aware perceptual luminance so saturated red-orange lava & cyan plasma bloom richly!
+			float peak = max( Luma( c ), max( c.r, max( c.g, c.b ) ) * 0.62f );
+			float soft = saturate( ( peak - threshold + knee ) / ( 2.0f * knee ) );
+			float contrib = max( peak - threshold, 0.0f ) + soft * soft * knee * 0.5f;
+			c *= contrib / max( peak, 1.0e-4f );
 		}
 
 		sum += c * baseW;
@@ -1980,12 +2167,46 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 }
 `;
 
+const CHRONOS_BLOOM_GAUSS_HLSL = `
+cbuffer Params : register( b0 ) { uint4 gParams[ 4 ]; };
+
+float3 SanitizeHdr( float3 c ) {
+	if ( any( isnan( c ) ) || any( isinf( c ) ) ) return float3( 0.0f, 0.0f, 0.0f );
+	return clamp( c, 0.0f, 18.0f );
+}
+
+[numthreads( 8, 8, 1 )]
+void CSMain( uint3 id : SV_DispatchThreadID ) {
+	uint2 size = uint2( gParams[ 0 ].z, gParams[ 0 ].w );
+	if ( any( id.xy >= size ) ) return;
+
+	Texture2D<float4> srcTex = ResourceDescriptorHeap[ NonUniformResourceIndex( gParams[ 0 ].x ) ];
+	RWTexture2D<float4> dstTex = ResourceDescriptorHeap[ NonUniformResourceIndex( gParams[ 0 ].y ) ];
+
+	int2 hi = int2( int( size.x ) - 1, int( size.y ) - 1 );
+	int2 dir = int2( int( gParams[ 1 ].x ), int( gParams[ 1 ].y ) );
+	int2 px = int2( id.xy );
+
+	const float weights[ 5 ] = { 0.204164f, 0.180174f, 0.123832f, 0.066282f, 0.027630f };
+	float3 acc = SanitizeHdr( srcTex.Load( int3( px, 0 ) ).rgb ) * weights[ 0 ];
+
+	[unroll]
+	for ( int k = 1; k <= 4; k ++ ) {
+		int2 off = dir * k;
+		acc += SanitizeHdr( srcTex.Load( int3( clamp( px + off, int2( 0, 0 ), hi ), 0 ) ).rgb ) * weights[ k ];
+		acc += SanitizeHdr( srcTex.Load( int3( clamp( px - off, int2( 0, 0 ), hi ), 0 ) ).rgb ) * weights[ k ];
+	}
+
+	dstTex[ id.xy ] = float4( acc, 1.0f );
+}
+`;
+
 const CHRONOS_BLOOM_UP_HLSL = `
 cbuffer Params : register( b0 ) { uint4 gParams[ 4 ]; };
 
 float3 SanitizeHdr( float3 c ) {
 	if ( any( isnan( c ) ) || any( isinf( c ) ) ) return float3( 0.0f, 0.0f, 0.0f );
-	return clamp( c, 0.0f, 20.0f );
+	return clamp( c, 0.0f, 18.0f );
 }
 
 [numthreads( 8, 8, 1 )]
@@ -2002,18 +2223,19 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	int2 lowMax = int2( int( lowW ) - 1, int( lowH ) - 1 );
 
 	float2 uv = ( float2( id.xy ) + 0.5f ) / float2( outSize );
-	int2 q = clamp( int2( uv * float2( lowW, lowH ) ), int2( 0, 0 ), lowMax );
-	int stepR = max( 1, int( round( asfloat( gParams[ 1 ].y ) ) ) );
+	float2 lf = uv * float2( lowW, lowH ) - 0.5f;
+	int2 l0 = int2( floor( lf ) );
+	float2 f = saturate( lf - float2( l0 ) );
 
-	#define SampleLow( ox, oy ) SanitizeHdr( lowTex.Load( int3( clamp( q + int2( ox, oy ), int2( 0, 0 ), lowMax ), 0 ) ).rgb )
-	float3 tent = SampleLow( 0, 0 ) * 4.0f
-		+ ( SampleLow( -stepR, 0 ) + SampleLow( stepR, 0 ) + SampleLow( 0, -stepR ) + SampleLow( 0, stepR ) ) * 2.0f
-		+ SampleLow( -stepR, -stepR ) + SampleLow( stepR, -stepR ) + SampleLow( -stepR, stepR ) + SampleLow( stepR, stepR );
-	#undef SampleLow
+	float3 c00 = SanitizeHdr( lowTex.Load( int3( clamp( l0, int2( 0, 0 ), lowMax ), 0 ) ).rgb );
+	float3 c10 = SanitizeHdr( lowTex.Load( int3( clamp( l0 + int2( 1, 0 ), int2( 0, 0 ), lowMax ), 0 ) ).rgb );
+	float3 c01 = SanitizeHdr( lowTex.Load( int3( clamp( l0 + int2( 0, 1 ), int2( 0, 0 ), lowMax ), 0 ) ).rgb );
+	float3 c11 = SanitizeHdr( lowTex.Load( int3( clamp( l0 + int2( 1, 1 ), int2( 0, 0 ), lowMax ), 0 ) ).rgb );
+	float3 upLow = lerp( lerp( c00, c10, f.x ), lerp( c01, c11, f.x ), f.y );
 
 	float3 highMip = SanitizeHdr( highAccum.Load( int3( id.xy, 0 ) ).rgb );
 	float scatter = max( asfloat( gParams[ 1 ].z ), 0.0f );
-	dstTex[ id.xy ] = float4( highMip + ( tent / 16.0f ) * scatter, 1.0f );
+	dstTex[ id.xy ] = float4( highMip + upLow * scatter, 1.0f );
 }
 `;
 
@@ -2036,7 +2258,6 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 
 	float3 baseRgb = SanitizeHdr( sceneTex.Load( int3( id.xy, 0 ) ).rgb );
 
-	// Manual clamped bilinear interpolation on glowTex (never wraps bottom/right onto top/left!)
 	uint glowW = max( gParams[ 2 ].x, 1u );
 	uint glowH = max( gParams[ 2 ].y, 1u );
 	int2 glowMax = int2( int( glowW ) - 1, int( glowH ) - 1 );
@@ -2064,9 +2285,9 @@ export function createChronosHDRBloomPass( THREE, options = {} ) {
 		type: 'BloomPass',
 		id: options.id || 'BloomPass',
 		name: options.name || options.id || 'BloomPass',
-		threshold: Number( options.threshold ?? 1.35 ),
-		knee: Number( options.knee ?? 0.55 ),
-		strength: Number( options.strength ?? 0.24 ),
+		threshold: Number( options.threshold ?? 1.08 ),
+		knee: Number( options.knee ?? 0.45 ),
+		strength: Number( options.strength ?? 0.34 ),
 		radius: Number( options.radius ?? 1.0 ),
 		enabled: options.enabled !== false,
 		needsGBuffer: false,
@@ -2116,6 +2337,7 @@ export function createChronosHDRBloomPass( THREE, options = {} ) {
 
 			this._pipelines = {
 				down: await makeStage( CHRONOS_BLOOM_DOWN_HLSL, 'Down' ),
+				gauss: await makeStage( CHRONOS_BLOOM_GAUSS_HLSL, 'Gauss' ),
 				up: await makeStage( CHRONOS_BLOOM_UP_HLSL, 'Up' ),
 				combine: await makeStage( CHRONOS_BLOOM_COMBINE_HLSL, 'Combine' ),
 			};
@@ -2126,7 +2348,7 @@ export function createChronosHDRBloomPass( THREE, options = {} ) {
 
 			if ( this._resources ) {
 
-				for ( const key of [ 'd0', 'd1', 'd2', 'd3', 'u2', 'u1', 'u0' ] ) {
+				for ( const key of [ 'd0', 't0', 'b0', 'd1', 't1', 'b1', 'd2', 't2', 'b2', 'd3', 't3', 'b3', 'u2', 'u1', 'u0' ] ) {
 
 					const tex = this._resources[ key ];
 					if ( tex?.handle ) this.device?.destroy( tex );
@@ -2169,10 +2391,10 @@ export function createChronosHDRBloomPass( THREE, options = {} ) {
 			this._resources = {
 				width,
 				height,
-				d0: alloc( 'ChronosBloom_d0', d0 ),
-				d1: alloc( 'ChronosBloom_d1', d1 ),
-				d2: alloc( 'ChronosBloom_d2', d2 ),
-				d3: alloc( 'ChronosBloom_d3', d3 ),
+				d0: alloc( 'ChronosBloom_d0', d0 ), t0: alloc( 'ChronosBloom_t0', d0 ), b0: alloc( 'ChronosBloom_b0', d0 ),
+				d1: alloc( 'ChronosBloom_d1', d1 ), t1: alloc( 'ChronosBloom_t1', d1 ), b1: alloc( 'ChronosBloom_b1', d1 ),
+				d2: alloc( 'ChronosBloom_d2', d2 ), t2: alloc( 'ChronosBloom_t2', d2 ), b2: alloc( 'ChronosBloom_b2', d2 ),
+				d3: alloc( 'ChronosBloom_d3', d3 ), t3: alloc( 'ChronosBloom_t3', d3 ), b3: alloc( 'ChronosBloom_b3', d3 ),
 				u2: alloc( 'ChronosBloom_u2', d2 ),
 				u1: alloc( 'ChronosBloom_u1', d1 ),
 				u0: alloc( 'ChronosBloom_u0', d0 ),
@@ -2215,6 +2437,19 @@ export function createChronosHDRBloomPass( THREE, options = {} ) {
 
 			};
 
+			const gaussWords = ( src, dst, size, stepX, stepY ) => {
+
+				const c = new Uint32Array( 16 );
+				c[ 0 ] = dev.getDescriptorIndex( src, 'srv' ) >>> 0;
+				c[ 1 ] = dev.getDescriptorIndex( dst, 'uav' ) >>> 0;
+				c[ 2 ] = size[ 0 ] >>> 0;
+				c[ 3 ] = size[ 1 ] >>> 0;
+				c[ 4 ] = stepX >>> 0;
+				c[ 5 ] = stepY >>> 0;
+				return c;
+
+			};
+
 			const upWords = ( low, high, dst, lowSize, outSize, radius, scatter ) => {
 
 				const c = new Uint32Array( 16 );
@@ -2231,14 +2466,32 @@ export function createChronosHDRBloomPass( THREE, options = {} ) {
 
 			};
 
-			p.down.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d0 ), constants: downWords( input, r.d0, r.sizes.full, r.sizes.d0, this.threshold, this.knee, true ) } );
-			p.down.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d1 ), constants: downWords( r.d0, r.d1, r.sizes.d0, r.sizes.d1, 0, 1e-4, false ) } );
-			p.down.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d2 ), constants: downWords( r.d1, r.d2, r.sizes.d1, r.sizes.d2, 0, 1e-4, false ) } );
-			p.down.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d3 ), constants: downWords( r.d2, r.d3, r.sizes.d2, r.sizes.d3, 0, 1e-4, false ) } );
+			const stepScale = Math.max( 1, Math.round( this.radius ) );
 
-			p.up.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d2 ), constants: upWords( r.d3, r.d2, r.u2, r.sizes.d3, r.sizes.d2, this.radius, 0.85 ) } );
-			p.up.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d1 ), constants: upWords( r.u2, r.d1, r.u1, r.sizes.d2, r.sizes.d1, this.radius, 0.85 ) } );
-			p.up.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d0 ), constants: upWords( r.u1, r.d0, r.u0, r.sizes.d1, r.sizes.d0, this.radius, 0.85 ) } );
+			// Mip 0 (1/2 res): threshold + separable 9-tap H+V Gaussian
+			p.down.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d0 ), constants: downWords( input, r.d0, r.sizes.full, r.sizes.d0, this.threshold, this.knee, true ) } );
+			p.gauss.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d0 ), constants: gaussWords( r.d0, r.t0, r.sizes.d0, stepScale, 0 ) } );
+			p.gauss.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d0 ), constants: gaussWords( r.t0, r.b0, r.sizes.d0, 0, stepScale ) } );
+
+			// Mip 1 (1/4 res): downsample from blurred Mip 0 + separable 9-tap H+V Gaussian
+			p.down.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d1 ), constants: downWords( r.b0, r.d1, r.sizes.d0, r.sizes.d1, 0, 1e-4, false ) } );
+			p.gauss.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d1 ), constants: gaussWords( r.d1, r.t1, r.sizes.d1, stepScale, 0 ) } );
+			p.gauss.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d1 ), constants: gaussWords( r.t1, r.b1, r.sizes.d1, 0, stepScale ) } );
+
+			// Mip 2 (1/8 res): downsample + wide 2x-step separable 9-tap H+V Gaussian
+			p.down.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d2 ), constants: downWords( r.b1, r.d2, r.sizes.d1, r.sizes.d2, 0, 1e-4, false ) } );
+			p.gauss.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d2 ), constants: gaussWords( r.d2, r.t2, r.sizes.d2, stepScale * 2, 0 ) } );
+			p.gauss.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d2 ), constants: gaussWords( r.t2, r.b2, r.sizes.d2, 0, stepScale * 2 ) } );
+
+			// Mip 3 (1/16 res): downsample + wide 2x-step separable 9-tap H+V Gaussian (250+ px halo at 4K!)
+			p.down.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d3 ), constants: downWords( r.b2, r.d3, r.sizes.d2, r.sizes.d3, 0, 1e-4, false ) } );
+			p.gauss.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d3 ), constants: gaussWords( r.d3, r.t3, r.sizes.d3, stepScale * 2, 0 ) } );
+			p.gauss.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d3 ), constants: gaussWords( r.t3, r.b3, r.sizes.d3, 0, stepScale * 2 ) } );
+
+			// Multi-scale clamped bilinear upsample pyramid
+			p.up.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d2 ), constants: upWords( r.b3, r.b2, r.u2, r.sizes.d3, r.sizes.d2, this.radius, 0.86 ) } );
+			p.up.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d1 ), constants: upWords( r.u2, r.b1, r.u1, r.sizes.d2, r.sizes.d1, this.radius, 0.88 ) } );
+			p.up.record( encoder, { workgroups: dispatchGroups( ...r.sizes.d0 ), constants: upWords( r.u1, r.b0, r.u0, r.sizes.d1, r.sizes.d0, this.radius, 0.90 ) } );
 
 			const combineC = new Uint32Array( 16 );
 			combineC[ 0 ] = dev.getDescriptorIndex( input, 'srv' ) >>> 0;

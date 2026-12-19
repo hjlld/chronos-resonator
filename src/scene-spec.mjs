@@ -1,5 +1,5 @@
 /**
- * Shared v2.4 Concept-Matched Scene Specification:
+ * Shared v2.5 Concept-Matched Scene Specification:
  * Camera presets (starting with [1] Concept Key-Art View), balanced HDR lighting regimes,
  * 30-texture PBR material palette, 294-mesh glTF binder, gyroscope kinematics,
  * 40 branching 3D jagged electrical lightning filaments, and 84-cell sunken-pit physics layout.
@@ -210,7 +210,7 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		map: textures.telemetryScreens,
 		emissive: 0xd6fbff,
 		emissiveMap: textures.telemetryScreens,
-		emissiveIntensity: 1.95,
+		emissiveIntensity: 2.35,
 		roughness: 0.12,
 		metalness: 0.16,
 	} );

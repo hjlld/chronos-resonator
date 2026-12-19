@@ -57,16 +57,9 @@ void GBufferMain(uint3 id : SV_DispatchThreadID) {
 		ray.Direction = direction;
 		ray.TMin = 0.001f;
 		ray.TMax = 10000.0f;
-		RayQuery<RAY_FLAG_NONE> query;
-		query.TraceRayInline(tlas, RAY_FLAG_NONE, 0x01u, ray);
-		while (query.Proceed()) {
-		if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-			RTAcceptHit(table, query.CandidateInstanceID(),
-			query.CandidatePrimitiveIndex(),
-			query.CandidateTriangleBarycentrics())) {
-		query.CommitNonOpaqueTriangleHit();
-		}
-		}
+		RayQuery<RAY_FLAG_CULL_NON_OPAQUE> query;
+		query.TraceRayInline(tlas, RAY_FLAG_CULL_NON_OPAQUE, 0x01u, ray);
+		query.Proceed();
 		float4 albedo = float4(0.0f, 0.0f, 0.0f, 0.0f);
 		float4 normal = float4(0.0f, 0.0f, 0.0f, 0.0f);
 		float depth = 1.0f;
