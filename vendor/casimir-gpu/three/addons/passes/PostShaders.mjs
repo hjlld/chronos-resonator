@@ -147,12 +147,16 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   Texture2D<float4> ResolvedInputTexture = ResourceDescriptorHeap[gParams[0].x];
   RWTexture2D<float4> ResolvedOutputTexture = ResourceDescriptorHeap[gParams[0].y];
   if (any(id.xy >= ScreenSize)) return;
-  int2 p = int2(id.xy) * 2;
+  uint inW = 0u, inH = 0u;
+  ResolvedInputTexture.GetDimensions(inW, inH);
+  int2 inMax = int2(max(int(inW), 1) - 1, max(int(inH), 1) - 1);
+  int2 p = int2(((float2(id.xy) + 0.5) / float2(max(ScreenSize, uint2(1u, 1u)))) * float2(max(inW, 1u), max(inH, 1u)));
   const int2 o[13] = { int2(0,0), int2(-2,0), int2(2,0), int2(0,-2), int2(0,2),
     int2(-1,-1), int2(1,-1), int2(-1,1), int2(1,1), int2(-2,-2), int2(2,-2), int2(-2,2), int2(2,2) };
   float3 sum = 0.0; float threshold = asfloat(gParams[4].x);
   for (int i=0;i<13;i++) {
-    float3 c = PostLoad(p + o[i]).rgb;
+    float3 c = ResolvedInputTexture.Load(int3(clamp(p + o[i], int2(0, 0), inMax), 0)).rgb;
+    c = (any(isnan(c)) || any(isinf(c))) ? float3(0.0, 0.0, 0.0) : clamp(c, 0.0, 24.0);
     float k = saturate((Luma(c)-threshold) / max(asfloat(gParams[4].y), 1e-5));
     sum += c * max(k,0.0) * (i == 0 ? 1.0 : 0.25);
   }

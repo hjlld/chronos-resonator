@@ -140,7 +140,7 @@ export class HLSLPostPass extends PostPassBase {
 		for ( const variable of cbuffer.vars ) {
 
 			if ( Object.hasOwn( this.uniforms, variable.name ) ) set( variable.name, this.uniforms[ variable.name ],
-				Math.max( 1, variable.columns ) );
+				Math.max( 1, Number( variable.columns ) || Math.floor( Number( variable.sizeBytes ) / 4 ) || 1 ) );
 
 		}
 

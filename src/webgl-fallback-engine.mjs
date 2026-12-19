@@ -1,9 +1,9 @@
 /**
- * Tier 1 — Standard Browser WebGL2 Engine v2 (Chrome, Edge, Firefox, Safari).
+ * Tier 1 — Standard Browser WebGL2 Engine v2.3 (Chrome, Edge, Firefox, Safari).
  *
- * Loads the exact same 6 Blender glTF 2.0 assemblies (294 discrete named meshes + 14 dynamic
- * 3D lightning arcs + 84 rigid-body energy cells = 390+ discrete 3D objects) and 30 full-res
- * Nano Banana 3 PBR textures at full native DPR with zero artificial throttling.
+ * Loads the exact same 6 Blender glTF 2.0 assemblies (294 discrete named meshes + 40 branching
+ * 3D electrical lightning filaments + 84 rigid-body energy cells = 418+ discrete 3D entities)
+ * and 30 full-res Nano Banana 3 PBR textures at full native DPR with zero artificial throttling.
  */
 
 import * as THREE from 'three';
@@ -34,7 +34,7 @@ function createWebGLThinFilmShell( waveguideTexture ) {
 		transparent: true,
 		depthWrite: false,
 		side: THREE.DoubleSide,
-		blending: THREE.AdditiveBlending,
+		blending: THREE.NormalBlending,
 		uniforms: {
 			uTime: { value: 0 },
 			uFilmThickness: { value: 520 },
@@ -49,10 +49,10 @@ function createWebGLThinFilmShell( waveguideTexture ) {
 			varying vec2 vUv;
 
 			void main() {
-				float harmonic = sin( position.x * 5.2 + uTime * 2.4 ) *
-					cos( position.y * 5.8 - uTime * 1.9 ) *
-					sin( position.z * 5.0 + uTime * 2.1 );
-				vec3 displaced = position + normal * ( harmonic * ( 0.036 + uPulseBoost * 0.055 ) );
+				float harmonic = sin( position.x * 6.0 + uTime * 2.2 ) *
+					cos( position.y * 6.4 - uTime * 1.8 ) *
+					sin( position.z * 5.8 + uTime * 2.0 );
+				vec3 displaced = position + normal * ( harmonic * ( 0.016 + uPulseBoost * 0.032 ) );
 				vec4 worldPosition = modelMatrix * vec4( displaced, 1.0 );
 				vWorldPos = worldPosition.xyz;
 				vWorldNormal = normalize( mat3( modelMatrix ) * normal );
@@ -72,25 +72,26 @@ function createWebGLThinFilmShell( waveguideTexture ) {
 			void main() {
 				vec3 N = normalize( vWorldNormal );
 				vec3 V = normalize( cameraPosition - vWorldPos );
-				float cosTheta = abs( dot( N, V ) );
-				float fresnel = pow( 1.0 - clamp( cosTheta, 0.0, 1.0 ), 2.65 );
+				float cosTheta = clamp( abs( dot( N, V ) ), 0.0, 1.0 );
+				float oneMinus = 1.0 - cosTheta;
+				float fresnel = oneMinus * oneMinus * oneMinus;
 
-				float opd = uFilmThickness * 0.0125 / max( 0.24, cosTheta );
+				float opd = uFilmThickness * 0.0125 / max( 0.26, cosTheta );
 				vec3 interference = 0.5 + 0.5 * cos( opd * vec3( 1.0, 1.18, 1.44 ) - uTime * 1.35 );
 
-				vec2 scrolledUv = vUv * 2.0 + vec2( uTime * 0.045, - uTime * 0.03 );
+				vec2 scrolledUv = vUv * 2.0 + vec2( uTime * 0.04, - uTime * 0.025 );
 				vec3 circuit = texture2D( uWaveguide, scrolledUv ).rgb;
-				float lattice = smoothstep( 0.55, 0.96, abs( sin( vWorldPos.y * 18.0 - uTime * 4.2 ) ) );
 
-				vec3 rimGlow = interference * ( 0.55 + 1.85 * fresnel ) + circuit * ( 0.65 + 1.1 * lattice );
-				rimGlow *= ( 1.1 + uPulseBoost * 1.8 );
-				float alpha = clamp( 0.14 + fresnel * 0.72, 0.0, 1.0 );
-				gl_FragColor = vec4( rimGlow * alpha, alpha );
+				vec3 cyanCore = vec3( 0.48, 0.94, 1.0 );
+				vec3 rimGlow = mix( cyanCore, interference, 0.45 ) * ( 0.55 + 1.45 * fresnel ) + circuit * 0.32;
+				rimGlow *= ( 1.0 + uPulseBoost * 1.2 );
+				float alpha = clamp( 0.06 + fresnel * 0.44, 0.0, 1.0 );
+				gl_FragColor = vec4( rimGlow, alpha );
 			}
 		`,
 	} );
 
-	const mesh = new THREE.Mesh( new THREE.SphereGeometry( 0.78, 64, 48 ), material );
+	const mesh = new THREE.Mesh( new THREE.SphereGeometry( 0.50, 64, 48 ), material );
 	mesh.position.set( ...CORE_CENTER );
 	return { mesh, material };
 
@@ -99,12 +100,12 @@ function createWebGLThinFilmShell( waveguideTexture ) {
 const OpticalVolumetricShader = {
 	uniforms: {
 		tDiffuse: { value: null },
-		uCoreScreen: { value: new THREE.Vector4( 0.5, 0.5, 1.0, 0.85 ) },
+		uCoreScreen: { value: new THREE.Vector4( 0.5, 0.46, 1.0, 0.85 ) },
 		uSkylightScreen: { value: new THREE.Vector3( 0.5, 0.08, 1.0 ) },
 		uFlareTint: { value: new THREE.Vector3( 0.36, 0.90, 1.0 ) },
 		uEnabled: { value: 1.0 },
-		uDispersion: { value: 0.36 },
-		uVignette: { value: 0.32 },
+		uDispersion: { value: 0.22 },
+		uVignette: { value: 0.28 },
 	},
 	vertexShader: /* glsl */`
 		varying vec2 vUv;
@@ -132,74 +133,77 @@ const OpticalVolumetricShader = {
 
 			vec2 centered = vUv - 0.5;
 			float r2 = dot( centered, centered );
-			vec2 disp = centered * ( r2 * uDispersion * 0.016 );
+			vec2 disp = centered * ( r2 * uDispersion * 0.010 );
 			float rChan = texture2D( tDiffuse, clamp( vUv + disp, 0.001, 0.999 ) ).r;
 			float gChan = baseSample.g;
 			float bChan = texture2D( tDiffuse, clamp( vUv - disp, 0.001, 0.999 ) ).b;
 			vec3 color = vec3( rChan, gChan, bChan );
 
+			// Per-pixel Interleaved Gradient Noise jitter eliminates discrete radial stepping dots
+			float jitter = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
+
 			if ( uCoreScreen.w > 0.001 ) {
 				if ( uCoreScreen.z > 0.01 ) {
 					vec2 coreUv = vec2( uCoreScreen.x, 1.0 - uCoreScreen.y );
-					vec2 deltaUv = ( coreUv - vUv ) * 0.055;
-					vec2 sampleUv = vUv;
-					vec3 accumShafts = vec3( 0.0 );
-					float decay = 1.0;
+					vec2 toCore = coreUv - vUv;
+					float distCore = length( toCore );
+					if ( distCore < 0.65 ) {
+						vec2 stepUv = toCore * 0.019;
+						vec2 sampleUv = vUv + stepUv * jitter;
+						vec3 accumShafts = vec3( 0.0 );
+						float decay = 1.0;
 
-					for ( int i = 0; i < 14; i ++ ) {
-						sampleUv += deltaUv;
-						vec3 tapRgb = texture2D( tDiffuse, clamp( sampleUv, 0.001, 0.999 ) ).rgb;
-						float luma = dot( tapRgb, vec3( 0.2126, 0.7152, 0.0722 ) );
-						accumShafts += tapRgb * smoothstep( 0.55, 1.05, luma ) * decay;
-						decay *= 0.915;
+						for ( int i = 0; i < 18; i ++ ) {
+							sampleUv += stepUv;
+							vec3 tapRgb = clamp( texture2D( tDiffuse, clamp( sampleUv, 0.001, 0.999 ) ).rgb, 0.0, 1.05 );
+							float luma = dot( tapRgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+							accumShafts += tapRgb * smoothstep( 0.70, 1.02, luma ) * decay;
+							decay *= 0.92;
+						}
+
+						float radialMask = exp( - distCore * 3.6 );
+						color += accumShafts * ( 0.011 * uCoreScreen.w * uCoreScreen.z * radialMask ) * ( 0.55 + 0.55 * uFlareTint );
 					}
-
-					float radialMask = exp( - length( vUv - coreUv ) * 2.1 );
-					color += accumShafts * ( 0.036 * uCoreScreen.w * uCoreScreen.z * ( 0.45 + 0.85 * radialMask ) ) * ( 0.55 + 0.65 * uFlareTint );
-
-					float dy = abs( vUv.y - coreUv.y );
-					float dx = abs( vUv.x - coreUv.x );
-					float streak = exp( - dy * 135.0 ) * exp( - dx * 3.8 ) * uCoreScreen.z * uCoreScreen.w;
-					color += uFlareTint * ( streak * 0.19 );
 				}
 
 				if ( uSkylightScreen.z > 0.01 ) {
 					vec2 skyUvTarget = vec2( uSkylightScreen.x, 1.0 - uSkylightScreen.y );
-					vec2 sDelta = ( skyUvTarget - vUv ) * 0.048;
-					vec2 sUv = vUv;
+					vec2 sDelta = ( skyUvTarget - vUv ) * 0.024;
+					vec2 sUv = vUv + sDelta * jitter;
 					vec3 sAccum = vec3( 0.0 );
 					float sDecay = 1.0;
-					for ( int j = 0; j < 10; j ++ ) {
+					for ( int j = 0; j < 16; j ++ ) {
 						sUv += sDelta;
-						vec3 sRgb = texture2D( tDiffuse, clamp( sUv, 0.001, 0.999 ) ).rgb;
+						vec3 sRgb = clamp( texture2D( tDiffuse, clamp( sUv, 0.001, 0.999 ) ).rgb, 0.0, 1.05 );
 						float sLuma = dot( sRgb, vec3( 0.2126, 0.7152, 0.0722 ) );
-						sAccum += sRgb * smoothstep( 0.55, 1.02, sLuma ) * sDecay;
-						sDecay *= 0.91;
+						sAccum += sRgb * smoothstep( 0.65, 1.0, sLuma ) * sDecay;
+						sDecay *= 0.92;
 					}
-					float coneMask = exp( - abs( vUv.x - skyUvTarget.x ) * 2.8 ) * smoothstep( 0.05, 0.95, vUv.y );
-					color += sAccum * ( 0.025 * uCoreScreen.w * coneMask ) * vec3( 0.84, 0.92, 1.0 );
+					float coneMask = exp( - abs( vUv.x - skyUvTarget.x ) * 3.2 ) * smoothstep( 0.22, 0.98, vUv.y );
+					color += sAccum * ( 0.016 * uCoreScreen.w * coneMask ) * vec3( 0.86, 0.93, 1.0 );
 				}
 			}
 
-			float vignette = 1.0 - uVignette * smoothstep( 0.14, 0.80, r2 );
+			float vignette = 1.0 - uVignette * smoothstep( 0.16, 0.84, r2 );
 			gl_FragColor = vec4( max( color * vignette, vec3( 0.0 ) ), 1.0 );
 		}
 	`,
 };
 
-function createWebGLInstancedPlasma( count = 8192 ) {
+function createWebGLInstancedPlasma( count = 1024 ) {
 
+	// Pinprick ionized micro-sparks (never obscures the 4 nested brass & titanium gimbal rings)
 	const triGeom = new THREE.BufferGeometry();
 	triGeom.setAttribute( 'position', new THREE.BufferAttribute( new Float32Array( [
-		- 0.07, 0.016, 0,
-		0.08, 0.0, 0,
-		- 0.07, - 0.016, 0,
+		- 0.018, 0.0045, 0,
+		0.022, 0.0, 0,
+		- 0.018, - 0.0045, 0,
 	] ), 3 ) );
 
 	const mat = new THREE.MeshBasicMaterial( {
 		color: 0xffffff,
 		transparent: true,
-		opacity: 0.72,
+		opacity: 0.48,
 		blending: THREE.AdditiveBlending,
 		depthWrite: false,
 		side: THREE.DoubleSide,
@@ -218,14 +222,14 @@ function createWebGLInstancedPlasma( count = 8192 ) {
 	for ( let i = 0; i < count; i ++ ) {
 
 		const u = ( i + 0.5 ) / count;
-		radii[ i ] = 0.95 + u * 2.35;
+		radii[ i ] = 0.72 + u * 1.95;
 		angles[ i ] = ( i * 2.39996323 ) % ( Math.PI * 2 );
-		speeds[ i ] = ( 0.65 + ( 1.25 / ( 0.4 + radii[ i ] ) ) ) * ( i % 2 === 0 ? 1 : 0.82 );
-		yOffsets[ i ] = ( ( ( i * 0.6180339887 ) % 1 ) - 0.5 ) * 2.4;
+		speeds[ i ] = ( 0.55 + ( 1.05 / ( 0.4 + radii[ i ] ) ) ) * ( i % 2 === 0 ? 1 : 0.82 );
+		yOffsets[ i ] = ( ( ( i * 0.6180339887 ) % 1 ) - 0.5 ) * 2.2;
 		phases[ i ] = ( i % 257 ) / 257 * Math.PI * 2;
 
-		if ( i % 5 === 0 ) scratchColor.setRGB( 1.0, 0.64, 0.22 );
-		else scratchColor.setRGB( 0.22, 0.88, 1.0 );
+		if ( i % 7 === 0 ) scratchColor.setRGB( 1.0, 0.68, 0.25 );
+		else scratchColor.setRGB( 0.26, 0.90, 1.0 );
 		mesh.setColorAt( i, scratchColor );
 
 	}
@@ -238,16 +242,16 @@ function createWebGLInstancedPlasma( count = 8192 ) {
 		mesh,
 		update( elapsed, dt, pulseBoost ) {
 
-			const boost = 1 + pulseBoost * 2.6;
-			const radialExpand = pulseBoost * 0.85;
+			const boost = 1 + pulseBoost * 2.4;
+			const radialExpand = pulseBoost * 0.65;
 			for ( let i = 0; i < count; i ++ ) {
 
 				angles[ i ] += speeds[ i ] * dt * boost;
 				const a = angles[ i ];
-				const r = radii[ i ] + radialExpand + Math.sin( elapsed * 1.4 + phases[ i ] ) * 0.14;
+				const r = radii[ i ] + radialExpand + Math.sin( elapsed * 1.4 + phases[ i ] ) * 0.12;
 				const px = CORE_CENTER[ 0 ] + Math.cos( a ) * r;
 				const pz = CORE_CENTER[ 2 ] + Math.sin( a ) * r;
-				const py = CORE_CENTER[ 1 ] + yOffsets[ i ] * 0.72 + Math.sin( a * 2.0 + elapsed * 1.6 ) * 0.22;
+				const py = CORE_CENTER[ 1 ] + yOffsets[ i ] * 0.75 + Math.sin( a * 2.0 + elapsed * 1.6 ) * 0.18;
 
 				dummy.position.set( px, py, pz );
 				dummy.rotation.set( Math.sin( a + elapsed ) * 0.4, - a, 0.15 );
@@ -285,9 +289,10 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	renderer.setSize( Math.max( 1, canvas.clientWidth || window.innerWidth ), Math.max( 1, canvas.clientHeight || window.innerHeight ), false );
 	renderer.outputColorSpace = THREE.SRGBColorSpace;
 	renderer.toneMapping = THREE.ACESFilmicToneMapping;
-	renderer.toneMappingExposure = 1.06;
+	renderer.toneMappingExposure = 1.0;
 	renderer.shadowMap.enabled = true;
 	renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+	renderer.info.autoReset = false;
 
 	const gl = renderer.getContext();
 	const dbgExt = gl.getExtension( 'WEBGL_debug_renderer_info' );
@@ -378,9 +383,9 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	} );
 	if ( ! ingotGeometry ) ingotGeometry = new THREE.BoxGeometry( 0.36, 0.36, 0.36 );
 
-	// 3. Lights + 2048x2048 PCFSoftShadowMap
+	// 3. Lights + 2048x2048 PCFSoftShadowMap calibrated to Concept Art
 	const reg0 = LIGHTING_REGIMES.twilight;
-	const ambientLight = new THREE.AmbientLight( reg0.ambientColor, reg0.ambientIntensity * 1.35 );
+	const ambientLight = new THREE.AmbientLight( reg0.ambientColor, reg0.ambientIntensity * 1.25 );
 
 	const sunLight = new THREE.DirectionalLight( reg0.sunColor, reg0.sunIntensity );
 	sunLight.position.set( ...reg0.sunPosition );
@@ -394,35 +399,35 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	sunLight.shadow.camera.bottom = - 12.5;
 	sunLight.shadow.bias = - 0.0004;
 
-	const coreLight = new THREE.PointLight( reg0.coreColor, reg0.coreIntensity, 18, 2 );
+	const coreLight = new THREE.PointLight( reg0.coreColor, reg0.coreIntensity, 16, 2 );
 	coreLight.position.set( ...CORE_CENTER );
 
-	const pitLight = new THREE.PointLight( reg0.pitColor, reg0.pitIntensity, 11, 2 );
+	const pitLight = new THREE.PointLight( reg0.pitColor, reg0.pitIntensity, 10, 2 );
 	pitLight.position.set( 0, - 1.85, 0 );
 
-	const westForgeLight = new THREE.PointLight( reg0.westBounceColor, reg0.westBounceIntensity, 16, 2 );
-	westForgeLight.position.set( - 8.15, 2.15, - 1.05 );
+	const westForgeLight = new THREE.PointLight( reg0.westBounceColor, reg0.westBounceIntensity, 11.5, 2 );
+	westForgeLight.position.set( - 9.15, 1.85, - 1.05 );
 
-	const eastCherenkovLight = new THREE.PointLight( reg0.eastBounceColor, reg0.eastBounceIntensity, 16, 2 );
-	eastCherenkovLight.position.set( 8.15, 2.15, - 1.05 );
+	const eastCherenkovLight = new THREE.PointLight( reg0.eastBounceColor, reg0.eastBounceIntensity, 11.5, 2 );
+	eastCherenkovLight.position.set( 9.15, 1.85, - 1.05 );
 
 	scene.add( ambientLight, sunLight, coreLight, pitLight, westForgeLight, eastCherenkovLight );
 
-	// 4. Custom WebGL2 Effects: Thin-Film Interference Shell + 14 Jagged 3D Lightning Arcs + 8,192 Lorentz Ribbons
-	report( 0.80, 'Building custom GLSL thin-film shell, 14 lightning arcs & 8,192 ribbons...' );
+	// 4. Custom WebGL2 Effects: Thin-Film Containment Halo + 40 Branching 3D Lightning Bolts + 1,024 Micro-Sparks
+	report( 0.80, 'Building custom GLSL thin-film shell, 40 branching lightning bolts & micro-sparks...' );
 	const coreShell = createWebGLThinFilmShell( textures.waveguideEmissive );
 	scene.add( coreShell.mesh );
 
 	const lightningArcs = createGyroLightningArcs( THREE, {
-		arcCount: 14,
+		arcCount: 40,
 		blending: THREE.AdditiveBlending,
 	} );
 	scene.add( lightningArcs.group );
 
-	const plasmaSystem = createWebGLInstancedPlasma( 8192 );
+	const plasmaSystem = createWebGLInstancedPlasma( 1024 );
 	scene.add( plasmaSystem.mesh );
 
-	// 5. Real-Time JS 3D Rigid-Body Solver (including Stepped Sunken Octagonal Reactor Pit & 6 Pylons!)
+	// 5. Real-Time JS 3D Rigid-Body Solver (Stepped Sunken Octagonal Reactor Pit & 6 Pylons)
 	const CELL_COUNT = 84;
 	const cellInstancedMesh = new THREE.InstancedMesh( ingotGeometry, palette.kineticCell, CELL_COUNT );
 	cellInstancedMesh.castShadow = true;
@@ -525,7 +530,6 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 	};
 
-	// Radial height profile of the 5-tier stepped sunken octagonal reactor pit!
 	const pitFloorHeight = ( r2d ) => {
 
 		if ( r2d >= 3.32 ) return 0.0;
@@ -557,7 +561,6 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 				if ( b.pos.y < floorY ) {
 
-					// Prevent tunneling outward through pit step riser wall
 					if ( b.pos.y < floorY - 0.28 && r2d > 1e-4 ) {
 
 						const clampR = r2d - 0.08;
@@ -578,7 +581,6 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 				}
 
-				// 6 Containment Pylon Pedestal Cylinders
 				if ( b.pos.y < 2.1 ) {
 
 					for ( const py of pylonCenters ) {
@@ -681,15 +683,15 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 	};
 
-	// 6. Post-Processing Composer
-	report( 0.92, 'Compiling WebGL2 EffectComposer, UnrealBloom & Dual Volumetric GLSL Pass...' );
+	// 6. Post-Processing Composer (Restrained High-Threshold HDR Bloom + IGN-Jittered Volumetric Pass)
+	report( 0.92, 'Compiling WebGL2 EffectComposer, High-Threshold UnrealBloom & Volumetric GLSL Pass...' );
 	const composer = new EffectComposer( renderer );
 	const renderPass = new RenderPass( scene, camera );
 	const bloomPass = new UnrealBloomPass(
 		new THREE.Vector2( Math.max( 1, canvas.clientWidth ), Math.max( 1, canvas.clientHeight ) ),
-		0.46,
-		0.60,
-		0.86,
+		0.22,
+		0.36,
+		1.28,
 	);
 	const volumetricPass = new ShaderPass( OpticalVolumetricShader );
 	const outputPass = new OutputPass();
@@ -703,6 +705,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	const pointerVec = new THREE.Vector2();
 	let pointerActive = false;
 	let lastHit = null;
+	let lastSceneDrawCalls = 0;
 	const pickTargets = [
 		assemblies.chamber,
 		assemblies.gyroscope,
@@ -780,8 +783,9 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		controls.update( dt );
 		pulseBoost = Math.max( 0, pulseBoost - dt * 0.75 );
 
+		camera.updateMatrixWorld();
 		updateGyroscopeKinematics( nodes, elapsed, pulseBoost );
-		lightningArcs.update( elapsed, pulseBoost );
+		lightningArcs.update( elapsed, pulseBoost, camera, activeRegime );
 		stepRigidBodies( dt );
 		plasmaSystem.update( elapsed, dt, pulseBoost );
 
@@ -812,7 +816,9 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 		}
 
+		renderer.info.reset();
 		composer.render( dt );
+		lastSceneDrawCalls = renderer.info.render.calls;
 
 		lastCpuMs = performance.now() - cpuStart;
 		frameCounter ++;
@@ -835,7 +841,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 	const notice = fallbackReason
 		? `Native D3D12 SM 6.6 unavailable (${fallbackReason}) — running full-fidelity WebGL2 PBR + PMREM fallback.`
-		: 'Running un-throttled WebGL2 PBR + 2048² PCF Shadows + PMREM IBL + UnrealBloom across all 390+ 3D objects. Open in Casimir Browser to unlock D3D12 SM 6.6, DXR 1.1, ReSTIR GI, C++ Jolt & FSR 3.1 / DLSS.';
+		: 'Running un-throttled WebGL2 PBR + 2048² PCF Shadows + PMREM IBL + UnrealBloom across all 418+ 3D entities. Open in Casimir Browser to unlock D3D12 SM 6.6, DXR 1.1, ReSTIR GI, C++ Jolt & FSR 3.1 / DLSS.';
 
 	const discreteSceneObjects = meshCount + lightningArcs.arcCount + CELL_COUNT + 3;
 
@@ -891,14 +897,14 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 				fps: measuredFps,
 				cpuMs: lastCpuMs,
 				gpuMs: 0,
-				simText: `${totalObjs} Objs · ${bodies.length + projectiles.length} Bodies · 8.2k FX`,
-				sceneStatsText: `${totalObjs} Discrete Objects (${meshCount} glTF + 84 Rigid + 14 Arcs) · ${( totalTriangles / 1000 ).toFixed( 1 )}k Tris`,
+				simText: `${totalObjs} Objs · ${bodies.length + projectiles.length} Bodies · 40 Arcs`,
+				sceneStatsText: `${totalObjs} Discrete Objects (${meshCount} glTF + 84 Rigid + 40 Arcs) · ${( totalTriangles / 1000 ).toFixed( 1 )}k Tris`,
 				adapterName: gpuLabel,
 				resolutionText: `${w}×${h} → ${w}×${h} (100% Native DPR)`,
 				upscalerText: 'WebGL2 MSAA + Native 100%',
 				giText: '2048² PCF Shadows + PMREM Equirect IBL',
 				pickText,
-				passChainText: `EffectComposer: RenderPass (${renderer.info.render.calls} draws) → ${bloomPass.enabled ? 'UnrealBloomPass → ' : ''}${volumetricEnabled ? 'DualVolumetricGLSL → ' : ''}ACESFilmicOutput`,
+				passChainText: `EffectComposer: RenderPass (${lastSceneDrawCalls} draws) → ${bloomPass.enabled ? 'UnrealBloomPass → ' : ''}${volumetricEnabled ? 'DualVolumetricGLSL → ' : ''}ACESFilmicOutput`,
 				contacts: 0,
 			};
 
@@ -939,7 +945,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 			sunLight.intensity = cfg.sunIntensity;
 			sunLight.position.set( ...cfg.sunPosition );
 			ambientLight.color.setHex( cfg.ambientColor );
-			ambientLight.intensity = cfg.ambientIntensity * 1.35;
+			ambientLight.intensity = cfg.ambientIntensity * 1.25;
 			coreLight.color.setHex( cfg.coreColor );
 			coreLight.intensity = cfg.coreIntensity;
 			pitLight.color.setHex( cfg.pitColor );
@@ -994,7 +1000,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		},
 		setFloorRoughness( val ) {
 
-			palette.basaltFloor.roughness = Math.max( 0.03, Math.min( 0.8, Number( val ) || 0.13 ) );
+			palette.basaltFloor.roughness = Math.max( 0.03, Math.min( 0.8, Number( val ) || 0.17 ) );
 
 		},
 		dispose() {

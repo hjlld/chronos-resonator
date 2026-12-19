@@ -1,8 +1,8 @@
 /**
- * Shared v2 Concept-Matched Scene Specification:
- * Camera presets (starting with [1] Concept Key-Art View), lighting regimes,
+ * Shared v2.3 Concept-Matched Scene Specification:
+ * Camera presets (starting with [1] Concept Key-Art View), balanced HDR lighting regimes,
  * 30-texture PBR material palette, 294-mesh glTF binder, gyroscope kinematics,
- * real-time 3D jagged electrical lightning arcs, and 84-cell sunken-pit physics layout.
+ * 40 branching 3D jagged electrical lightning filaments, and 84-cell sunken-pit physics layout.
  */
 
 export const CORE_CENTER = Object.freeze( [ 0, 3.32, 0 ] );
@@ -39,7 +39,7 @@ export const CAMERA_PRESETS = Object.freeze( {
 	monoliths: {
 		label: 'Consoles & Calibration',
 		position: [ 3.25, 2.25, 1.45 ],
-		target: [ 6.15, 1.15, -4.3 ],
+		target: [ 6.15, 1.15, - 4.3 ],
 		fov: 46,
 		dofFocus: 6.4,
 	},
@@ -49,64 +49,64 @@ export const LIGHTING_REGIMES = Object.freeze( {
 	twilight: {
 		label: 'Concept Key-Art Balance',
 		sunColor: 0xdbeaff,
-		sunIntensity: 4.8,
+		sunIntensity: 4.3,
 		sunPosition: [ - 1.8, 13.2, 2.4 ],
-		ambientColor: 0x627fa3,
-		ambientIntensity: 0.24,
-		coreColor: 0x45ebff,
-		coreIntensity: 32,
-		pitColor: 0x22d8ff,
-		pitIntensity: 18,
-		westBounceColor: 0xff6e1a,
-		westBounceIntensity: 26,
-		westEmissive: 0xff5a0e,
-		westEmissiveIntensity: 6.8,
-		eastBounceColor: 0x1ee0ff,
-		eastBounceIntensity: 20,
-		eastEmissive: 0x12c2ff,
-		eastEmissiveIntensity: 4.2,
-		envIntensity: 0.86,
+		ambientColor: 0x6a86aa,
+		ambientIntensity: 0.28,
+		coreColor: 0x52ecff,
+		coreIntensity: 18,
+		pitColor: 0x26d8ff,
+		pitIntensity: 11,
+		westBounceColor: 0xff7624,
+		westBounceIntensity: 13,
+		westEmissive: 0xff6214,
+		westEmissiveIntensity: 4.6,
+		eastBounceColor: 0x24e0ff,
+		eastBounceIntensity: 12,
+		eastEmissive: 0x16c2ff,
+		eastEmissiveIntensity: 2.8,
+		envIntensity: 0.88,
 	},
 	forge: {
 		label: 'Molten Forge Surge',
 		sunColor: 0xffcc92,
-		sunIntensity: 5.4,
+		sunIntensity: 4.8,
 		sunPosition: [ - 5.8, 11.4, 2.8 ],
-		ambientColor: 0x7d5d4b,
-		ambientIntensity: 0.20,
-		coreColor: 0xffa03d,
-		coreIntensity: 36,
-		pitColor: 0xff7b24,
-		pitIntensity: 20,
-		westBounceColor: 0xff520a,
-		westBounceIntensity: 42,
-		westEmissive: 0xff4800,
-		westEmissiveIntensity: 9.5,
+		ambientColor: 0x826350,
+		ambientIntensity: 0.24,
+		coreColor: 0xffa648,
+		coreIntensity: 21,
+		pitColor: 0xff8028,
+		pitIntensity: 12,
+		westBounceColor: 0xff5a10,
+		westBounceIntensity: 22,
+		westEmissive: 0xff4e06,
+		westEmissiveIntensity: 6.4,
 		eastBounceColor: 0xffa84c,
-		eastBounceIntensity: 12,
+		eastBounceIntensity: 9,
 		eastEmissive: 0x804210,
-		eastEmissiveIntensity: 1.6,
-		envIntensity: 0.76,
+		eastEmissiveIntensity: 1.4,
+		envIntensity: 0.80,
 	},
 	cherenkov: {
 		label: 'Cherenkov Overdrive',
 		sunColor: 0xc8eeff,
-		sunIntensity: 4.0,
+		sunIntensity: 3.9,
 		sunPosition: [ 3.6, 12.6, 3.2 ],
-		ambientColor: 0x42709c,
-		ambientIntensity: 0.25,
-		coreColor: 0x24f4ff,
-		coreIntensity: 42,
-		pitColor: 0x00f0ff,
-		pitIntensity: 28,
+		ambientColor: 0x4876a3,
+		ambientIntensity: 0.28,
+		coreColor: 0x2ef4ff,
+		coreIntensity: 24,
+		pitColor: 0x08f0ff,
+		pitIntensity: 16,
 		westBounceColor: 0x2f88ff,
-		westBounceIntensity: 14,
+		westBounceIntensity: 9,
 		westEmissive: 0x18488a,
-		westEmissiveIntensity: 1.8,
+		westEmissiveIntensity: 1.5,
 		eastBounceColor: 0x00f0ff,
-		eastBounceIntensity: 38,
+		eastBounceIntensity: 20,
 		eastEmissive: 0x00e5ff,
-		eastEmissiveIntensity: 7.5,
+		eastEmissiveIntensity: 4.8,
 		envIntensity: 0.94,
 	},
 } );
@@ -115,39 +115,40 @@ export function createChronosMaterialPalette( THREE, textures ) {
 
 	const v2 = ( x, y ) => new THREE.Vector2( x, y );
 
+	// Wet polished dark-slate basalt stone (dielectric wet stone, metalness 0.18 so diffuse stone texture stays rich)
 	const basaltFloor = new THREE.MeshStandardMaterial( {
 		name: 'BasaltFloorPBR',
-		color: 0xd0dae4,
+		color: 0xd8e2ec,
 		map: textures.basaltAlbedo,
 		normalMap: textures.basaltNormal,
-		normalScale: v2( 0.85, 0.85 ),
+		normalScale: v2( 0.72, 0.72 ),
 		roughnessMap: textures.basaltRoughness,
 		metalnessMap: textures.basaltMetalness,
-		roughness: 0.13,
-		metalness: 0.44,
+		roughness: 0.17,
+		metalness: 0.18,
 	} );
 
 	const concreteVault = new THREE.MeshStandardMaterial( {
 		name: 'ConcreteVaultPBR',
-		color: 0xc2c9d1,
+		color: 0xc4ccd4,
 		map: textures.concreteAlbedo,
 		normalMap: textures.concreteNormal,
-		normalScale: v2( 1.08, 1.08 ),
+		normalScale: v2( 1.02, 1.02 ),
 		roughnessMap: textures.concreteRoughness,
-		roughness: 0.86,
+		roughness: 0.85,
 		metalness: 0.05,
 	} );
 
 	const brushedTitanium = new THREE.MeshStandardMaterial( {
 		name: 'BrushedTitaniumPBR',
-		color: 0xcdd7e2,
+		color: 0xcfd9e4,
 		map: textures.titaniumAlbedo,
 		normalMap: textures.titaniumNormal,
-		normalScale: v2( 0.80, 0.80 ),
+		normalScale: v2( 0.78, 0.78 ),
 		roughnessMap: textures.titaniumRoughness,
 		metalnessMap: textures.titaniumMetalness,
 		roughness: 0.28,
-		metalness: 0.88,
+		metalness: 0.86,
 	} );
 
 	const forgedBrass = new THREE.MeshStandardMaterial( {
@@ -155,11 +156,11 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		color: 0xf4cf8e,
 		map: textures.brassAlbedo,
 		normalMap: textures.brassNormal,
-		normalScale: v2( 0.82, 0.82 ),
+		normalScale: v2( 0.80, 0.80 ),
 		roughnessMap: textures.brassRoughness,
 		metalnessMap: textures.brassMetalness,
-		roughness: 0.21,
-		metalness: 0.94,
+		roughness: 0.22,
+		metalness: 0.92,
 	} );
 
 	const copperCoil = new THREE.MeshStandardMaterial( {
@@ -167,14 +168,14 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		color: 0xffb37a,
 		map: textures.copperCoilAlbedo,
 		normalMap: textures.copperCoilNormal,
-		normalScale: v2( 1.15, 1.15 ),
+		normalScale: v2( 1.12, 1.12 ),
 		roughnessMap: textures.copperCoilRoughness,
 		metalnessMap: textures.copperCoilMetalness,
-		roughness: 0.20,
-		metalness: 0.95,
-		emissive: 0x8f2e06,
+		roughness: 0.21,
+		metalness: 0.94,
+		emissive: 0x7c2604,
 		emissiveMap: textures.copperCoilAlbedo,
-		emissiveIntensity: 0.72,
+		emissiveIntensity: 0.55,
 	} );
 
 	const cryoSteel = new THREE.MeshStandardMaterial( {
@@ -182,11 +183,11 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		color: 0xdce6f0,
 		map: textures.cryoSteelAlbedo,
 		normalMap: textures.cryoSteelNormal,
-		normalScale: v2( 0.95, 0.95 ),
+		normalScale: v2( 0.90, 0.90 ),
 		roughnessMap: textures.cryoSteelRoughness,
 		metalnessMap: textures.cryoSteelMetalness,
-		roughness: 0.32,
-		metalness: 0.82,
+		roughness: 0.34,
+		metalness: 0.78,
 	} );
 
 	const yellowCrane = new THREE.MeshStandardMaterial( {
@@ -194,11 +195,11 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		color: 0xf5c456,
 		map: textures.yellowCraneAlbedo,
 		normalMap: textures.yellowCraneNormal,
-		normalScale: v2( 0.88, 0.88 ),
+		normalScale: v2( 0.85, 0.85 ),
 		roughnessMap: textures.yellowCraneRoughness,
 		metalnessMap: textures.yellowCraneMetalness,
 		roughness: 0.40,
-		metalness: 0.32,
+		metalness: 0.30,
 	} );
 
 	const telemetryScreen = new THREE.MeshStandardMaterial( {
@@ -207,9 +208,9 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		map: textures.telemetryScreens,
 		emissive: 0xd6fbff,
 		emissiveMap: textures.telemetryScreens,
-		emissiveIntensity: 2.65,
-		roughness: 0.10,
-		metalness: 0.18,
+		emissiveIntensity: 1.95,
+		roughness: 0.12,
+		metalness: 0.16,
 	} );
 
 	const mirrorChrome = new THREE.MeshStandardMaterial( {
@@ -217,8 +218,8 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		color: 0xf2f7fc,
 		normalMap: textures.titaniumNormal,
 		normalScale: v2( 0.10, 0.10 ),
-		roughness: 0.04,
-		metalness: 0.99,
+		roughness: 0.05,
+		metalness: 0.98,
 	} );
 
 	const glazedCeramic = new THREE.MeshStandardMaterial( {
@@ -244,9 +245,9 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		map: textures.waveguideEmissive,
 		emissive: 0x29ecff,
 		emissiveMap: textures.waveguideEmissive,
-		emissiveIntensity: 8.5,
-		roughness: 0.18,
-		metalness: 0.5,
+		emissiveIntensity: 4.2,
+		roughness: 0.20,
+		metalness: 0.45,
 	} );
 
 	const amberWaveguide = new THREE.MeshStandardMaterial( {
@@ -255,65 +256,67 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		map: textures.waveguideEmissive,
 		emissive: 0xff9d2e,
 		emissiveMap: textures.waveguideEmissive,
-		emissiveIntensity: 7.8,
-		roughness: 0.2,
-		metalness: 0.55,
+		emissiveIntensity: 3.8,
+		roughness: 0.22,
+		metalness: 0.50,
 	} );
 
+	// Controlled surgical HDR emission for the 6 needle-thin pylon confinement lasers & central pit thread
 	const laserBeamCyan = new THREE.MeshStandardMaterial( {
 		name: 'CollimatedCyanPlasmaBeam',
-		color: 0x8cf6ff,
-		emissive: 0x45eeff,
-		emissiveIntensity: 13.5,
+		color: 0xc2fbff,
+		emissive: 0x52f0ff,
+		emissiveIntensity: 4.4,
 		roughness: 0.08,
-		metalness: 0.1,
+		metalness: 0.08,
 	} );
 
 	const warmLampBulb = new THREE.MeshStandardMaterial( {
 		name: 'HighBayWarmLampBulb',
 		color: 0xfff3dc,
 		emissive: 0xffdfab,
-		emissiveIntensity: 9.5,
-		roughness: 0.2,
+		emissiveIntensity: 4.2,
+		roughness: 0.22,
 		metalness: 0.05,
 	} );
 
+	// Balanced overcast daylight diffuser so SkylightMullionSpiderGrid & Truss Bridge stay crisp
 	const skylightDiffuser = new THREE.MeshStandardMaterial( {
 		name: 'SkylightDaylightDiffuserMat',
 		color: 0xdceeff,
 		emissive: 0xb8dcff,
-		emissiveIntensity: 3.8,
-		roughness: 0.35,
+		emissiveIntensity: 1.55,
+		roughness: 0.38,
 		metalness: 0.05,
 	} );
 
 	const quantumCoreSolid = new THREE.MeshStandardMaterial( {
 		name: 'CasimirQuantumCoreSolid',
-		color: 0x1a3342,
+		color: 0xc8fbff,
 		map: textures.waveguideEmissive,
-		emissive: 0x72f6ff,
+		emissive: 0x8ef8ff,
 		emissiveMap: textures.waveguideEmissive,
-		emissiveIntensity: 16.0,
-		roughness: 0.08,
-		metalness: 0.85,
+		emissiveIntensity: 8.2,
+		roughness: 0.06,
+		metalness: 0.65,
 	} );
 
 	const westForgePanel = new THREE.MeshStandardMaterial( {
 		name: 'WestMoltenSlagPourMat',
-		color: 0xff741c,
+		color: 0xff7a22,
 		roughnessMap: textures.concreteRoughness,
-		emissive: 0xff5a0e,
-		emissiveIntensity: 6.8,
+		emissive: 0xff6214,
+		emissiveIntensity: 4.6,
 		roughness: 0.34,
-		metalness: 0.12,
+		metalness: 0.10,
 	} );
 
 	const eastCherenkovPanel = new THREE.MeshStandardMaterial( {
 		name: 'EastCherenkovBouncePanel',
 		color: 0x1cd4ff,
 		roughnessMap: textures.concreteRoughness,
-		emissive: 0x12c2ff,
-		emissiveIntensity: 4.2,
+		emissive: 0x16c2ff,
+		emissiveIntensity: 2.8,
 		roughness: 0.42,
 		metalness: 0.10,
 	} );
@@ -325,20 +328,20 @@ export function createChronosMaterialPalette( THREE, textures ) {
 		normalMap: textures.titaniumNormal,
 		normalScale: v2( 0.65, 0.65 ),
 		roughnessMap: textures.titaniumRoughness,
-		roughness: 0.22,
-		metalness: 0.88,
+		roughness: 0.24,
+		metalness: 0.86,
 		emissive: 0x113647,
 		emissiveMap: textures.waveguideEmissive,
-		emissiveIntensity: 1.35,
+		emissiveIntensity: 1.15,
 	} );
 
 	const plasmaProjectile = new THREE.MeshStandardMaterial( {
 		name: 'PlasmaProjectileMat',
 		color: 0xffeedd,
 		emissive: 0xff9b38,
-		emissiveIntensity: 11.5,
+		emissiveIntensity: 6.5,
 		roughness: 0.08,
-		metalness: 0.92,
+		metalness: 0.90,
 	} );
 
 	return {
@@ -548,122 +551,310 @@ export function updateGyroscopeKinematics( nodes, elapsed, pulseBoost = 0 ) {
 }
 
 /**
- * Real-time animated 3D jagged electrical plasma lightning arcs branching between the
- * central Quantum Core (0, 3.45, 0) and the 4 nested gimbal rings (matching the concept art!).
+ * WebGL2 Batched 40-Bolt Branching 3D Jagged Electrical Lightning Filament System
+ * (24 primary core-to-ring bolts + 10 forked sub-branches + 6 vertical sunken-pit discharge bolts).
+ * Uses a custom GLSL `ShaderMaterial` (`across^5` white-hot inner spine + `across^2` electric-cyan
+ * corona sheath) matching the D3D12 SM 6.6 `createChronosLightningArcSystem` 1:1.
  */
 export function createGyroLightningArcs( THREE, options = {} ) {
 
-	const arcCount = options.arcCount ?? 14;
-	const segments = 9;
-	const group = new THREE.Group();
-	group.name = 'GyroPlasmaLightningArcs';
+	const arcCount = options.arcCount ?? 40;
+	const segments = 14;
+	const vertsPerArc = ( segments + 1 ) * 2;
+	const totalVerts = arcCount * vertsPerArc;
 
-	const matParams = {
-		color: 0xb8fbff,
-		transparent: true,
-		opacity: 0.9,
-		side: 2,
-		depthWrite: false,
-	};
-	if ( options.blending !== undefined ) matParams.blending = options.blending;
-	const material = new THREE.MeshBasicMaterial( matParams );
+	const positions = new Float32Array( totalVerts * 3 );
+	const uvs = new Float32Array( totalVerts * 2 );
+	const flickers = new Float32Array( totalVerts );
+	const indices = new Uint16Array( arcCount * segments * 6 );
 
-	const arcs = [];
+	let idxPtr = 0;
 	for ( let a = 0; a < arcCount; a ++ ) {
 
-		// Build a jagged 3D ribbon mesh of `segments` quads (segments * 2 triangles)
-		const vertCount = ( segments + 1 ) * 2;
-		const positions = new Float32Array( vertCount * 3 );
-		const indices = [];
-		for ( let s = 0; s < segments; s ++ ) {
+		const vBase = a * vertsPerArc;
+		for ( let s = 0; s <= segments; s ++ ) {
 
-			const b = s * 2;
-			indices.push( b, b + 1, b + 2, b + 1, b + 3, b + 2 );
+			const u = s / segments;
+			const uvOff = ( vBase + s * 2 ) * 2;
+			uvs[ uvOff ] = u;
+			uvs[ uvOff + 1 ] = 0.0;
+			uvs[ uvOff + 2 ] = u;
+			uvs[ uvOff + 3 ] = 1.0;
 
 		}
 
-		const geom = new THREE.BufferGeometry();
-		geom.setAttribute( 'position', new THREE.BufferAttribute( positions, 3 ) );
-		geom.setIndex( indices );
+		for ( let s = 0; s < segments; s ++ ) {
 
-		const mesh = new THREE.Mesh( geom, material );
-		mesh.name = `PlasmaLightningArc_${a + 1}`;
-		mesh.frustumCulled = false;
-		mesh.castShadow = false;
-		mesh.receiveShadow = false;
-		mesh.userData = { instanceMask: 0x04, opaque: false, rayTracingShadow: false };
-		group.add( mesh );
+			const b = vBase + s * 2;
+			indices[ idxPtr ++ ] = b;
+			indices[ idxPtr ++ ] = b + 1;
+			indices[ idxPtr ++ ] = b + 2;
+			indices[ idxPtr ++ ] = b + 1;
+			indices[ idxPtr ++ ] = b + 3;
+			indices[ idxPtr ++ ] = b + 2;
 
-		arcs.push( {
-			mesh,
-			geom,
-			positions,
-			seed: a * 17.31 + 3.7,
-			nextRefresh: 0,
-			dir: [ 1, 0, 0 ],
-		} );
+		}
 
 	}
 
-	// Deterministic fast hash so lightning crackles crisply without GC churn
-	const hash = ( n ) => {
+	const geom = new THREE.BufferGeometry();
+	const posAttr = new THREE.BufferAttribute( positions, 3 );
+	const flickerAttr = new THREE.BufferAttribute( flickers, 1 );
+	if ( THREE.DynamicDrawUsage !== undefined ) {
 
-		const x = Math.sin( n * 127.1 + 311.7 ) * 43758.5453;
+		posAttr.setUsage( THREE.DynamicDrawUsage );
+		flickerAttr.setUsage( THREE.DynamicDrawUsage );
+
+	}
+
+	geom.setAttribute( 'position', posAttr );
+	geom.setAttribute( 'uv', new THREE.BufferAttribute( uvs, 2 ) );
+	geom.setAttribute( 'aFlicker', flickerAttr );
+	geom.setIndex( new THREE.BufferAttribute( indices, 1 ) );
+
+	const material = new THREE.ShaderMaterial( {
+		name: 'WebGLChronosLightningArcGLSL',
+		transparent: true,
+		depthWrite: false,
+		depthTest: true,
+		side: THREE.DoubleSide,
+		blending: options.blending ?? THREE.AdditiveBlending,
+		uniforms: {
+			uCoreColor: { value: new THREE.Color( 0.94, 0.99, 1.0 ) },
+			uCoronaColor: { value: new THREE.Color( 0.22, 0.86, 1.0 ) },
+			uIntensity: { value: 1.45 },
+		},
+		vertexShader: /* glsl */`
+			attribute float aFlicker;
+			varying vec2 vUv;
+			varying float vFlicker;
+			void main() {
+				vUv = uv;
+				vFlicker = aFlicker;
+				gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+			}
+		`,
+		fragmentShader: /* glsl */`
+			uniform vec3 uCoreColor;
+			uniform vec3 uCoronaColor;
+			uniform float uIntensity;
+			varying vec2 vUv;
+			varying float vFlicker;
+			void main() {
+				float across = clamp( 1.0 - abs( vUv.y * 2.0 - 1.0 ), 0.0, 1.0 );
+				float a2 = across * across;
+				float spine = a2 * a2 * across;
+				float sheath = a2 * 0.55;
+				float endTaper = smoothstep( 0.0, 0.06, vUv.x ) * smoothstep( 1.0, 0.90, vUv.x );
+				vec3 rgb = ( uCoreColor * ( spine * 2.30 ) + uCoronaColor * sheath ) * ( vFlicker * uIntensity * endTaper );
+				gl_FragColor = vec4( max( rgb, vec3( 0.0 ) ), clamp( spine + sheath, 0.0, 1.0 ) );
+			}
+		`,
+	} );
+
+	const mesh = new THREE.Mesh( geom, material );
+	mesh.name = 'GyroPlasmaLightningArcs';
+	mesh.frustumCulled = false;
+	mesh.castShadow = false;
+	mesh.receiveShadow = false;
+
+	const group = new THREE.Group();
+	group.name = 'GyroPlasmaLightningArcGroup';
+	group.add( mesh );
+
+	const hash11 = ( p ) => {
+
+		let x = ( p * 0.1031 ) % 1;
+		if ( x < 0 ) x += 1;
+		x *= x + 33.33;
+		x *= x + x;
 		return x - Math.floor( x );
 
 	};
 
-	const update = ( elapsed, pulseBoost = 0 ) => {
+	const unitDir = ( seed ) => {
 
-		for ( let a = 0; a < arcs.length; a ++ ) {
+		const theta = hash11( seed ) * Math.PI * 2;
+		const cz = hash11( seed + 1.37 ) * 2 - 1;
+		const rxy = Math.sqrt( Math.max( 0, 1 - cz * cz ) );
+		return [ Math.cos( theta ) * rxy, cz, Math.sin( theta ) * rxy ];
 
-			const arc = arcs[ a ];
-			if ( elapsed >= arc.nextRefresh ) {
+	};
 
-				arc.nextRefresh = elapsed + 0.035 + hash( elapsed * 10 + arc.seed ) * 0.055;
-				const theta = hash( elapsed * 19.3 + arc.seed ) * Math.PI * 2;
-				const cz = hash( elapsed * 23.7 + arc.seed * 1.7 ) * 2 - 1;
-				const rxy = Math.sqrt( Math.max( 0, 1 - cz * cz ) );
-				arc.dir = [ Math.cos( theta ) * rxy, cz, Math.sin( theta ) * rxy ];
+	const ptsX = new Float32Array( segments + 1 );
+	const ptsY = new Float32Array( segments + 1 );
+	const ptsZ = new Float32Array( segments + 1 );
+	const widths = new Float32Array( segments + 1 );
 
-				const maxR = 1.65 + ( a % 3 ) * 0.36;
-				const widthBase = 0.022 + pulseBoost * 0.018;
-				const pos = arc.positions;
+	const update = ( elapsed, pulseBoost = 0, camera = null, regime = 'twilight' ) => {
 
-				for ( let s = 0; s <= segments; s ++ ) {
+		const camX = camera ? camera.position.x : 0;
+		const camY = camera ? camera.position.y : 2.45;
+		const camZ = camera ? camera.position.z : 14.85;
 
-					const t = s / segments;
-					const r = 0.52 + t * ( maxR - 0.52 );
-					const jagAmp = Math.sin( t * Math.PI ) * ( 0.24 + pulseBoost * 0.16 );
-					const jx = ( hash( s * 13.1 + elapsed * 47.0 + arc.seed ) - 0.5 ) * jagAmp;
-					const jy = ( hash( s * 29.7 + elapsed * 53.0 + arc.seed ) - 0.5 ) * jagAmp;
-					const jz = ( hash( s * 41.3 + elapsed * 61.0 + arc.seed ) - 0.5 ) * jagAmp;
+		material.uniforms.uIntensity.value = 1.42 + pulseBoost * 0.90;
+		if ( regime === 'forge' ) {
 
-					const px = CORE_CENTER[ 0 ] + arc.dir[ 0 ] * r + jx;
-					const py = CORE_CENTER[ 1 ] + arc.dir[ 1 ] * r + jy;
-					const pz = CORE_CENTER[ 2 ] + arc.dir[ 2 ] * r + jz;
+			material.uniforms.uCoreColor.value.setRGB( 1.0, 0.96, 0.86 );
+			material.uniforms.uCoronaColor.value.setRGB( 1.0, 0.58, 0.18 );
 
-					const w = widthBase * ( 1.0 - t * 0.55 );
-					// Offset ribbon normal orthogonally
-					const ox = - arc.dir[ 2 ] * w;
-					const oy = arc.dir[ 0 ] * w * 0.6;
-					const oz = arc.dir[ 0 ] * w;
+		} else if ( regime === 'cherenkov' ) {
 
-					const idx0 = s * 6;
-					pos[ idx0 ] = px - ox;
-					pos[ idx0 + 1 ] = py - oy;
-					pos[ idx0 + 2 ] = pz - oz;
-					pos[ idx0 + 3 ] = px + ox;
-					pos[ idx0 + 4 ] = py + oy;
-					pos[ idx0 + 5 ] = pz + oz;
+			material.uniforms.uCoreColor.value.setRGB( 0.92, 1.0, 1.0 );
+			material.uniforms.uCoronaColor.value.setRGB( 0.08, 0.92, 1.0 );
 
-				}
+		} else {
 
-				arc.geom.attributes.position.needsUpdate = true;
+			material.uniforms.uCoreColor.value.setRGB( 0.94, 0.99, 1.0 );
+			material.uniforms.uCoronaColor.value.setRGB( 0.22, 0.86, 1.0 );
+
+		}
+
+		for ( let a = 0; a < arcCount; a ++ ) {
+
+			const rate = 13.0 + ( a % 7 ) * 1.65;
+			const phaseVal = elapsed * rate + a * 0.73;
+			const tick = Math.floor( phaseVal );
+			const subPhase = phaseVal - tick;
+			const seed = tick * 19.37 + a * 31.17;
+
+			const alive = hash11( seed + 4.1 ) > 0.12 ? 1.0 : 0.18;
+			let flicker = alive * ( 0.48 + 0.78 * Math.exp( - subPhase * 2.4 ) ) * ( 1.0 + pulseBoost * 0.85 );
+
+			let sx, sy, sz, ex, ey, ez, baseWidth, jagScale;
+
+			if ( a < 24 ) {
+
+				const d0 = unitDir( seed );
+				const jx = ( hash11( seed + 7.9 ) - 0.5 ) * 0.34;
+				const jy = ( hash11( seed + 8.9 ) - 0.5 ) * 0.34;
+				const jz = ( hash11( seed + 9.9 ) - 0.5 ) * 0.34;
+				const d1x = d0[ 0 ] + jx, d1y = d0[ 1 ] + jy, d1z = d0[ 2 ] + jz;
+				const d1Len = Math.hypot( d1x, d1y, d1z ) || 1;
+				const ringSlot = a % 4;
+				const targetR = ringSlot === 0 ? 1.04 : ( ringSlot === 1 ? 1.48 : ( ringSlot === 2 ? 1.88 : 2.24 ) );
+				sx = CORE_CENTER[ 0 ] + d0[ 0 ] * 0.33;
+				sy = CORE_CENTER[ 1 ] + d0[ 1 ] * 0.33;
+				sz = CORE_CENTER[ 2 ] + d0[ 2 ] * 0.33;
+				ex = CORE_CENTER[ 0 ] + ( d1x / d1Len ) * targetR;
+				ey = CORE_CENTER[ 1 ] + ( d1y / d1Len ) * targetR;
+				ez = CORE_CENTER[ 2 ] + ( d1z / d1Len ) * targetR;
+				baseWidth = 0.015 + pulseBoost * 0.008;
+				jagScale = 0.19 + ringSlot * 0.035 + pulseBoost * 0.08;
+
+			} else if ( a < 34 ) {
+
+				const pIdx = ( a - 24 ) * 2 + 1;
+				const pRate = 13.0 + ( pIdx % 7 ) * 1.65;
+				const pTick = Math.floor( elapsed * pRate + pIdx * 0.73 );
+				const pSeed = pTick * 19.37 + pIdx * 31.17;
+				const pd = unitDir( pSeed );
+				const fx = pd[ 0 ] + ( hash11( seed + 13.7 ) - 0.5 ) * 0.95;
+				const fy = pd[ 1 ] + ( hash11( seed + 14.7 ) - 0.5 ) * 0.95;
+				const fz = pd[ 2 ] + ( hash11( seed + 15.7 ) - 0.5 ) * 0.95;
+				const fl = Math.hypot( fx, fy, fz ) || 1;
+				const sr = 0.78 + 0.32 * hash11( seed + 2.3 );
+				const er = 1.42 + 0.65 * hash11( seed + 9.1 );
+				sx = CORE_CENTER[ 0 ] + pd[ 0 ] * sr;
+				sy = CORE_CENTER[ 1 ] + pd[ 1 ] * sr;
+				sz = CORE_CENTER[ 2 ] + pd[ 2 ] * sr;
+				ex = CORE_CENTER[ 0 ] + ( fx / fl ) * er;
+				ey = CORE_CENTER[ 1 ] + ( fy / fl ) * er;
+				ez = CORE_CENTER[ 2 ] + ( fz / fl ) * er;
+				baseWidth = 0.0095 + pulseBoost * 0.005;
+				jagScale = 0.14 + pulseBoost * 0.06;
+				flicker *= 0.82;
+
+			} else {
+
+				const pitIdx = a - 34;
+				const angle = hash11( seed + 5.3 ) * Math.PI * 2;
+				const endR = 0.06 + 0.42 * hash11( seed + 11.9 );
+				sx = Math.cos( angle ) * 0.025;
+				sy = 0.30;
+				sz = Math.sin( angle ) * 0.025;
+				ex = Math.cos( angle + 1.1 ) * endR;
+				ey = - 2.58;
+				ez = Math.sin( angle + 1.1 ) * endR;
+				baseWidth = 0.013 + pulseBoost * 0.007;
+				jagScale = 0.13 + pulseBoost * 0.06;
+				flicker *= pitIdx < 3 ? 0.95 : 0.65;
+
+			}
+
+			const cx = ex - sx, cy = ey - sy, cz = ez - sz;
+			const cl = Math.hypot( cx, cy, cz ) || 1e-3;
+			const ax = cx / cl, ay = cy / cl, az = cz / cl;
+			const ux = Math.abs( ay ) > 0.92 ? 1 : 0;
+			const uy = Math.abs( ay ) > 0.92 ? 0 : 1;
+			let oax = ay * 0 - az * uy;
+			let oay = az * ux - ax * 0;
+			let oaz = ax * uy - ay * ux;
+			const oaLen = Math.hypot( oax, oay, oaz ) || 1;
+			oax /= oaLen; oay /= oaLen; oaz /= oaLen;
+			const obx = ay * oaz - az * oay;
+			const oby = az * oax - ax * oaz;
+			const obz = ax * oay - ay * oax;
+
+			for ( let s = 0; s <= segments; s ++ ) {
+
+				const t = s / segments;
+				const env = Math.sin( t * Math.PI );
+				const coarseIdx = Math.floor( t * 4.0 );
+				const cnx = hash11( seed + coarseIdx * 17.13 ) - 0.5;
+				const cny = hash11( seed + coarseIdx * 17.13 + 3.1 ) - 0.5;
+				const fnx = hash11( seed + s * 41.7 ) - 0.5;
+				const fny = hash11( seed + s * 41.7 + 5.7 ) - 0.5;
+				const drx = Math.sin( elapsed * 26.0 + s * 1.9 + a ) * 0.08;
+				const dry = Math.cos( elapsed * 23.0 - s * 2.1 + a * 1.3 ) * 0.08;
+				const dx = ( cnx * 1.15 + fnx * 0.75 + drx ) * ( jagScale * env );
+				const dy = ( cny * 1.15 + fny * 0.75 + dry ) * ( jagScale * env );
+
+				ptsX[ s ] = sx + cx * t + oax * dx + obx * dy;
+				ptsY[ s ] = sy + cy * t + oay * dx + oby * dy;
+				ptsZ[ s ] = sz + cz * t + oaz * dx + obz * dy;
+				widths[ s ] = baseWidth * ( 1.0 - t * 0.42 ) * ( 0.85 + 0.3 * env );
+
+			}
+
+			const vBase = a * vertsPerArc;
+			for ( let s = 0; s <= segments; s ++ ) {
+
+				const sPrev = s > 0 ? s - 1 : 0;
+				const sNext = s < segments ? s + 1 : segments;
+				const tx = ptsX[ sNext ] - ptsX[ sPrev ];
+				const ty = ptsY[ sNext ] - ptsY[ sPrev ];
+				const tz = ptsZ[ sNext ] - ptsZ[ sPrev ];
+
+				const vx = camX - ptsX[ s ];
+				const vy = camY - ptsY[ s ];
+				const vz = camZ - ptsZ[ s ];
+
+				let rx = ty * vz - tz * vy;
+				let ry = tz * vx - tx * vz;
+				let rz = tx * vy - ty * vx;
+				const rl = Math.hypot( rx, ry, rz ) || 1;
+				const w = widths[ s ] / rl;
+				rx *= w; ry *= w; rz *= w;
+
+				const pOff = ( vBase + s * 2 ) * 3;
+				positions[ pOff ] = ptsX[ s ] - rx;
+				positions[ pOff + 1 ] = ptsY[ s ] - ry;
+				positions[ pOff + 2 ] = ptsZ[ s ] - rz;
+				positions[ pOff + 3 ] = ptsX[ s ] + rx;
+				positions[ pOff + 4 ] = ptsY[ s ] + ry;
+				positions[ pOff + 5 ] = ptsZ[ s ] + rz;
+
+				const fOff = vBase + s * 2;
+				flickers[ fOff ] = flicker;
+				flickers[ fOff + 1 ] = flicker;
 
 			}
 
 		}
+
+		posAttr.needsUpdate = true;
+		flickerAttr.needsUpdate = true;
 
 	};
 
@@ -675,7 +866,7 @@ export function createGyroLightningArcs( THREE, options = {} ) {
 		update,
 		dispose() {
 
-			for ( const arc of arcs ) arc.geom.dispose();
+			geom.dispose();
 			material.dispose();
 
 		},
@@ -692,8 +883,6 @@ export function generateKineticCellSpawnLayout( count = 84 ) {
 		const layer = Math.floor( i / perRing );
 		const slot = i % perRing;
 		const angle = ( slot / perRing ) * Math.PI * 2 + layer * 0.27;
-		// Inner layers cascade directly into the 5-tier stepped octagonal reactor pit;
-		// outer layers bounce onto the wet brass-inlaid basalt inspection deck!
 		const radius = ( layer % 2 === 0 ) ? ( 2.25 + ( slot % 3 ) * 0.28 ) : ( 3.55 + ( slot % 2 ) * 0.32 );
 		const x = Math.cos( angle ) * radius;
 		const z = Math.sin( angle ) * radius;
