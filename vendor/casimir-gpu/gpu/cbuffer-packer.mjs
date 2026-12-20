@@ -33,7 +33,7 @@ function reflectedType( variable ) {
 	}
 
 	const sizeBytes = Number( variable.sizeBytes ) || 0;
-	const inferredColumns = variable.columns == null && type === 'float' && Number.isInteger( sizeBytes / 4 )
+	const inferredColumns = variable.columns == null && Number.isInteger( sizeBytes / 4 )
 		? Math.max( 1, Math.min( 4, sizeBytes / 4 ) ) : 1;
 	const inferredRows = variable.rows == null && sizeBytes === 64 ? 4
 		: variable.rows == null && sizeBytes === 48 ? 3 : 1;

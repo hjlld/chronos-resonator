@@ -3,22 +3,21 @@ import { BufferUsage } from '@casimir-gpu/gpu';
 // 20 uint metadata + 3 float4 material words + 24 world-matrix words
 // + 4 uint vertex-layout words = 60 uint32 (240 bytes).
 const WORDS = 60;
+const IDENTITY_WORLD = new Float32Array( [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] );
 
-function setFloat( words, offset, value ) {
+function setFloat( floats, offset, value ) {
 
-	const scratch = new ArrayBuffer( 4 );
-	new Float32Array( scratch )[ 0 ] = Number( value ) || 0;
-	words[ offset ] = new Uint32Array( scratch )[ 0 ];
+	floats[ offset ] = Number( value ) || 0;
 
 }
 
-function writeMatrix( words, offset, matrix ) {
+function writeMatrix( floats, offset, matrix ) {
 
 	for ( let row = 0; row < 3; row ++ ) {
 
 		for ( let column = 0; column < 4; column ++ ) {
 
-			setFloat( words, offset + row * 4 + column,
+			setFloat( floats, offset + row * 4 + column,
 				matrix[ row + column * 4 ] );
 
 		}
@@ -27,26 +26,25 @@ function writeMatrix( words, offset, matrix ) {
 
 }
 
-function multiplyMatrices( left, right ) {
+function instanceWorldMatrix( object, index, out ) {
 
-	const out = new Float32Array( 16 );
+	const parent = object.matrixWorld?.elements || IDENTITY_WORLD;
+	const local = object.instanceMatrix?.array, start = index * 16;
+	if ( ! object.isInstancedMesh || ! local || start < 0 || start + 16 > local.length ) {
+
+		out.set( parent ); return out;
+
+	}
+
 	for ( let column = 0; column < 4; column ++ ) for ( let row = 0; row < 4; row ++ ) {
 
-		let value = 0; for ( let k = 0; k < 4; k ++ ) value += left[ k * 4 + row ] * right[ column * 4 + k ];
+		let value = 0;
+		for ( let k = 0; k < 4; k ++ ) value += parent[ k * 4 + row ] * local[ start + column * 4 + k ];
 		out[ column * 4 + row ] = value;
 
 	}
 
 	return out;
-
-}
-
-function instanceWorldMatrix( object, index ) {
-
-	const parent = object.matrixWorld?.elements || new Float32Array( [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] );
-	if ( ! object.isInstancedMesh ) return parent;
-	const local = object.instanceMatrix?.array?.slice( index * 16, index * 16 + 16 );
-	return local?.length === 16 ? multiplyMatrices( parent, local ) : parent;
 
 }
 
@@ -66,14 +64,6 @@ function colour( value, fallback ) {
 
 }
 
-function meshSignature( entry, index ) {
-
-	const object = entry.object;
-	return `${object.uuid || object.id || ''}:${entry.instanceIndex}:${index}:` +
-		entry.transform.map( ( value ) => Number( value ).toFixed( 5 ) ).join( ',' );
-
-}
-
 /** GPU-resident scene records for ray-tracing instance transforms, geometry, and materials. */
 export class RayTracingSceneTable {
 
@@ -82,15 +72,28 @@ export class RayTracingSceneTable {
 		this.device = device;
 		this.renderer = renderer;
 		this.buffer = null;
-		this.signature = '';
+		this.signature = 0;
 		this.instances = [];
 		this.srvIndex = 0;
 		this._previous = new WeakMap();
-		this._identity = [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 ];
+		this._world = new Float32Array( 16 );
+		this._worldHash = new Float32Array( 1 );
+		this._worldBits = new Uint32Array( this._worldHash.buffer );
+		this._packed = null;
+		this._words = null;
+		this._floats = null;
 
 	}
 
-	_packInstance( entry, index, words ) {
+	_mix( hash, value ) {
+
+		this._worldHash[ 0 ] = Number( value ) || 0;
+		hash ^= this._worldBits[ 0 ];
+		return Math.imul( hash, 16777619 ) >>> 0;
+
+	}
+
+	_packInstance( entry, index, words, floats ) {
 
 		const object = entry.object;
 		const mapped = this._mapping?.get( entry.instanceId );
@@ -111,8 +114,8 @@ export class RayTracingSceneTable {
 
 		}
 
-		const emScale = Number( material.emissiveIntensity ?? 1 );
-		const emission = colour( material.emissive, 0 ).map( ( c, i ) => i < 3 ? c * emScale : c );
+		const emission = colour( material.emissive, 0 );
+		const emissionIntensity = Number( material.emissiveIntensity ?? 1 );
 		const mapBase = index * WORDS;
 		const put = ( slot, value ) => {
 
@@ -145,15 +148,15 @@ export class RayTracingSceneTable {
 		put( 17, textureIndex( this.renderer, material.emissiveMap ) );
 		put( 18, textureIndex( this.renderer, material.map ) );
 		put( 19, material.isMeshStandardMaterial ? 1 : 0 );
-		for ( let i = 0; i < 4; i ++ ) setFloat( words, mapBase + 20 + i, base[ i ] );
-		for ( let i = 0; i < 3; i ++ ) setFloat( words, mapBase + 24 + i, emission[ i ] );
-		setFloat( words, mapBase + 27, material.opacity ?? 1 );
-		setFloat( words, mapBase + 28, material.roughness ?? 0.5 );
-		setFloat( words, mapBase + 29, material.metalness ?? 0 );
-		setFloat( words, mapBase + 30, material.alphaTest ?? 0 );
+		for ( let i = 0; i < 4; i ++ ) setFloat( floats, mapBase + 20 + i, base[ i ] );
+		for ( let i = 0; i < 3; i ++ ) setFloat( floats, mapBase + 24 + i, emission[ i ] * emissionIntensity );
+		setFloat( floats, mapBase + 27, material.opacity ?? 1 );
+		setFloat( floats, mapBase + 28, material.roughness ?? 0.5 );
+		setFloat( floats, mapBase + 29, material.metalness ?? 0 );
+		setFloat( floats, mapBase + 30, material.alphaTest ?? 0 );
 		put( 31, entry.flags || 0 );
-		const world = instanceWorldMatrix( object, entry.instanceIndex );
-		writeMatrix( words, mapBase + 32, world );
+		const world = instanceWorldMatrix( object, entry.instanceIndex, this._world );
+		writeMatrix( floats, mapBase + 32, world );
 		let previous = this._previous.get( object )?.get( entry.instanceIndex );
 		if ( ! previous ) {
 
@@ -163,8 +166,8 @@ export class RayTracingSceneTable {
 
 		}
 
-		writeMatrix( words, mapBase + 44, previous );
-		setFloat( words, mapBase + 56, object.userData?.motionScale ?? 1 );
+		writeMatrix( floats, mapBase + 44, previous );
+		setFloat( floats, mapBase + 56, object.userData?.motionScale ?? 1 );
 		put( 57, packed ? 48 :
 			( position?.attribute?.gpuBuffer?.stride || 0 ) );
 		put( 58, packed ? 48 :
@@ -176,27 +179,39 @@ export class RayTracingSceneTable {
 
 	_signature( acceleration ) {
 
-		const parts = [];
+		let hash = 2166136261;
+		const mixValue = ( value ) => {
+
+			this._worldHash[ 0 ] = Number( value ) || 0;
+			hash ^= this._worldBits[ 0 ]; hash = Math.imul( hash, 16777619 ) >>> 0;
+
+		};
+
 		for ( const entry of acceleration.instances ) {
 
 			const object = entry.object;
 			const material = object.material || {};
-			const local = object.isInstancedMesh ? object.instanceMatrix?.array?.slice( entry.instanceIndex * 16, entry.instanceIndex * 16 + 16 ) : null;
-			const instanceColor = object.isInstancedMesh && object.instanceColor?.array
-				? object.instanceColor.array.slice( entry.instanceIndex * ( object.instanceColor.itemSize || 3 ),
-					entry.instanceIndex * ( object.instanceColor.itemSize || 3 ) + 3 ) : null;
-			parts.push( `${entry.blas?.handle || 0}:${entry.mask}:${entry.flags}:`,
-				object.matrixWorld?.elements?.join( ',' ) || '',
-				local?.join( ',' ) || '', instanceColor?.join( ',' ) || '',
-				material.uuid || material.id || '', material.alphaTest ?? 0,
-				material.roughness ?? 0, material.metalness ?? 0,
-				material.color?.r ?? 1, material.color?.g ?? 1,
-				material.color?.b ?? 1, material.emissive?.r ?? 0,
-				material.emissive?.g ?? 0, material.emissive?.b ?? 0 );
+			mixValue( entry.blas?.handle ); mixValue( entry.mask ); mixValue( entry.flags );
+			const world = object.matrixWorld?.elements || IDENTITY_WORLD;
+			for ( let index = 0; index < 16; index ++ ) mixValue( world[ index ] );
+			if ( object.isInstancedMesh ) {
+
+				const start = entry.instanceIndex * 16, local = object.instanceMatrix?.array;
+				for ( let index = 0; index < 16; index ++ ) mixValue( local?.[ start + index ] );
+				const colorStart = entry.instanceIndex * ( object.instanceColor?.itemSize || 3 );
+				for ( let index = 0; index < 3; index ++ ) mixValue( object.instanceColor?.array?.[ colorStart + index ] );
+
+			}
+
+			mixValue( material.id ); mixValue( material.alphaTest ); mixValue( material.roughness );
+			mixValue( material.metalness ); mixValue( material.opacity );
+			mixValue( material.color?.r ?? 1 ); mixValue( material.color?.g ?? 1 ); mixValue( material.color?.b ?? 1 );
+			mixValue( material.emissive?.r ?? 0 ); mixValue( material.emissive?.g ?? 0 );
+			mixValue( material.emissive?.b ?? 0 ); mixValue( material.emissiveIntensity ?? 1 );
 
 		}
 
-		return parts.join( '|' );
+		return hash;
 
 	}
 
@@ -206,7 +221,7 @@ export class RayTracingSceneTable {
 		if ( ! acceleration?.instances?.length ) {
 
 			this.instances = [];
-			this.signature = '';
+			this.signature = 0;
 			return this;
 
 		}
@@ -214,9 +229,18 @@ export class RayTracingSceneTable {
 		const signature = this._signature( acceleration );
 		if ( this.buffer && signature === this.signature ) return this;
 		this._mapping = acceleration.mapping || null;
-		const data = new Uint32Array( acceleration.instances.length * WORDS );
+		const byteLength = acceleration.instances.length * WORDS * 4;
+		if ( ! this._packed || this._packed.byteLength < byteLength ) {
+
+			this._packed = new ArrayBuffer( byteLength );
+			this._words = new Uint32Array( this._packed );
+			this._floats = new Float32Array( this._packed );
+
+		}
+
+		const data = this._words.subarray( 0, acceleration.instances.length * WORDS );
 		acceleration.instances.forEach( ( entry, index ) =>
-			this._packInstance( entry, index, data ) );
+			this._packInstance( entry, index, data, this._floats ) );
 		const bytes = data.byteLength;
 		if ( ! this.buffer || this.buffer.sizeBytes < bytes ) {
 
@@ -241,7 +265,6 @@ export class RayTracingSceneTable {
 
 		this.instances = acceleration.instances.slice();
 		this.signature = signature;
-		this._signatureParts = acceleration.instances.map( meshSignature );
 		return this;
 
 	}
@@ -256,8 +279,15 @@ export class RayTracingSceneTable {
 
 			const object = entry.object;
 			if ( ! this._previous.has( object ) ) this._previous.set( object, new Map() );
-			this._previous.get( object ).set( entry.instanceIndex,
-				Float32Array.from( instanceWorldMatrix( object, entry.instanceIndex ) ) );
+			let previous = this._previous.get( object ).get( entry.instanceIndex );
+			if ( ! previous ) {
+
+				previous = new Float32Array( 16 );
+				this._previous.get( object ).set( entry.instanceIndex, previous );
+
+			}
+
+			previous.set( instanceWorldMatrix( object, entry.instanceIndex, this._world ) );
 
 		}
 
@@ -269,7 +299,7 @@ export class RayTracingSceneTable {
 		if ( this.buffer ) this.device.destroy( this.buffer );
 		this.buffer = null;
 		this.instances = [];
-		this.signature = '';
+		this.signature = 0;
 
 	}
 

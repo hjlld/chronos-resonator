@@ -5,7 +5,7 @@ import {
 import { RayTracingSceneTable } from '../raytracing/RayTracingSceneTable.mjs';
 import { waitNextFrame, waitShaderDiagnostic } from './UniformPacker.mjs';
 
-const SOURCE = `
+const SOURCE = ( opaqueOnly ) => `
 cbuffer Params : register(b0) { uint4 gParams[16]; };
 ${RT_SURFACE_STRUCT}
 ${RAY_TRACING_COMMON_HLSL}
@@ -57,9 +57,22 @@ void GBufferMain(uint3 id : SV_DispatchThreadID) {
 		ray.Direction = direction;
 		ray.TMin = 0.001f;
 		ray.TMax = 10000.0f;
+		${ opaqueOnly ? `
 		RayQuery<RAY_FLAG_CULL_NON_OPAQUE> query;
-		query.TraceRayInline(tlas, RAY_FLAG_CULL_NON_OPAQUE, 0x01u, ray);
+		query.TraceRayInline(tlas, RAY_FLAG_NONE, 0x01u, ray);
 		query.Proceed();
+		` : `
+		RayQuery<RAY_FLAG_NONE> query;
+		query.TraceRayInline(tlas, RAY_FLAG_NONE, 0x01u, ray);
+		while (query.Proceed()) {
+			if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+				RTAcceptHit(table, query.CandidateInstanceID(),
+					query.CandidatePrimitiveIndex(),
+					query.CandidateTriangleBarycentrics())) {
+				query.CommitNonOpaqueTriangleHit();
+			}
+		}
+		` }
 		float4 albedo = float4(0.0f, 0.0f, 0.0f, 0.0f);
 		float4 normal = float4(0.0f, 0.0f, 0.0f, 0.0f);
 		float depth = 1.0f;
@@ -211,15 +224,23 @@ export class GBufferPipeline {
 	async compile() {
 
 		if ( this.compiled ) return;
-		const shader = this.device.createShaderModule( {
-			source: SOURCE, stage: 'compute', entryPoint: 'GBufferMain',
-			target: 'cs_6_6',
-		} );
-		await waitShaderDiagnostic( this.device, shader, 'GBufferPipeline' );
-		const pipeline = this.device.createComputePipeline( { shader, bindless: true } );
+		const compileVariant = async ( key, opaqueOnly ) => {
+
+			const shader = this.device.createShaderModule( {
+				source: SOURCE( opaqueOnly ), stage: 'compute', entryPoint: 'GBufferMain',
+				target: 'cs_6_6',
+			} );
+			await waitShaderDiagnostic( this.device, shader, `GBufferPipeline ${key}` );
+			const pipeline = this.device.createComputePipeline( { shader, bindless: true } );
+			if ( ! pipeline?.handle ) throw new Error( 'GBufferPipeline pipeline creation failed' );
+			return { shader, pipeline };
+
+		};
+
+		const opaque = await compileVariant( 'opaque', true );
+		const alphaTest = await compileVariant( 'alpha-test', false );
 		await waitNextFrame( this.device );
-		if ( ! pipeline?.handle ) throw new Error( 'GBufferPipeline pipeline creation failed' );
-		this.compiled = { shader, pipeline };
+		this.compiled = { opaque, alphaTest };
 
 	}
 
@@ -257,7 +278,7 @@ export class GBufferPipeline {
 
 		const create = ( format, label ) => this.device.createTexture( {
 			width, height, format, bindless: true,
-			usage: TextureUsage.STORAGE | TextureUsage.SAMPLED,
+			usage: TextureUsage.STORAGE | TextureUsage.SAMPLED | TextureUsage.RENDER_ATTACHMENT,
 			label: `GBuffer ${label}`,
 		} );
 		this.gBuffer = {
@@ -339,12 +360,16 @@ export class GBufferPipeline {
 		// (+jx, +jy) pixels in the same screen-space convention as _drawObject.
 		f[ 60 ] = - this._jitter[ 0 ] * 2 / target.width;
 		f[ 61 ] = this._jitter[ 1 ] * 2 / target.height;
+		const requiresAlphaTest = acceleration.instances.some( ( instance ) =>
+			( instance.flags & 1 ) !== 0 || instance.blasRecord?.descriptor?.opaque === false );
+		const variant = requiresAlphaTest ? this.compiled.alphaTest : this.compiled.opaque;
 		encoder.dispatchCompute( {
-			pipeline: this.compiled.pipeline,
+			pipeline: variant.pipeline,
 			workgroups: [ Math.ceil( target.width / 8 ), Math.ceil( target.height / 8 ), 1 ],
 			constants,
 		} );
 		this._lastConstants = constants;
+		this._lastQueryVariant = requiresAlphaTest ? 'alpha-test' : 'opaque';
 		this._previousViewProj = Float32Array.from( viewProj );
 		this.table.commitHistory();
 		this.active = true;
@@ -364,8 +389,12 @@ export class GBufferPipeline {
 
 		if ( this.compiled ) {
 
-			this.device.destroy( this.compiled.pipeline );
-			this.device.destroy( this.compiled.shader );
+			for ( const variant of Object.values( this.compiled ) ) {
+
+				this.device.destroy( variant.pipeline );
+				this.device.destroy( variant.shader );
+
+			}
 
 		}
 

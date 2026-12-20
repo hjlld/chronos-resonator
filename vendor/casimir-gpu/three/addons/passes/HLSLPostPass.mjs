@@ -139,8 +139,15 @@ export class HLSLPostPass extends PostPassBase {
 		set( 'width', baseConstants[ 2 ] ); set( 'height', baseConstants[ 3 ] );
 		for ( const variable of cbuffer.vars ) {
 
-			if ( Object.hasOwn( this.uniforms, variable.name ) ) set( variable.name, this.uniforms[ variable.name ],
-				Math.max( 1, Number( variable.columns ) || Math.floor( Number( variable.sizeBytes ) / 4 ) || 1 ) );
+			if ( Object.hasOwn( this.uniforms, variable.name ) ) {
+
+				// DXC may omit columns for reflected vectors and expose only the
+				// packed byte size. Four bytes always represent one 32-bit lane.
+				const width = Number( variable.columns ) ||
+					Math.max( 1, Math.floor( ( Number( variable.sizeBytes ) || 4 ) / 4 ) );
+				set( variable.name, this.uniforms[ variable.name ], width );
+
+			}
 
 		}
 

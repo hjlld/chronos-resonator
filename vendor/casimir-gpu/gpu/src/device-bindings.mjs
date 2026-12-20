@@ -1,101 +1,12 @@
 import { BinaryCommandEncoder } from '@casimir-gpu/gpu/binary-command-encoder';
 import { createLegacyCommandEncoder } from './legacy-encoder.mjs';
-import { makeResource, normalizeStencilCompare, normalizeStencilOp, unwrap } from './helpers.mjs';
 import {
-	BlendMode, BlasFlags, CullMode, DepthFunc, GpuTextureFormat,
-} from './constants.mjs';
-
-const formatNames = Object.freeze( {
-	'rgba8unorm': GpuTextureFormat.RGBA8_UNORM,
-	'rgba16float': GpuTextureFormat.RGBA16_FLOAT,
-	'r32float': GpuTextureFormat.R32_FLOAT,
-	'rg16float': GpuTextureFormat.RG16_FLOAT,
-	'bgra8unorm': GpuTextureFormat.BGRA8_UNORM,
-	'r32uint': GpuTextureFormat.R32_UINT,
-	'rg32uint': GpuTextureFormat.RG32_UINT,
-	'r8uint': GpuTextureFormat.R8_UINT,
-	'd32float': GpuTextureFormat.D32_FLOAT,
-	'depth32float': GpuTextureFormat.D32_FLOAT,
-	'bc6h-uf16': GpuTextureFormat.BC6H_UF16,
-	'bc7-unorm': GpuTextureFormat.BC7_UNORM,
-	'bc1-unorm': GpuTextureFormat.BC1_UNORM,
-	'bc1-unorm-srgb': GpuTextureFormat.BC1_UNORM_SRGB,
-	'bc3-unorm': GpuTextureFormat.BC3_UNORM,
-	'bc3-unorm-srgb': GpuTextureFormat.BC3_UNORM_SRGB,
-	'bc4-unorm': GpuTextureFormat.BC4_UNORM,
-	'bc5-unorm': GpuTextureFormat.BC5_UNORM,
-	'bc7-unorm-srgb': GpuTextureFormat.BC7_UNORM_SRGB,
-	'bc2-unorm': GpuTextureFormat.BC2_UNORM,
-	'bc2-unorm-srgb': GpuTextureFormat.BC2_UNORM_SRGB,
-	'bc6h-sf16': GpuTextureFormat.BC6H_SF16,
-	'rgba8unorm-srgb': GpuTextureFormat.RGBA8_UNORM_SRGB,
-	'depth32float-stencil8': GpuTextureFormat.D32_FLOAT_S8X24_UINT,
-	'd32float-s8uint': GpuTextureFormat.D32_FLOAT_S8X24_UINT,
-	'rgba32float': GpuTextureFormat.RGBA32_FLOAT,
-	'rg32float': GpuTextureFormat.RG32_FLOAT,
-	'none': GpuTextureFormat.INVALID,
-	'invalid': GpuTextureFormat.INVALID,
-} );
-
-function enumValue( value, names, fallback ) {
-
-	if ( typeof value === 'number' && Number.isFinite( value ) ) return value;
-	if ( typeof value === 'string' && names[ value.toLowerCase() ] !== undefined ) return names[ value.toLowerCase() ];
-	return fallback;
-
-}
-
-function textureFormat( value, fallback ) {
-
-	if ( typeof value === 'number' && Number.isFinite( value ) ) return value;
-	return typeof value === 'string' && formatNames[ value.toLowerCase() ] !== undefined
-		? formatNames[ value.toLowerCase() ] : fallback;
-
-}
-
-function enabled( value, fallback = false ) {
-
-	if ( value === true || value === 1 ) return true;
-	if ( value === false || value === 0 ) return false;
-	return fallback;
-
-}
-
-function normalizeGraphicsPipeline( desc ) {
-
-	const cullNames = { none: CullMode.NONE, front: CullMode.FRONT, back: CullMode.BACK };
-	const blendNames = { opaque: BlendMode.OPAQUE, alpha: BlendMode.ALPHA, additive: BlendMode.ADDITIVE };
-	const topologyNames = {
-		'triangle-list': 0, 'triangle-strip': 1, 'line-list': 2, 'line-strip': 3, 'point-list': 4,
-	};
-	const depthTest = enabled( desc.depthTest ?? desc.depthStencil?.depthEnable, false );
-	const depthWrite = enabled( desc.depthWrite ?? desc.depthStencil?.depthWriteEnable, false );
-	const colorFormatValue = desc.colorFormat ?? desc.colorFormats?.[ 0 ];
-	const depthFormatValue = desc.depthFormat;
-	const fragmentShader = desc.fragmentShader ?? desc.pixelShader;
-	return {
-		...desc,
-		fragmentShader: unwrap( fragmentShader ),
-		colorFormat: textureFormat( colorFormatValue, GpuTextureFormat.RGBA8_UNORM ),
-		depthFormat: textureFormat( depthFormatValue,
-			depthTest ? GpuTextureFormat.D32_FLOAT : GpuTextureFormat.INVALID ),
-		cullMode: enumValue( desc.cullMode,
-			cullNames, CullMode.NONE ),
-		blendMode: enumValue( desc.blendMode,
-			blendNames, BlendMode.OPAQUE ),
-		topology: typeof desc.topology === 'string'
-			? topologyNames[ desc.topology ] ?? 0 : Number( desc.topology ) || 0,
-		depthFunc: enumValue( desc.depthFunc ?? desc.depthCompare ?? desc.depthStencil?.depthFunc,
-			{ never: DepthFunc.NEVER, less: DepthFunc.LESS, equal: DepthFunc.EQUAL,
-				'less-equal': DepthFunc.LESS_EQUAL, greater: DepthFunc.GREATER,
-				'not-equal': DepthFunc.NOT_EQUAL, 'greater-equal': DepthFunc.GREATER_EQUAL,
-				always: DepthFunc.ALWAYS }, DepthFunc.LESS ),
-		depthTest,
-		depthWrite,
-	};
-
-}
-
+	makeResource, normalizeStencilCompare, normalizeStencilOp, textureFormatName, unwrap,
+} from './helpers.mjs';
+import { BlasFlags } from './constants.mjs';
+import { normalizeGraphicsPipeline } from './device-binding-normalization.mjs';
+import { installBufferReadbackBindings } from './device-buffer-readback.mjs';
+import { installBinarySubmissionBindings } from './device-binary-submission.mjs';
 
 export function installDeviceBindings( device, context ) {
 
@@ -371,92 +282,6 @@ export function installDeviceBindings( device, context ) {
 		},
 
 
-		async _waitBufferReadbackAsync( requestId, nativeSize, options = {} ) {
-
-			const maxAttempts = Math.max( 1, Math.trunc( Number( options.maxAttempts ) || 180 ) );
-			const intervalMs = Math.max( 0, Number( options.intervalMs ) || 16 );
-			let previousGeneration = device._presentGeneration;
-			let idlePolls = 0;
-			for ( let attempt = 0; attempt < maxAttempts; attempt ++ ) {
-
-				if ( options.frameTask?.error ) throw options.frameTask.error;
-				const result = context.raw.getBufferReadback();
-				if ( result && Number( result.requestId ) === requestId ) {
-
-					if ( Number( result.status ) === 2 ) throw new Error( 'Native GPU readback failed' );
-					if ( Number( result.status ) === 1 ) {
-
-						const data = result.data instanceof Uint8Array
-							? result.data.slice( 0, nativeSize )
-							: Uint8Array.from( result.data || [] ).slice( 0, nativeSize );
-						if ( data.byteLength !== nativeSize ) throw new Error( 'Native GPU returned a short readback' );
-						return data;
-
-					}
-
-				}
-
-				await new Promise( ( resolve ) => typeof requestAnimationFrame === 'function'
-					? requestAnimationFrame( () => resolve() ) : setTimeout( resolve, intervalMs ) );
-				// An active render loop advances the queue by itself. Only a headless
-				// caller, which never submits frames, needs to service it here.
-				if ( device._presentGeneration === previousGeneration ) idlePolls ++;
-				else {
-
-					previousGeneration = device._presentGeneration; idlePolls = 0;
-
-				}
-
-				if ( idlePolls >= 2 ) {
-
-					const entry = options.frameTask;
-					if ( entry && ! entry.consumed && ! entry.cancelled ) {
-
-						const encoder = new BinaryCommandEncoder(
-							( bytes, active ) => context.raw.submitBinaryCommands( bytes, active ) );
-						device._executeFrameTask( entry, encoder );
-						if ( ! entry.consumed || ! encoder.submit( false ) ) {
-
-							throw entry.error || new Error( 'Native GPU rejected the fallback readback command' );
-
-						}
-
-					}
-
-					device.pumpFrame(); idlePolls = 0; previousGeneration = device._presentGeneration;
-
-				}
-
-			}
-
-			throw new Error( `Buffer readback request ${requestId} timed out` );
-
-		},
-
-		async readbackBufferAsync( buffer, offsetBytes = 0, sizeBytes = 0, options = {} ) {
-
-			const nativeBuffer = unwrap( buffer );
-			const nativeOffset = Math.max( 0, Math.trunc( Number( offsetBytes ) || 0 ) );
-			const nativeSize = Math.max( 0, Math.trunc( Number( sizeBytes ) || 0 ) );
-			const requestId = Number( options.requestId ) || ( ( Math.random() * 0xFFFFFFFF ) >>> 0 ) || 1;
-			if ( ! context.raw || ! nativeBuffer || ! nativeSize ||
-			typeof context.raw.submitBinaryCommands !== 'function' ) {
-
-				throw new Error( 'Buffer readback requires an initialized native GPU device' );
-
-			}
-
-			const frameTask = device._enqueueFrameTask( ( frameEncoder ) =>
-				frameEncoder.readbackBuffer( nativeBuffer, {
-					offsetBytes: nativeOffset, dataBytes: nativeSize, requestId,
-				} ) );
-			return device._waitBufferReadbackAsync( requestId, nativeSize, {
-				...options, frameTask,
-			} );
-
-		},
-
-
 		createComputePipeline( desc = {} ) {
 
 			const h = context.raw ? context.raw.createComputePipeline( {
@@ -474,8 +299,9 @@ export function installDeviceBindings( device, context ) {
 				asShader: unwrap( desc.asShader ),
 				meshShader: unwrap( desc.meshShader ),
 				pixelShader: unwrap( desc.pixelShader ?? desc.fragmentShader ),
-				colorFormats: desc.colorFormats || [ 'bgra8unorm' ],
-				depthFormat: desc.depthFormat || 'invalid',
+				colorFormats: ( desc.colorFormats || [ 'bgra8unorm' ] ).map(
+					( format ) => textureFormatName( format ) ),
+				depthFormat: textureFormatName( desc.depthFormat ?? 'invalid' ),
 				blendMode: desc.blendMode || 'replace',
 				cullMode: desc.cullMode || 'none',
 				depthWrite: !! desc.depthWrite,
@@ -598,33 +424,9 @@ export function installDeviceBindings( device, context ) {
 
 		},
 
-		/**
-			* Submits a binary command stream.
-			* @param {Array|ArrayBufferView} commands - Recorded commands.
-			* @param {boolean} active - Active submission flag.
-			* @function
-			* @name submitBinaryCommands
-			* @memberof NativeGpuDevice#
-			* @instance
-			* @returns {boolean} Whether the condition holds.
-			*/
-		submitBinaryCommands( commands, active = true ) {
-
-			if ( ! context.raw || typeof context.raw.submitBinaryCommands !== 'function' ) return false;
-			const isArrayBuffer =
-			typeof ArrayBuffer !== 'undefined' && commands instanceof ArrayBuffer;
-			const isView =
-			typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView( commands );
-			if ( ! isArrayBuffer && ! isView ) return false;
-			const deferred = active === 'defer';
-			const accepted = !! context.raw.submitBinaryCommands( commands, active !== false );
-			if ( accepted && active !== false ) device._presentGeneration ++;
-			// Inactive side-queue submissions (readback/picking) must not service
-			// the canvas. The next active render frame drains them naturally.
-			if ( accepted && ! deferred && active !== false ) device.pumpFrame();
-			return accepted;
-
-		},
 	} );
+	installBufferReadbackBindings( device, context );
+	installBinarySubmissionBindings( device, context );
+
 
 }

@@ -1,0 +1,165 @@
+import { Vector3 } from '../../math.mjs';
+import { isForwardObject, materialsAreTransparent, materialsAreVisible } from './NativeRendererDraw.mjs';
+
+/** Records and submits one NativeRenderer frame. */
+export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
+
+	if ( renderer._disposed ) throw new Error( 'NativeRenderer is disposed' );
+	if ( ! renderer.isNative ) return false;
+	if ( ! renderer._ready ) throw new Error( 'NativeRenderer is not ready; await renderer.ready(scene) before rendering' );
+	const frameDeltaSeconds = Math.max( 0, Number( deltaSeconds ) || 0 );
+	renderer._elapsedSeconds += frameDeltaSeconds;
+	scene.updateMatrixWorld(); camera.updateMatrixWorld();
+	renderer._toneMappingActive = false;
+	const objects = [], opaqueObjects = [], transparentObjects = [];
+	let sortObjects = false;
+	scene.traverseVisible( ( object ) => {
+
+		if ( ! isForwardObject( object ) || ! materialsAreVisible( object.material ) ) return;
+		objects.push( object );
+		( materialsAreTransparent( object.material ) ? transparentObjects : opaqueObjects ).push( object );
+		sortObjects ||= Boolean( object.renderOrder );
+
+	} );
+	if ( sortObjects ) {
+
+		const order = ( left, right ) => ( left.renderOrder || 0 ) - ( right.renderOrder || 0 );
+		objects.sort( order ); opaqueObjects.sort( order ); transparentObjects.sort( order );
+
+	}
+
+	for ( const declaration of renderer.renderGraph.passes ) {
+
+		if ( declaration.enabled && declaration.pass?.enabled !== false ) {
+
+			declaration.pass?.beforeRender?.( { renderer, scene, camera,
+				frame: renderer.info.render.frame, deltaSeconds: Math.max( 0, Number( deltaSeconds ) || 0 ) } );
+
+		}
+
+	}
+
+	const encoder = renderer.device.createCommandEncoder();
+	renderer.nodeMaterials.recordPendingComputes( encoder );
+	const videoTextures = new Set();
+	for ( const material of renderer._hasVideoTextures ? renderer._materials( scene ) : [] ) {
+
+		for ( const value of Object.values( material ) ) {
+
+			if ( value?.isHardwareVideoTexture ) videoTextures.add( value );
+
+		}
+
+	}
+
+	for ( const texture of videoTextures ) texture.update( deltaSeconds, encoder );
+	const lights = renderer._createLights( scene );
+	const projection = camera.projectionMatrix.clone();
+	const clip = projection.elements;
+	for ( let column = 0; column < 4; column ++ ) {
+
+		const zIndex = column * 4 + 2, wIndex = column * 4 + 3;
+		clip[ zIndex ] = 0.5 * ( clip[ zIndex ] + clip[ wIndex ] );
+
+	}
+
+	const unjitteredViewProj = projection.clone().multiply( camera.matrixWorldInverse );
+	const jitter = renderer.gBufferPipeline?._jitter || [ 0, 0 ];
+	if ( jitter[ 0 ] || jitter[ 1 ] ) {
+
+		clip[ 12 ] += jitter[ 0 ] * 2 / ( renderer.renderWidth || renderer.viewport.width );
+		clip[ 13 ] -= jitter[ 1 ] * 2 / ( renderer.renderHeight || renderer.viewport.height );
+
+	}
+
+	const viewProj = projection.multiply( camera.matrixWorldInverse );
+	const cameraPos = camera.getWorldPosition( new Vector3() );
+	renderer.info.render.calls = 0; renderer.info.render.triangles = 0;
+	renderer._currentFrame = { objects, opaqueObjects, transparentObjects, camera, scene,
+		lights: lights || { count: 0, srvIndex: 0 },
+		time: renderer._elapsedSeconds, deltaSeconds: frameDeltaSeconds,
+		viewProj: viewProj.elements, cameraPos: [ cameraPos.x, cameraPos.y, cameraPos.z ],
+		unjitteredViewProj: unjitteredViewProj.elements,
+		previousUnjitteredViewProj: renderer._previousUnjitteredViewProj?.elements || unjitteredViewProj.elements,
+		ambient: lights?.ambient || [ 0.06, 0.06, 0.06 ],
+		textureIndexer: ( texture ) => renderer._textureIndex( texture ) };
+	renderer._packBuiltinUniforms( renderer._currentFrame );
+	renderer._renderState = {
+		renderer, camera, scene, frame: renderer.info.render.frame,
+		colorTarget: renderer._frameTarget, displayTarget: renderer._displayTarget,
+		gBuffer: null, previousCamera: renderer._previousCamera,
+		jitter: [ ...( renderer.gBufferPipeline?._jitter || [ 0, 0 ] ) ],
+	};
+	if ( renderer._needsGBuffer() ) {
+
+		if ( renderer._shouldUseRasterGBuffer( scene ) ) {
+
+			if ( ! renderer.rasterGBufferPipeline.compiled ) {
+
+				throw new Error( 'RasterGBufferPipeline is not compiled; call ready() after enabling G-Buffer' );
+
+			}
+
+			renderer.gBuffer = renderer.rasterGBufferPipeline.record( encoder, renderer._currentFrame );
+			renderer.gBufferPipeline.disable();
+
+		} else {
+
+			if ( ! renderer.gBufferPipeline.compiled ) {
+
+				throw new Error( 'GBufferPipeline is not compiled; call ready() after enabling G-Buffer' );
+
+			}
+
+			renderer.gBuffer = renderer.gBufferPipeline.record( encoder, renderer._currentFrame );
+			renderer.rasterGBufferPipeline.disable();
+
+		}
+
+		renderer._renderState.gBuffer = renderer.gBuffer;
+
+	} else {
+
+		renderer.gBufferPipeline.disable();
+		renderer.rasterGBufferPipeline.disable();
+		renderer.gBuffer = null;
+
+	}
+
+	renderer.renderGraph.record( encoder, { objects, camera, scene, frameTarget: renderer._frameTarget,
+		displayTarget: renderer._displayTarget, gBuffer: renderer.gBuffer, lights,
+		renderState: renderer._renderState, previousCamera: renderer._previousCamera,
+		viewport: { width: renderer.renderWidth, height: renderer.renderHeight }, renderer } );
+	renderer.device._drainFrameTasks?.( encoder );
+	renderer._previousCamera = {
+		view: camera.matrixWorldInverse.clone(), projection: camera.projectionMatrix.clone(),
+		position: camera.getWorldPosition( new Vector3() ), time: Number( performance.now?.() ?? Date.now() ),
+	};
+	renderer._previousUnjitteredViewProj = unjitteredViewProj.clone();
+	renderer._currentFrame = null;
+	renderer._renderState = null;
+	if ( ! encoder.submit( options.deferPump === true ? 'defer' : true ) ) {
+
+		throw new Error( 'NativeRenderer command submission failed' );
+
+	}
+
+	renderer.cache.releaseRetired();
+	for ( let index = renderer._retiredTargets.length - 1; index >= 0; index -- ) {
+
+		const entry = renderer._retiredTargets[ index ];
+		if ( renderer.info.render.frame >= entry.afterFrame ) {
+
+			if ( entry.resource?.handle ) renderer.device.destroy( entry.resource );
+			renderer._retiredTargets.splice( index, 1 );
+
+		}
+
+	}
+
+	renderer.info.render.frame ++;
+	Object.assign( renderer.info.memory, renderer.cache.info, {
+		geometries: renderer.cache.info.geometries, textures: renderer.cache.info.textures } );
+	return true;
+
+}

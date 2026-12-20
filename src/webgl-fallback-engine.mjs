@@ -1,5 +1,5 @@
 /**
- * Tier 1 — Standard Browser WebGL2 Engine v2.5 (Chrome, Edge, Firefox, Safari).
+ * Tier 1 — Standard Browser WebGL2 Engine v2.6 (Chrome, Edge, Firefox, Safari).
  *
  * Loads the exact same 6 Blender glTF 2.0 assemblies (294 discrete named meshes + 40 branching
  * 3D electrical lightning filaments + 84 rigid-body energy cells = 418+ discrete 3D entities)
@@ -15,7 +15,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.5.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=2.6.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -25,7 +25,7 @@ import {
 	createGyroLightningArcs,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.5.0';
+} from './scene-spec.mjs?v=2.6.0';
 
 function createWebGLThinFilmShell( waveguideTexture ) {
 
@@ -351,12 +351,12 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.5.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.6.0' ),
 	] );
 
 	const assemblies = {
@@ -849,7 +849,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	return {
 		tier: 1,
 		tierBadgeText: '[ TIER 1 · STANDARD BROWSER · WEBGL2 PBR + IBL ]',
-		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.5',
+		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.6',
 		tierNotice: notice,
 		capabilities: {
 			isNative: false,

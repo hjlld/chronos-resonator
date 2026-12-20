@@ -4,43 +4,43 @@
  */
 
 export const TEXTURE_MANIFEST = Object.freeze( [
-	{ key: 'basaltAlbedo', url: './assets/textures/basalt_albedo.jpg?v=2.5.0', srgb: true },
-	{ key: 'basaltNormal', url: './assets/textures/basalt_normal.png?v=2.5.0', srgb: false },
-	{ key: 'basaltRoughness', url: './assets/textures/basalt_roughness.png?v=2.5.0', srgb: false },
-	{ key: 'basaltMetalness', url: './assets/textures/basalt_metalness.png?v=2.5.0', srgb: false },
+	{ key: 'basaltAlbedo', url: './assets/textures/basalt_albedo.jpg?v=2.6.0', srgb: true },
+	{ key: 'basaltNormal', url: './assets/textures/basalt_normal.png?v=2.6.0', srgb: false },
+	{ key: 'basaltRoughness', url: './assets/textures/basalt_roughness.png?v=2.6.0', srgb: false },
+	{ key: 'basaltMetalness', url: './assets/textures/basalt_metalness.png?v=2.6.0', srgb: false },
 
-	{ key: 'concreteAlbedo', url: './assets/textures/concrete_albedo.jpg?v=2.5.0', srgb: true },
-	{ key: 'concreteNormal', url: './assets/textures/concrete_normal.png?v=2.5.0', srgb: false },
-	{ key: 'concreteRoughness', url: './assets/textures/concrete_roughness.png?v=2.5.0', srgb: false },
+	{ key: 'concreteAlbedo', url: './assets/textures/concrete_albedo.jpg?v=2.6.0', srgb: true },
+	{ key: 'concreteNormal', url: './assets/textures/concrete_normal.png?v=2.6.0', srgb: false },
+	{ key: 'concreteRoughness', url: './assets/textures/concrete_roughness.png?v=2.6.0', srgb: false },
 
-	{ key: 'titaniumAlbedo', url: './assets/textures/titanium_albedo.jpg?v=2.5.0', srgb: true },
-	{ key: 'titaniumNormal', url: './assets/textures/titanium_normal.png?v=2.5.0', srgb: false },
-	{ key: 'titaniumRoughness', url: './assets/textures/titanium_roughness.png?v=2.5.0', srgb: false },
-	{ key: 'titaniumMetalness', url: './assets/textures/titanium_metalness.png?v=2.5.0', srgb: false },
+	{ key: 'titaniumAlbedo', url: './assets/textures/titanium_albedo.jpg?v=2.6.0', srgb: true },
+	{ key: 'titaniumNormal', url: './assets/textures/titanium_normal.png?v=2.6.0', srgb: false },
+	{ key: 'titaniumRoughness', url: './assets/textures/titanium_roughness.png?v=2.6.0', srgb: false },
+	{ key: 'titaniumMetalness', url: './assets/textures/titanium_metalness.png?v=2.6.0', srgb: false },
 
-	{ key: 'brassAlbedo', url: './assets/textures/brass_albedo.jpg?v=2.5.0', srgb: true },
-	{ key: 'brassNormal', url: './assets/textures/brass_normal.png?v=2.5.0', srgb: false },
-	{ key: 'brassRoughness', url: './assets/textures/brass_roughness.png?v=2.5.0', srgb: false },
-	{ key: 'brassMetalness', url: './assets/textures/brass_metalness.png?v=2.5.0', srgb: false },
+	{ key: 'brassAlbedo', url: './assets/textures/brass_albedo.jpg?v=2.6.0', srgb: true },
+	{ key: 'brassNormal', url: './assets/textures/brass_normal.png?v=2.6.0', srgb: false },
+	{ key: 'brassRoughness', url: './assets/textures/brass_roughness.png?v=2.6.0', srgb: false },
+	{ key: 'brassMetalness', url: './assets/textures/brass_metalness.png?v=2.6.0', srgb: false },
 
-	{ key: 'copperCoilAlbedo', url: './assets/textures/copper_coil_albedo.jpg?v=2.5.0', srgb: true },
-	{ key: 'copperCoilNormal', url: './assets/textures/copper_coil_normal.png?v=2.5.0', srgb: false },
-	{ key: 'copperCoilRoughness', url: './assets/textures/copper_coil_roughness.png?v=2.5.0', srgb: false },
-	{ key: 'copperCoilMetalness', url: './assets/textures/copper_coil_metalness.png?v=2.5.0', srgb: false },
+	{ key: 'copperCoilAlbedo', url: './assets/textures/copper_coil_albedo.jpg?v=2.6.0', srgb: true },
+	{ key: 'copperCoilNormal', url: './assets/textures/copper_coil_normal.png?v=2.6.0', srgb: false },
+	{ key: 'copperCoilRoughness', url: './assets/textures/copper_coil_roughness.png?v=2.6.0', srgb: false },
+	{ key: 'copperCoilMetalness', url: './assets/textures/copper_coil_metalness.png?v=2.6.0', srgb: false },
 
-	{ key: 'cryoSteelAlbedo', url: './assets/textures/cryo_steel_albedo.jpg?v=2.5.0', srgb: true },
-	{ key: 'cryoSteelNormal', url: './assets/textures/cryo_steel_normal.png?v=2.5.0', srgb: false },
-	{ key: 'cryoSteelRoughness', url: './assets/textures/cryo_steel_roughness.png?v=2.5.0', srgb: false },
-	{ key: 'cryoSteelMetalness', url: './assets/textures/cryo_steel_metalness.png?v=2.5.0', srgb: false },
+	{ key: 'cryoSteelAlbedo', url: './assets/textures/cryo_steel_albedo.jpg?v=2.6.0', srgb: true },
+	{ key: 'cryoSteelNormal', url: './assets/textures/cryo_steel_normal.png?v=2.6.0', srgb: false },
+	{ key: 'cryoSteelRoughness', url: './assets/textures/cryo_steel_roughness.png?v=2.6.0', srgb: false },
+	{ key: 'cryoSteelMetalness', url: './assets/textures/cryo_steel_metalness.png?v=2.6.0', srgb: false },
 
-	{ key: 'yellowCraneAlbedo', url: './assets/textures/yellow_crane_albedo.jpg?v=2.5.0', srgb: true },
-	{ key: 'yellowCraneNormal', url: './assets/textures/yellow_crane_normal.png?v=2.5.0', srgb: false },
-	{ key: 'yellowCraneRoughness', url: './assets/textures/yellow_crane_roughness.png?v=2.5.0', srgb: false },
-	{ key: 'yellowCraneMetalness', url: './assets/textures/yellow_crane_metalness.png?v=2.5.0', srgb: false },
+	{ key: 'yellowCraneAlbedo', url: './assets/textures/yellow_crane_albedo.jpg?v=2.6.0', srgb: true },
+	{ key: 'yellowCraneNormal', url: './assets/textures/yellow_crane_normal.png?v=2.6.0', srgb: false },
+	{ key: 'yellowCraneRoughness', url: './assets/textures/yellow_crane_roughness.png?v=2.6.0', srgb: false },
+	{ key: 'yellowCraneMetalness', url: './assets/textures/yellow_crane_metalness.png?v=2.6.0', srgb: false },
 
-	{ key: 'telemetryScreens', url: './assets/textures/telemetry_screens.jpg?v=2.5.0', srgb: true, gltfAtlas: true },
-	{ key: 'waveguideEmissive', url: './assets/textures/waveguide_emissive.jpg?v=2.5.0', srgb: true },
-	{ key: 'foundryEnv', url: './assets/textures/foundry_env_equirect.jpg?v=2.5.0', srgb: true, equirect: true },
+	{ key: 'telemetryScreens', url: './assets/textures/telemetry_screens.jpg?v=2.6.0', srgb: true, gltfAtlas: true },
+	{ key: 'waveguideEmissive', url: './assets/textures/waveguide_emissive.jpg?v=2.6.0', srgb: true },
+	{ key: 'foundryEnv', url: './assets/textures/foundry_env_equirect.jpg?v=2.6.0', srgb: true, equirect: true },
 ] );
 
 function loadImageElement( url ) {
@@ -159,14 +159,20 @@ export function buildEngineTextures( THREE, rawSet, options = {} ) {
 
 		}
 
-		if ( isWebGL ) {
+		if ( raw.equirect ) {
+
+			tex.generateMipmaps = isWebGL;
+			tex.minFilter = isWebGL ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+
+		} else {
 
 			tex.generateMipmaps = true;
 			tex.minFilter = THREE.LinearMipmapLinearFilter;
-			tex.magFilter = THREE.LinearFilter;
-			tex.anisotropy = options.maxAnisotropy ?? 8;
 
 		}
+
+		tex.magFilter = THREE.LinearFilter;
+		tex.anisotropy = options.maxAnisotropy ?? 16;
 
 		tex.needsUpdate = true;
 		textures[ key ] = tex;

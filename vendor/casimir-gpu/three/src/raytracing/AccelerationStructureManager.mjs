@@ -39,11 +39,41 @@ function transform3x4( matrix ) {
 
 }
 
+const HASH_FLOAT = new Float32Array( 1 );
+const HASH_WORD = new Uint32Array( HASH_FLOAT.buffer );
+
 function signature( parts ) {
 
-	return parts.map( ( value ) => ArrayBuffer.isView( value )
-		? Array.from( value ).map( ( entry ) => Number( entry ).toFixed( 6 ) ).join( ',' )
-		: String( value ?? '' ) ).join( '|' );
+	let hash = 2166136261;
+	const mix = ( value ) => {
+
+		const number = Number( value ) || 0;
+		HASH_FLOAT[ 0 ] = number;
+		hash ^= HASH_WORD[ 0 ]; hash = Math.imul( hash, 16777619 ) >>> 0;
+
+	};
+
+	for ( const part of parts ) {
+
+		if ( ArrayBuffer.isView( part ) || Array.isArray( part ) ) {
+
+			mix( part.length );
+			for ( let index = 0; index < part.length; index ++ ) mix( part[ index ] );
+
+		} else if ( typeof part === 'string' ) {
+
+			mix( part.length );
+			for ( let index = 0; index < part.length; index ++ ) mix( part.charCodeAt( index ) );
+
+		} else {
+
+			mix( part );
+
+		}
+
+	}
+
+	return hash;
 
 }
 
@@ -183,7 +213,7 @@ export class AccelerationStructureManager {
 		let record = sceneRecord.blas.get( cacheKey );
 		if ( ! record ) {
 
-			record = { blas: null, descriptor: null, signature: '', generatedIndex: null };
+			record = { blas: null, descriptor: null, signature: 0, generatedIndex: null };
 			sceneRecord.blas.set( cacheKey, record );
 
 		}
@@ -288,7 +318,7 @@ export class AccelerationStructureManager {
 		scene.updateMatrixWorld?.();
 		const record = this.scenes.get( scene ) ?? {
 			blas: new Map(), tlas: null, instances: [], mapping: new Map(),
-			signature: '', pendingEncoder: null,
+			signature: 0, pendingEncoder: null,
 		};
 		this.scenes.set( scene, record );
 		this._liveScenes.add( scene );

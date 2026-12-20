@@ -262,7 +262,7 @@ export function installAdapterBindings( device, context ) {
 			* @instance
 			* @returns {number} Computed numeric value.
 			*/
-		getDescriptorIndex( handle, viewType = 'srv' ) {
+		getDescriptorIndex( handle, viewType = 'srv', mipLevel ) {
 
 			if ( ! context.raw || typeof context.raw.getDescriptorIndex !== 'function' ) return 0;
 			const nativeHandle = unwrap( handle );
@@ -274,10 +274,20 @@ export function installAdapterBindings( device, context ) {
 
 			}
 
-			return context.raw.getDescriptorIndex(
-				nativeHandle,
-				viewType === 'uav' ? 'uav' : 'srv',
-			);
+			const kind = viewType === 'uav' ? 'uav' : 'srv';
+			if ( mipLevel !== undefined && mipLevel !== null ) {
+
+				if ( ! Number.isInteger( mipLevel ) || mipLevel < 0 ) {
+
+					throw new RangeError( 'getDescriptorIndex mipLevel must be a non-negative integer' );
+
+				}
+
+				return context.raw.getDescriptorIndex( nativeHandle, kind, mipLevel );
+
+			}
+
+			return context.raw.getDescriptorIndex( nativeHandle, kind );
 
 		},
 

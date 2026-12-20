@@ -1,17 +1,9 @@
 import {
-	BufferUsage, TextureUsage, UnsignedByteType, FloatType, RGBAFormat, RGBFormat,
-	DataTexture,
+	BufferUsage,
 } from './cache-dependencies.mjs';
-
-function textureFormat( texture ) {
-
-	if ( texture.colorSpace === 'srgb' ) return 'rgba8unorm-srgb';
-	if ( texture.type === FloatType ) return 'rgba32float';
-	if ( texture.type === 1016 ) return texture.format === 1030 ? 'rg16float' : 'rgba16float';
-	if ( texture.format === RGBFormat ) return 'rgba8unorm';
-	return 'rgba8unorm';
-
-}
+import { TextureResourceStore } from './TextureResourceStore.mjs';
+import { GeometryMorphStore } from './GeometryMorphStore.mjs';
+import { uploadCacheBuffer } from './GpuBufferUpload.mjs';
 
 function bytesOf( data ) {
 
@@ -78,32 +70,16 @@ export class GpuResourceCache {
 
 		this.device = device; this._geometries = new Map(); this._textures = new Map(); this._derived = new Map();
 		this._retired = [];
-		this._pipelines = new Map(); this._descriptors = new Map(); this._disposed = false;
+		this._pipelines = new Map(); this._descriptors = new Map();
+		this._textureResources = new TextureResourceStore( device, this );
+		this._morphResources = new GeometryMorphStore( device );
+		this._disposed = false;
 		this.info = { geometries: 0, textures: 0, buffers: 0, pipelines: 0 };
 
 	}
 	_buffer( desc, data ) {
 
-		const requestedBytes = Math.max( 1, Math.trunc( Number( desc.sizeBytes ) || 0 ) );
-		const uploadBytes = Math.ceil( requestedBytes / 4 ) * 4;
-		const resource = this.device.createBuffer( { ...desc, sizeBytes: uploadBytes } );
-		if ( ! resource?.handle ) throw new Error( `GpuResourceCache failed to create ${desc.label || 'buffer'}` );
-		this.info.buffers ++;
-		if ( data ) {
-
-			const bytes = data instanceof Uint8Array ? data : bytesOf( data );
-			const padded = bytes.byteLength % 4 ? new Uint8Array( Math.ceil( bytes.byteLength / 4 ) * 4 ) : bytes;
-			if ( padded !== bytes ) padded.set( bytes );
-			if ( ! this.device.writeBuffer( resource, 0, padded ) ) {
-
-				this.device.destroy( resource ); this.info.buffers --;
-				throw new Error( `GpuResourceCache failed to upload ${desc.label || 'buffer'}` );
-
-			}
-
-		}
-
-		return resource;
+		return uploadCacheBuffer( this, desc, data );
 
 	}
 	/**
@@ -365,121 +341,15 @@ export class GpuResourceCache {
 	}
 	_initMorphGeometry( object, geometry, record ) {
 
-		const targets = geometry.morphAttributes?.position;
-		const influences = object?.morphTargetInfluences;
-		const basePosition = geometry.attributes?.position;
-		if ( ! object?.isMesh || ! targets?.length || ! influences?.length ||
-			targets.some( ( target ) => ! target?.array ) || ! basePosition?.array ) return;
-		const positionView = record.attributes.get( 'position' );
-		if ( ! positionView?.resource || positionView.attribute.isInterleavedBufferAttribute ) return;
-		const targetCount = Math.min( targets.length, influences.length );
-		const position = new Float32Array( basePosition.count * 3 );
-		const normalTargets = geometry.morphAttributes?.normal?.filter( ( target ) =>
-			target?.array && target.count === basePosition.count );
-		const baseNormal = geometry.attributes?.normal;
-		const normalView = record.attributes.get( 'normal' );
-		const normals = normalTargets?.length && baseNormal?.array && normalView?.resource
-			? new Float32Array( basePosition.count * 3 ) : null;
-		record.morph = { object, geometry, influences, targetCount, targets, position, normals,
-			positionBytes: new Uint8Array( position.buffer ), normalBytes: normals ? new Uint8Array( normals.buffer ) : null,
-			lastWeights: new Float32Array( targetCount ).fill( Number.NaN ), relative: geometry.morphTargetsRelative === true,
-			basePosition: basePosition.array, baseNormal: baseNormal?.array || null, positionView, normalView };
-		this._updateMorphGeometry( object, record, true );
+		return this._morphResources.initialize( object, geometry, record );
 
 	}
 	_updateMorphGeometry( object, record, force = false ) {
 
-		const morph = record.morph;
-		if ( ! morph || object !== morph.object ) return false;
-		const influences = object.morphTargetInfluences;
-		if ( ! influences || influences.length < morph.targetCount ) return false;
-		let changed = force;
-		for ( let i = 0; i < morph.targetCount; i ++ ) {
-
-			const value = Number( influences[ i ] ) || 0;
-			if ( ! Object.is( value, morph.lastWeights[ i ] ) ) {
-
-				changed = true; morph.lastWeights[ i ] = value;
-
-			}
-
-		}
-
-		if ( ! changed ) return false;
-		const count = morph.basePosition.length / 3;
-		if ( morph.relative ) morph.position.set( morph.basePosition );
-		else {
-
-			let weightSum = 0;
-			for ( let i = 0; i < morph.targetCount; i ++ ) weightSum += Number( influences[ i ] ) || 0;
-			for ( let i = 0; i < morph.position.length; i ++ ) morph.position[ i ] = morph.basePosition[ i ] * ( 1 - weightSum );
-
-		}
-
-		for ( let targetIndex = 0; targetIndex < morph.targetCount; targetIndex ++ ) {
-
-			const weight = Number( influences[ targetIndex ] ) || 0;
-			if ( weight === 0 ) continue;
-			const delta = morph.targets[ targetIndex ].array;
-			for ( let vertex = 0; vertex < count; vertex ++ ) {
-
-				const offset = vertex * 3;
-				morph.position[ offset ] += delta[ offset ] * weight;
-				morph.position[ offset + 1 ] += delta[ offset + 1 ] * weight;
-				morph.position[ offset + 2 ] += delta[ offset + 2 ] * weight;
-
-			}
-
-		}
-
-		if ( morph.normals ) {
-
-			if ( morph.relative ) morph.normals.set( morph.baseNormal );
-			else morph.normals.fill( 0 );
-			for ( let targetIndex = 0; targetIndex < morph.targetCount; targetIndex ++ ) {
-
-				const weight = Number( influences[ targetIndex ] ) || 0;
-				const delta = morph.geometry.morphAttributes.normal?.[ targetIndex ]?.array;
-				if ( weight === 0 || ! delta ) continue;
-				for ( let vertex = 0; vertex < count; vertex ++ ) {
-
-					const offset = vertex * 3;
-					morph.normals[ offset ] += delta[ offset ] * weight;
-					morph.normals[ offset + 1 ] += delta[ offset + 1 ] * weight;
-					morph.normals[ offset + 2 ] += delta[ offset + 2 ] * weight;
-
-				}
-
-			}
-
-			for ( let vertex = 0; vertex < count; vertex ++ ) {
-
-				const offset = vertex * 3;
-				const x = morph.normals[ offset ], y = morph.normals[ offset + 1 ], z = morph.normals[ offset + 2 ];
-				const length = Math.hypot( x, y, z ) || 1;
-				morph.normals[ offset ] = x / length; morph.normals[ offset + 1 ] = y / length;
-				morph.normals[ offset + 2 ] = z / length;
-
-			}
-
-		}
-
-		if ( ! this.device.writeBuffer( morph.positionView.resource, 0, morph.positionBytes ) ) {
-
-			throw new Error( 'GpuResourceCache failed to upload morphed positions' );
-
-		}
-
-		if ( morph.normals && ! this.device.writeBuffer( morph.normalView.resource, 0, morph.normalBytes ) ) {
-
-			throw new Error( 'GpuResourceCache failed to upload morphed normals' );
-
-		}
-
-		record.morphUploads = ( record.morphUploads || 0 ) + 1;
-		return true;
+		return this._morphResources.update( object, record, force );
 
 	}
+
 	/** Releases retired geometry resources after the renderer has submitted its current frame. */
 	releaseRetired() {
 
@@ -501,44 +371,58 @@ export class GpuResourceCache {
 		*/
 	ensureTexture( texture ) {
 
-		if ( this._disposed ) throw new Error( 'GpuResourceCache is disposed' );
-		if ( texture?.isTexture !== true ) throw new TypeError( 'ensureTexture requires a Texture' );
-		if ( this._textures.has( texture ) ) return this._textures.get( texture );
-		if ( texture.gpuResource ) {
+		return this._textureResources.ensureTexture( texture );
 
-			this._textures.set( texture, texture.gpuResource ); return texture.gpuResource;
+	}
+	/** Prepares a native compute mip chain before rendering.
+		* @param {import('@casimir-gpu/three').Texture} texture - Texture to prepare.
+		* @returns {Promise<import('@casimir-gpu/gpu').TextureResource>} Prepared resource. */
+	async prepareTexture( texture ) {
 
-		}
+		return this._textureResources.prepareTexture( texture );
 
-		const width = texture.width ?? texture.image?.width ?? texture.image?.[ 0 ]?.width ?? 0;
-		const height = texture.height ?? texture.image?.height ?? texture.image?.[ 0 ]?.height ?? 0;
-		if ( ! width || ! height ) throw new Error( 'Texture upload requires numeric width and height' );
-		const format = textureFormat( texture );
-		const resource = this.device.createTexture( { width, height, format, usage: TextureUsage.SAMPLED | TextureUsage.COPY_DST, bindless: true, label: texture.name || 'Texture' } );
-		if ( ! resource?.handle ) throw new Error( 'Native GPU failed to create a texture' );
-		const data = texture.image?.data ?? texture.image;
-		const bpp = {
-			'rgba32float': 16, 'rgba16float': 8, 'rg32float': 8, 'rg16float': 4,
-			'r32float': 4, 'r32uint': 4, 'r8uint': 1,
-		}[ format ] ?? 4;
-		if ( data && ! this.device.writeTexture( resource, { width, height, bytesPerRow: width * bpp }, bytesOf( data ) ) ) {
+	}
+	/**
+	 * Builds and caches a six-level RGBA16F environment pyramid. Levels 0..4 are
+	 * roughness-convolved GGX radiance and level 5 is diffuse irradiance / PI.
+	 * @param {import('@casimir-gpu/three').Texture} texture - Equirectangular environment.
+	 * @returns {import('@casimir-gpu/gpu').TextureResource|null} Cached pyramid, or null when CPU data is unavailable.
+	 */
+	ensureEnvironmentMap( texture ) {
 
-			this.device.destroy( resource ); throw new Error( 'Native GPU failed to upload texture data' );
+		return this._textureResources.ensureEnvironmentMap( texture );
 
-		}
+	}
+	/** Returns whether an environment resource uses discrete GPU array layers.
+		* @param {import('@casimir-gpu/gpu').TextureResource} resource - Environment texture resource.
+		* @returns {boolean} Whether shaders must use Texture2DArray sampling. */
+	isEnvironmentMapArray( resource ) {
 
-		texture.gpuResource = resource; this._textures.set( texture, resource ); this.info.textures = this._textures.size; return resource;
+		return this._textureResources.environments.isArray( resource );
+
+	}
+	/** Prepares browser-loaded equirectangular environments asynchronously.
+		* @param {import('@casimir-gpu/three').Texture} texture - Environment texture.
+		* @returns {Promise<import('@casimir-gpu/gpu').TextureResource|null>} Cached pyramid. */
+	async prepareEnvironmentMap( texture ) {
+
+		return this._textureResources.prepareEnvironmentMap( texture );
 
 	}
 	/**
 		* Returns and caches a bindless descriptor index.
 		* @param {Parameters<import('@casimir-gpu/three').GpuResourceCache["getDescriptorIndex"]>[0]} resource - GPU resource.
 		* @param {string} [viewType='srv'] - Descriptor view type.
+		* @param {number} [mipLevel] - Optional single-mip view level.
 		* @returns {number} Descriptor index.
 		*/
-	getDescriptorIndex( resource, viewType = 'srv' ) {
+	getDescriptorIndex( resource, viewType = 'srv', mipLevel ) {
 
-		const key = `${resource?.handle}:${viewType}`; if ( ! this._descriptors.has( key ) ) this._descriptors.set( key, this.device.getDescriptorIndex( resource, viewType ) ); return this._descriptors.get( key );
+		const singleMip = mipLevel !== undefined && mipLevel !== null;
+		const key = singleMip ? `${resource?.handle}:${viewType}:${mipLevel}` : `${resource?.handle}:${viewType}`;
+		if ( ! this._descriptors.has( key ) ) this._descriptors.set( key,
+			this.device.getDescriptorIndex( resource, viewType, singleMip ? mipLevel : undefined ) );
+		return this._descriptors.get( key );
 
 	}
 	/**
@@ -587,9 +471,7 @@ export class GpuResourceCache {
 		*/
 	releaseTexture( texture ) {
 
-		const resource = this._textures.get( texture ); if ( ! resource ) return;
-		if ( ! texture.gpuResource || texture.gpuResource === resource ) this.device.destroy( resource );
-		this._textures.delete( texture ); this.info.textures = this._textures.size;
+		this._textureResources.release( texture );
 
 	}
 	/** Releases all cached resources and descriptor indices. */
@@ -599,6 +481,7 @@ export class GpuResourceCache {
 		for ( const geometry of [ ...this._geometries.keys() ] ) this.releaseGeometry( geometry );
 		this.releaseRetired();
 		for ( const texture of [ ...this._textures.keys() ] ) this.releaseTexture( texture );
+		this._textureResources.dispose();
 		for ( const pipeline of this._pipelines.values() ) this.device.destroy( pipeline );
 		for ( const entry of this._derived.values() ) {
 

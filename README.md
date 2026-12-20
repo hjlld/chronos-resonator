@@ -1,4 +1,4 @@
-# CHRONOS RESONATOR (v2.5 4K DXR High-FPS & ACES Edition) — Casimir Quantum Foundry Showcase
+# CHRONOS RESONATOR (v2.6 Upstream SDK & 4K DXR Edition) — Casimir Quantum Foundry Showcase
 
 Real-time 3D graphics, ray-tracing, GPU compute, and multi-threaded physics showcase built for **Casimir Browser** (`@casimir-gpu/three`, `@casimir-gpu/gpu`, `@casimir-gpu/jolt-physics`, `@casimir-gpu/sdk`) with a full-fidelity, un-throttled **WebGL 2.0** baseline for standard browsers.
 
@@ -20,7 +20,7 @@ Reconstructed zone-by-zone in headless **Blender 3.4** (`tools/build_models_blen
 ```bash
 # Option A: Python static HTTP server (no npm install needed)
 python -m http.server 5173
-# Note: All v2.5 scripts, glTF models & textures carry ?v=2.5.0 cache-busting; if upgrading from an older tab, press Ctrl+F5 once so index.html reloads.
+# Note: All v2.6 scripts, glTF models & textures carry ?v=2.6.0 cache-busting; if upgrading from an older tab, press Ctrl+F5 once so index.html reloads.
 
 # Option B: Node static server
 npx serve -l 5173 .

@@ -33,19 +33,139 @@ export function unwrap( res ) {
 
 }
 
+const textureFormatNames = Object.freeze( [
+	'rgba8unorm',
+	'rgba16float',
+	'r32float',
+	'rg16float',
+	'bgra8unorm',
+	'r32uint',
+	'rg32uint',
+	'r8uint',
+	'depth32float',
+	'bc6h-uf16',
+	'bc7-unorm',
+	'bc1-unorm',
+	'bc1-unorm-srgb',
+	'bc3-unorm',
+	'bc3-unorm-srgb',
+	'bc4-unorm',
+	'bc5-unorm',
+	'bc7-unorm-srgb',
+	'bc2-unorm',
+	'bc2-unorm-srgb',
+	'bc6h-sf16',
+	'rgba8unorm-srgb',
+	'depth32float-stencil8',
+	'rgba32float',
+	'rg32float',
+] );
+
+const textureFormatAliases = Object.freeze( {
+	rgba8unorm: 'rgba8unorm',
+	rgba8unormsrgb: 'rgba8unorm-srgb',
+	rgba16float: 'rgba16float',
+	rgba32float: 'rgba32float',
+	rg32float: 'rg32float',
+	r32float: 'r32float',
+	rg16float: 'rg16float',
+	bgra8unorm: 'bgra8unorm',
+	r32uint: 'r32uint',
+	rg32uint: 'rg32uint',
+	r8uint: 'r8uint',
+	d32float: 'depth32float',
+	depth32float: 'depth32float',
+	depth32floatstencil8: 'depth32float-stencil8',
+	d32floats8uint: 'depth32float-stencil8',
+	d32floats8x24uint: 'depth32float-stencil8',
+	bc1unorm: 'bc1-unorm',
+	bc1unormsrgb: 'bc1-unorm-srgb',
+	bc2unorm: 'bc2-unorm',
+	bc2unormsrgb: 'bc2-unorm-srgb',
+	bc3unorm: 'bc3-unorm',
+	bc3unormsrgb: 'bc3-unorm-srgb',
+	bc4unorm: 'bc4-unorm',
+	bc5unorm: 'bc5-unorm',
+	bc6huf16: 'bc6h-uf16',
+	bc6hsf16: 'bc6h-sf16',
+	bc7unorm: 'bc7-unorm',
+	bc7unormsrgb: 'bc7-unorm-srgb',
+	none: 'none',
+	invalid: 'invalid',
+} );
+
+const textureFormatKeys = Object.freeze(
+	textureFormatNames.map( ( name ) => name.replace( /[_\s-]/g, '' ) ),
+);
+
+function textureFormatKey( value ) {
+
+	return String( value ?? '' ).toLowerCase().replace( /[_\s-]/g, '' );
+
+}
+
 /**
-		* Normalizes common depth and floating-point format aliases.
-		* @param {string} value - Texture format name.
-		* @returns {string} Canonical format name.
-		*/
+	* Normalizes texture format aliases without changing numeric enum values.
+	* The canonical names are shared by device, resource, and transient APIs.
+	* @param {string|number} value - Texture format name or numeric enum.
+	* @returns {string|number} Canonical format name or the original enum.
+	*/
 export function normalizeTextureFormat( value ) {
 
-	const format = String( value ?? '' ).toLowerCase().replace( /[_\s-]/g, '' );
-	if ( format === 'd32float' || format === 'depth32float' ) return 'depth32float';
-	if ( format === 'd32floats8uint' || format === 'depth32floatstencil8' ) return 'depth32float-stencil8';
-	if ( format === 'rgba32float' ) return 'rgba32float';
-	if ( format === 'rg32float' ) return 'rg32float';
+	if ( typeof value === 'number' && Number.isFinite( value ) ) return value;
+	const format = textureFormatKey( value );
+	if ( textureFormatAliases[ format ] !== undefined ) return textureFormatAliases[ format ];
 	return value;
+
+}
+
+/**
+	* Converts a texture format enum or string alias to its canonical native name.
+	* @param {string|number} value - Texture format name or numeric enum.
+	* @returns {string} Canonical format name, or `invalid` when unrecognized.
+	*/
+export function textureFormatName( value ) {
+
+	if ( typeof value === 'number' ) {
+
+		if ( Number.isInteger( value ) && value >= 0 && value < textureFormatNames.length ) {
+
+			return textureFormatNames[ value ];
+
+		}
+
+		return 'invalid';
+
+	}
+
+	const alias = textureFormatAliases[ textureFormatKey( value ) ];
+	return alias === 'none' ? 'invalid' : alias ?? 'invalid';
+
+}
+
+/**
+	* Converts a texture format name, alias, or numeric enum to GpuTextureFormat.
+	* @param {string|number} value - Texture format name or numeric enum.
+	* @returns {number} GpuTextureFormat value, or 0xffffffff when unrecognized.
+	*/
+export function textureFormatEnum( value ) {
+
+	if ( typeof value === 'number' ) {
+
+		if ( Number.isInteger( value ) &&
+			( ( value >= 0 && value < textureFormatNames.length ) || value === 0xFFFFFFFF ) ) {
+
+			return value;
+
+		}
+
+		return 0xFFFFFFFF;
+
+	}
+
+	const name = textureFormatName( value );
+	const index = textureFormatKeys.indexOf( textureFormatKey( name ) );
+	return index >= 0 ? index : 0xFFFFFFFF;
 
 }
 

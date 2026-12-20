@@ -7,6 +7,7 @@ import {
 		* @type {string}
 		*/
 export const RT_COMMON_HEADER = `
+SamplerState CasimirLinearWrapSampler : register(s0);
 cbuffer Params : register(b0) {
 		uint4 g0; uint4 g1; uint4 g2; uint4 g3;
 		float4 config;
@@ -124,6 +125,18 @@ float3 RTGlossyEnvironment(float3 direction) {
 			(0.35f + 0.65f * smoothstep(0.65f, 0.98f, direction.y));
 		return color;
 }
+float3 RTEnvironmentRadiance(float3 direction, float roughness) {
+		uint environmentIndex = asuint(configPadding.y);
+		if (environmentIndex == 0xffffffffu) return RTGlossyEnvironment(direction);
+		float2 environmentUv = float2(
+		atan2(direction.z, direction.x) * 0.15915494f + 0.5f,
+		acos(clamp(direction.y, -1.0f, 1.0f)) * 0.31830989f);
+		float intensity = max(configPadding.x, 0.0f);
+		Texture2D<float4> environmentTexture =
+		ResourceDescriptorHeap[NonUniformResourceIndex(environmentIndex)];
+		return max(environmentTexture.SampleLevel(CasimirLinearWrapSampler,
+		environmentUv, clamp(saturate(roughness) * 4.0f, 0.0f, 4.0f)).rgb, 0.0f) * intensity;
+}
 RTSurface RTScreenSurface(uint2 pixel, out float3 origin) {
 		float2 size = float2(g2.z, g2.w);
 		float2 uv = (float2(pixel) + 0.5f) / size;
@@ -191,13 +204,17 @@ const SHADOWS = `
 const REFLECTION = `
 [numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID) {
 		if (id.x >= g2.z || id.y >= g2.w) return;
-		float2 uv = (float2(id.xy) + 0.5f) / float2(g2.z,g2.w);
 		float depth = RTLoadDepth(g0.z, id.xy);
 		float4 nr = RTLoad4(g0.w, id.xy);
+		if (depth >= 0.99999f || nr.a > config.x) {
+		RTStore(g1.z, id.xy, float4(0.0f, 0.0f, 0.0f, 0.0f));
+		return;
+		}
+		float2 uv = (float2(id.xy) + 0.5f) / float2(g2.z,g2.w);
 		float3 normal = normalize(nr.xyz * 2.0f - 1.0f);
 		float3 position = RTReconstruct(depth,uv);
 		float3 viewDirection = normalize(cameraPosition.xyz - position);
-		float roughness = clamp(nr.a, 0.01f, max(config.x, 0.01f));
+		float roughness = clamp(nr.a, 0.01f, 1.0f);
 		RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[g0.x];
 		StructuredBuffer<RTSceneRecord> table = ResourceDescriptorHeap[g0.y];
 		float3 helper = abs(normal.y) < 0.95f ? float3(0.0f, 1.0f, 0.0f) :
@@ -224,7 +241,7 @@ const REFLECTION = `
 			if (dot(direction, normal) <= 0.0f) direction = reflect(-viewDirection, normal);
 			RTHit hit = RTTrace(tlas, table, position + normal * config.y,
 				direction, 10000.0f, 0x01u);
-			float3 color = RTGlossyEnvironment(direction);
+			float3 color = RTEnvironmentRadiance(direction, roughness);
 			if(hit.hit){
 			color=hit.surface.emission;
 			if(g3.x>0u&&g1.w!=0u){
@@ -250,10 +267,10 @@ const REFLECTION = `
 				attenuation*saturate(dot(hit.surface.normal,L));
 			}
 			}
-			color+=hit.surface.baseColor*0.08f+RTGlossyEnvironment(direction)*0.04f;
+			color+=hit.surface.baseColor*0.08f+RTEnvironmentRadiance(direction, roughness)*0.04f;
 			}else{
 			color+=hit.surface.baseColor*max(dot(hit.surface.normal,-direction),0.0f)
-				/3.14159265f+RTGlossyEnvironment(direction)*0.08f;
+				/3.14159265f+RTEnvironmentRadiance(direction, roughness)*0.08f;
 			}
 			}
 			accumulated += color;
@@ -265,9 +282,6 @@ const REFLECTION = `
 		// four-ray estimate rather than letting energy-normalized wide samples
 		// produce a higher spatial maximum than the mirror preset.
 		colorValue *= lerp( 1.0f, 0.30f, roughness );
-		if (depth >= 0.999999f || nr.a > config.x) {
-			colorValue = float3(0.0f, 0.0f, 0.0f); nearestDistance = 10000.0f;
-		}
 		RTStore(g1.z, id.xy, float4(colorValue, nearestDistance));
 }`;
 
@@ -374,7 +388,9 @@ const DENOISE = `
 [numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID){
 		if(id.x>=g2.z||id.y>=g2.w)return;
 		float depth=RTLoadDepth(g0.z,id.xy);
-		float3 normal=normalize(RTLoad4(g0.w,id.xy).xyz*2.0f-1.0f);
+		float4 normalRoughnessCenter=RTLoad4(g0.w,id.xy);
+		float3 normal=normalize(normalRoughnessCenter.xyz*2.0f-1.0f);
+		float roughnessCenter=normalRoughnessCenter.a;
 		float4 center=RTLoad4(g1.x,id.xy);
 		float lumCenter=dot(center.rgb,float3(0.2126f,0.7152f,0.0722f));
 		float3 sum=0.0f; float weight=0.0f; int step=max(1,(int)config.x);
@@ -383,12 +399,14 @@ const DENOISE = `
 		int x=(kx-2)*step; int y=(ky-2)*step;
 		int2 p=clamp(int2(id.xy)+int2(x,y),0,int2(g2.zw)-1);
 		float dn=abs(RTLoadDepth(g0.z,p)-depth);
-		float3 nn=normalize(RTLoad4(g0.w,p).xyz*2.0f-1.0f);
+		float4 normalRoughnessSample=RTLoad4(g0.w,p);
+		float3 nn=normalize(normalRoughnessSample.xyz*2.0f-1.0f);
 		float4 sampleValue=RTLoad4(g1.x,p);
 		float lumSample=dot(sampleValue.rgb,float3(0.2126f,0.7152f,0.0722f));
 		float spatial=kernel[kx]*kernel[ky];
 		float w=spatial*exp(-dn*config.z/max(abs(depth),0.001f))*
 			pow(saturate(dot(normal,nn)),config.w)*
+			exp(-abs(normalRoughnessSample.a-roughnessCenter)*8.0f)*
 			exp(-abs(lumSample-lumCenter)/0.25f);
 		sum+=sampleValue.rgb*w;weight+=w;
 		}

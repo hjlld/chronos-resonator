@@ -187,37 +187,33 @@ struct LightData {
 		float4 spot;
 };
 float4 PSMain(PixelInput input) : SV_TARGET {
+		float2 uvFlip = float2(input.uv.x, 1.0f - input.uv.y);
+		float2 uvDx = ddx(uvFlip);
+		float2 uvDy = ddy(uvFlip);
 		float3 normal = normalize(input.worldNormal);
 		float3 view = normalize(cameraPos.xyz - input.worldPosition);
 		float3 base = baseColor.rgb * input.color.rgb;
 		float roughness = saturate(materialParams.x);
 		float metalness = saturate(materialParams.y);
+		float sampledAlpha = 1.0f;
 		if (baseMapIndex != 0u) {
 		Texture2D<float4> baseMap =
 			ResourceDescriptorHeap[NonUniformResourceIndex(baseMapIndex)];
-		base *= baseMap.SampleLevel(CasimirLinearWrapSampler,
-			float2(input.uv.x, 1.0f - input.uv.y), 0.0f).rgb;
-		}
-		float sampledAlpha = 1.0f;
-		if (baseMapIndex != 0u) {
-		Texture2D<float4> alphaMap =
-			ResourceDescriptorHeap[NonUniformResourceIndex(baseMapIndex)];
-		sampledAlpha = alphaMap.SampleLevel(CasimirLinearWrapSampler,
-			float2(input.uv.x, 1.0f - input.uv.y), 0.0f).a;
+		float4 baseSample = baseMap.SampleGrad(CasimirLinearWrapSampler, uvFlip, uvDx, uvDy);
+		base *= baseSample.rgb;
+		sampledAlpha = baseSample.a;
 		}
 		clip(baseColor.a * input.color.a * sampledAlpha - emissive.w);
 		if (materialParams.z > 0.5f) return float4(base, baseColor.a * input.color.a);
 		if (roughnessMapIndex != 0u) {
 		Texture2D<float4> roughnessMap =
 			ResourceDescriptorHeap[NonUniformResourceIndex(roughnessMapIndex)];
-		roughness *= roughnessMap.SampleLevel(CasimirLinearWrapSampler,
-			float2(input.uv.x, 1.0f - input.uv.y), 0.0f).r;
+		roughness *= roughnessMap.SampleGrad(CasimirLinearWrapSampler, uvFlip, uvDx, uvDy).r;
 		}
 		if (metalnessMapIndex != 0u) {
 		Texture2D<float4> metalnessMap =
 			ResourceDescriptorHeap[NonUniformResourceIndex(metalnessMapIndex)];
-		metalness *= metalnessMap.SampleLevel(CasimirLinearWrapSampler,
-			float2(input.uv.x, 1.0f - input.uv.y), 0.0f).r;
+		metalness *= metalnessMap.SampleGrad(CasimirLinearWrapSampler, uvFlip, uvDx, uvDy).r;
 		}
 		float3 result = emissive.rgb + ambient.rgb * base * (1.0f - 0.65f * metalness);
 		uint count = min(lightCount, 128u);

@@ -2,10 +2,11 @@ function normalizePass( input, fallbackName ) {
 
 	if ( typeof input === 'function' ) return { name: fallbackName, pass: input, callback: input };
 	if ( ! input || typeof input !== 'object' ) throw new TypeError( 'RenderGraph pass must be an object or function' );
-	const pass = input.pass ?? ( typeof input.execute === 'function' || typeof input.record === 'function' ? input : null );
+	const directPass = ! input.pass && ( typeof input.execute === 'function' || typeof input.record === 'function' );
+	const pass = input.pass ?? ( directPass ? input : null );
 	const callback = input.callback ?? ( typeof input === 'function' ? input : null );
 	if ( ! pass && ! callback ) throw new TypeError( 'RenderGraph pass needs a pass object or callback' );
-	return { ...input, pass, callback };
+	return { ...input, ...( directPass ? { enabled: true } : {} ), pass, callback };
 
 }
 

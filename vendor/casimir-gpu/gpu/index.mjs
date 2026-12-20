@@ -116,6 +116,8 @@ export function requestNativeDevice( options = {} ) {
 
 	const pumpFrame = () => {
 
+		if ( device._flushPendingBinaryCommands?.() === false ) return false;
+		if ( typeof raw?.pumpFrame === 'function' ) raw.pumpFrame();
 		const gl = ( ! boundCanvas ? ensureAuxiliaryCanvas() : boundGl );
 		return drainCanvas( gl );
 

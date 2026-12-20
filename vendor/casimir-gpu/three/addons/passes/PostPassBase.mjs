@@ -12,7 +12,7 @@ export const POST_PRELUDE = `
 #define ScreenSize ResolvedScreenSize
 #define PostPixel(p) min((p), ResolvedScreenSize - 1u)
 #define PostLoad(p) ResolvedInputTexture.Load(int3(clamp((p), int2(0, 0), int2(ResolvedScreenSize) - 1), 0))
-SamplerState CasimirLinearClampSampler : register(s0);
+SamplerState CasimirLinearClampSampler : register(s1);
 float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float IgnNoise(float2 pixel) {
 	return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));

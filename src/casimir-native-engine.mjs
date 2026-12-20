@@ -1,18 +1,16 @@
 /**
- * Casimir Native Direct3D 12 Engine v2.5 (Handles BOTH Tier 2: Casimir Base without Streamline
+ * Casimir Native Direct3D 12 Engine v2.6 (Handles BOTH Tier 2: Casimir Base without Streamline
  * AND Tier 3: Casimir with NVIDIA Streamline DLSS / Ray Reconstruction / Reflex).
  *
- * v2.5 Architecture Upgrades:
- *   - Zero-GC `installFastRayTracingUpdater` cuts per-frame JS scene-table/TLAS CPU overhead
- *     from ~14.6 ms to ~1.1 ms and restores `emissive * emissiveIntensity` in DXR surface records.
+ * v2.6 Upstream-SDK Verification:
+ *   - Uses the upstream Slab-Arena/FNV-1a ray-tracing scene table without monkey patches.
  *   - Fused SM 6.6 `ChronosDXRHybridPass` (selective glossy DXR reflections with real `foundryEnv`
  *     equirectangular sky, soft area shadows, contact AO, optional 1-bounce diffuse GI, motion-vector
  *     temporal accumulation + 9-tap bilateral denoiser) runs BEFORE `TransparentForwardPass` so 3D
  *     electrical lightning bolts stay razor-sharp while cutting ray count ~15x (75–120+ FPS at 4K).
  *   - True Narkowicz ACES Filmic tone-mapping (`mode: 'aces'`, calibrated exposure `1.08`) instead
  *     of milky `log2` `MapAgX` + `AutoExposurePass` darkening.
- *   - Dedicated-mip `ChronosHDRBloomPass` + direct-`ComputePass` `OpticalVolumetricGrade` (`0.32`
- *     clean default `Shaft Density`, zero 50% clamp smear, instant per-frame slider response).
+ *   - Uses upstream `BloomPass` and reflected-vector `HLSLPostPass` for the optical grade.
  */
 
 import * as THREE from '@casimir-gpu/three';
@@ -28,12 +26,14 @@ import { DepthOfFieldPass } from '@casimir-gpu/three/addons/passes/DepthOfFieldP
 import { MotionBlurPass } from '@casimir-gpu/three/addons/passes/MotionBlurPass.mjs';
 import { ToneMappingPass } from '@casimir-gpu/three/addons/passes/ToneMappingPass.mjs';
 import { TAAPass } from '@casimir-gpu/three/addons/passes/TAAPass.mjs';
+import { BloomPass } from '@casimir-gpu/three/addons/passes/BloomPass.mjs';
+import { HLSLPostPass } from '@casimir-gpu/three/addons/passes/HLSLPostPass.mjs';
 
 import { DLSS } from '@casimir-gpu/three/addons/vendor/DLSS.mjs';
 import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.5.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=2.6.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -42,22 +42,121 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.5.0';
+} from './scene-spec.mjs?v=2.6.0';
 import {
 	createChronosDXRHybridPass,
-	createChronosHDRBloomPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
-	createOpticalVolumetricPostPass,
 	createQuantumCoreShell,
-	installFastRayTracingUpdater,
-} from './custom-gpu-passes.mjs?v=2.5.0';
+} from './custom-gpu-passes.mjs?v=2.6.0';
+
+const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
+	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
+	int2 dims = int2( int( width ), int( height ) );
+	int2 hi = max( dims - int2( 1, 1 ), int2( 0, 0 ) );
+	int2 px = clamp( int2( pixel ), int2( 0, 0 ), hi );
+	float2 centered = uv - 0.5f;
+	float r2 = dot( centered, centered );
+
+	int2 dispOffset = int2( centered * ( r2 * skyVec.w * float2( width, height ) * 0.008f ) );
+	float3 baseRgb = inputColor.rgb;
+	if ( any( isnan( baseRgb ) ) || any( isinf( baseRgb ) ) ) baseRgb = float3( 0.0f, 0.0f, 0.0f );
+	float rChan = src.Load( int3( clamp( px + dispOffset, int2( 0, 0 ), hi ), 0 ) ).r;
+	float bChan = src.Load( int3( clamp( px - dispOffset, int2( 0, 0 ), hi ), 0 ) ).b;
+	if ( isnan( rChan ) || isinf( rChan ) ) rChan = baseRgb.r;
+	if ( isnan( bChan ) || isinf( bChan ) ) bChan = baseRgb.b;
+	float3 color = float3( rChan, baseRgb.g, bChan );
+
+	float3 neighbors = (
+		src.Load( int3( clamp( px + int2( 1, 0 ), int2( 0, 0 ), hi ), 0 ) ).rgb +
+		src.Load( int3( clamp( px - int2( 1, 0 ), int2( 0, 0 ), hi ), 0 ) ).rgb +
+		src.Load( int3( clamp( px + int2( 0, 1 ), int2( 0, 0 ), hi ), 0 ) ).rgb +
+		src.Load( int3( clamp( px - int2( 0, 1 ), int2( 0, 0 ), hi ), 0 ) ).rgb
+	) * 0.25f;
+	if ( ! any( isnan( neighbors ) ) && ! any( isinf( neighbors ) ) ) {
+
+		color += clamp( color - neighbors, float3( -0.18f, -0.18f, -0.18f ),
+			float3( 0.18f, 0.18f, 0.18f ) ) * 0.22f;
+
+	}
+
+	float shaftDensity = coreVec.w;
+	if ( shaftDensity > 0.001f ) {
+
+		float jitter = frac( 52.9829189f * frac( dot( float2( px ),
+			float2( 0.06711056f, 0.00583715f ) ) ) );
+		float3 flareTint = gradeVec.xyz;
+
+		if ( coreVec.z > 0.01f ) {
+
+			float2 toCore = coreVec.xy - uv;
+			float distCore = length( toCore );
+			if ( distCore < 0.45f ) {
+
+				float2 stepUv = toCore * 0.016f;
+				float2 sampleUv = uv + stepUv * jitter;
+				float3 accum = float3( 0.0f, 0.0f, 0.0f );
+				float decay = 1.0f;
+				[unroll]
+				for ( int tap = 0; tap < 16; tap ++ ) {
+
+					sampleUv += stepUv;
+					int2 sp = clamp( int2( sampleUv * float2( width, height ) ),
+						int2( 0, 0 ), hi );
+					float3 tRgb = src.Load( int3( sp, 0 ) ).rgb;
+					tRgb = ( any( isnan( tRgb ) ) || any( isinf( tRgb ) ) )
+						? float3( 0.0f, 0.0f, 0.0f ) : clamp( tRgb, 0.0f, 0.95f );
+					float lum = dot( tRgb, float3( 0.2126f, 0.7152f, 0.0722f ) );
+					accum += tRgb * smoothstep( 0.75f, 0.98f, lum ) * decay;
+					decay *= 0.91f;
+
+				}
+				float radialMask = exp( - distCore * 5.2f );
+				color += accum * ( 0.028f * shaftDensity * coreVec.z * radialMask ) *
+					( 0.5f + 0.5f * flareTint );
+
+			}
+
+		}
+
+		if ( skyVec.z > 0.01f ) {
+
+			float2 skyDelta = ( skyVec.xy - uv ) * 0.022f;
+			float2 skyUv = uv + skyDelta * jitter;
+			float3 skyAccum = float3( 0.0f, 0.0f, 0.0f );
+			float skyDecay = 1.0f;
+			[unroll]
+			for ( int stap = 0; stap < 14; stap ++ ) {
+
+				skyUv += skyDelta;
+				int2 ssp = clamp( int2( skyUv * float2( width, height ) ),
+					int2( 0, 0 ), hi );
+				float3 sRgb = src.Load( int3( ssp, 0 ) ).rgb;
+				sRgb = ( any( isnan( sRgb ) ) || any( isinf( sRgb ) ) )
+					? float3( 0.0f, 0.0f, 0.0f ) : clamp( sRgb, 0.0f, 0.95f );
+				float sLum = dot( sRgb, float3( 0.2126f, 0.7152f, 0.0722f ) );
+				skyAccum += sRgb * smoothstep( 0.68f, 0.96f, sLum ) * skyDecay;
+				skyDecay *= 0.91f;
+
+			}
+			float coneMask = exp( - abs( uv.x - skyVec.x ) * 3.4f ) *
+				smoothstep( 0.72f, 0.02f, uv.y );
+			color += skyAccum * ( 0.045f * shaftDensity * skyVec.z * coneMask ) *
+				float3( 0.86f, 0.93f, 1.0f );
+
+		}
+
+	}
+
+	float vignette = 1.0f - gradeVec.w * smoothstep( 0.18f, 0.86f, r2 );
+	return float4( saturate( max( color * vignette, float3( 0.0f, 0.0f, 0.0f ) ) ), 1.0f );
+`;
 
 export async function createCasimirNativeEngine( { canvas, rawTextures, onBootProgress } ) {
 
 	const report = ( pct, label ) => typeof onBootProgress === 'function' && onBootProgress( pct, label );
 
-	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v2.5)...' );
+	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v2.6)...' );
 	const renderer = new THREE.NativeRenderer( { canvas, clearColor: 0x04070c } );
 	const device = renderer.device;
 	if ( ! device?.isNative ) {
@@ -68,9 +167,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		throw err;
 
 	}
-
-	// Eliminate 14ms/frame JS string/ArrayBuffer GC churn in TLAS & RayTracingSceneTable
-	installFastRayTracingUpdater( renderer );
 
 	const sdkClient = createClient();
 	const scene = new THREE.Scene();
@@ -92,6 +188,9 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const textures = buildEngineTextures( THREE, rawTextures, { isWebGL: false } );
 	scene.environment = textures.foundryEnv;
 	scene.environmentIntensity = LIGHTING_REGIMES.twilight.envIntensity;
+	// Upload the 8 MiB equirectangular source and prepare GPU IBL before the large
+	// geometry set occupies the host-to-GPU persistent resource queue.
+	await renderer.cache.prepareEnvironmentMap( scene.environment );
 
 	const palette = createChronosMaterialPalette( THREE, textures, { isWebGL: false } );
 
@@ -116,12 +215,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.5.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.5.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.6.0' ),
 	] );
 
 	const assemblies = {
@@ -386,6 +485,13 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	} catch ( compileErr ) {
 
+		const gpuError = device.getLastError?.();
+		if ( gpuError ) {
+
+			compileErr.message = `${compileErr.message}; env=${rawTextures.foundryEnv?.width}x` +
+				`${rawTextures.foundryEnv?.height}; gpu=${JSON.stringify( gpuError )}`;
+
+		}
 		lightningSystem.dispose();
 		plasmaSystem.dispose();
 		coreShell.dispose();
@@ -396,19 +502,28 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	}
 
-	installFastRayTracingUpdater( renderer );
 	await new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
 
 	// 6. Inspect Adapter Capabilities: Tier 2 (Casimir Base) vs Tier 3 (Casimir + NVIDIA Streamline)
 	const adapterInfo = device.getAdapterInfo?.() || {};
 	const features = adapterInfo.features || {};
 	const dxrSupported = features.dxr === true || Number( adapterInfo.dxrTier ) > 0;
+	const isNvidiaAdapter = Number( adapterInfo.vendorId ) === 0x10de ||
+		/nvidia|geforce|rtx|quadro/i.test( String( adapterInfo.deviceName || '' ) );
+	if ( isNvidiaAdapter ) {
+
+		for ( let attempt = 0; attempt < 40 && ! DLSS.isSupported( device ); attempt ++ ) {
+
+			device.pumpFrame();
+			await new Promise( ( resolve ) => setTimeout( resolve, 250 ) );
+
+		}
+
+	}
 	const dlssSupported = DLSS.isSupported( device );
 	const dlssRrSupported = DLSS.isRayReconstructionSupported( device );
 	const fsr3Supported = FSR3.isSupported( device );
 	const reflexSupported = Reflex.isSupported( device );
-	const isNvidiaAdapter = Number( adapterInfo.vendorId ) === 0x10de ||
-		/nvidia|geforce|rtx|quadro/i.test( String( adapterInfo.deviceName || '' ) );
 
 	const tier = dlssSupported ? 3 : 2;
 
@@ -539,11 +654,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		? new Reflex( { id: 'LatencyReflex', mode: 'boost' } ).attach( renderer )
 		: null;
 
-	// 9. Dedicated-Mip Karis HDR Bloom, DoF, Motion Blur, True ACES Filmic Tone-Mapping & Direct-ComputePass Volumetric Grade
-	const bloomPass = createChronosHDRBloomPass( THREE, {
+	// 9. Upstream HDR Bloom, DoF, Motion Blur, ACES Tone Mapping & reflected-vector HLSL Post
+	const bloomPass = new BloomPass( {
 		id: 'BloomPass',
-		threshold: 1.08,
-		knee: 0.45,
+		threshold: 1.05,
 		strength: 0.34,
 		radius: 1.0,
 	} );
@@ -568,7 +682,25 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		exposure: 1.02,
 		saturation: 1.06,
 	} );
-	const volumetricPostPass = createOpticalVolumetricPostPass( THREE );
+	const volumetricCore = [ 0.5, 0.46, 1.0, 0.32 ];
+	const volumetricSky = [ 0.5, 0.08, 1.0, 0.18 ];
+	const volumetricGrade = [ 0.36, 0.90, 1.0, 0.24 ];
+	const volumetricPostPass = new HLSLPostPass( {
+		id: 'OpticalVolumetricGrade',
+		uniforms: {
+			coreVec: volumetricCore,
+			skyVec: volumetricSky,
+			gradeVec: volumetricGrade,
+		},
+		hlslSource: OPTICAL_VOLUMETRIC_GRADE_HLSL,
+	} );
+	const syncVolumetricUniforms = () => {
+
+		volumetricPostPass.setUniform( 'coreVec', volumetricCore );
+		volumetricPostPass.setUniform( 'skyVec', volumetricSky );
+		volumetricPostPass.setUniform( 'gradeVec', volumetricGrade );
+
+	};
 
 	bloomPass.attach( renderer );
 	dofPass.attach( renderer );
@@ -578,7 +710,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	report( 0.96, 'Finalizing Direct3D 12 RenderGraph & 294-mesh BLAS/TLAS structures...' );
 	await renderer.ready( scene );
-	installFastRayTracingUpdater( renderer );
 	sdkClient.bindRenderer( renderer );
 
 	// 10. Hardware DXR GpuRaycaster
@@ -666,23 +797,24 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		if ( key === 'forge' ) {
 
-			volumetricPostPass.setUniform( 'tintR', 1.0 );
-			volumetricPostPass.setUniform( 'tintG', 0.56 );
-			volumetricPostPass.setUniform( 'tintB', 0.20 );
+			volumetricGrade[ 0 ] = 1.0;
+			volumetricGrade[ 1 ] = 0.56;
+			volumetricGrade[ 2 ] = 0.20;
 
 		} else if ( key === 'cherenkov' ) {
 
-			volumetricPostPass.setUniform( 'tintR', 0.16 );
-			volumetricPostPass.setUniform( 'tintG', 0.94 );
-			volumetricPostPass.setUniform( 'tintB', 1.0 );
+			volumetricGrade[ 0 ] = 0.16;
+			volumetricGrade[ 1 ] = 0.94;
+			volumetricGrade[ 2 ] = 1.0;
 
 		} else {
 
-			volumetricPostPass.setUniform( 'tintR', 0.36 );
-			volumetricPostPass.setUniform( 'tintG', 0.90 );
-			volumetricPostPass.setUniform( 'tintB', 1.0 );
+			volumetricGrade[ 0 ] = 0.36;
+			volumetricGrade[ 1 ] = 0.90;
+			volumetricGrade[ 2 ] = 1.0;
 
 		}
+		syncVolumetricUniforms();
 
 		if ( pathTracingPass && pathTracingPass.enabled ) {
 
@@ -795,25 +927,26 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		} );
 		coreShell.update( { elapsed, camera, pulseBoost } );
 
-		// Project 3D Quantum Core & Overhead Skylight Oculus directly to ComputePass root constants
+		// Project 3D Quantum Core & Overhead Skylight Oculus into reflected HLSLPostPass vectors.
 		coreProjScratch.set( ...CORE_CENTER ).project( camera );
 		const screenU = coreProjScratch.x * 0.5 + 0.5;
 		const screenV = 0.5 - coreProjScratch.y * 0.5;
 		const inFront = coreProjScratch.z < 1.0
 			? Math.max( 0, 1.0 - Math.hypot( screenU - 0.5, screenV - 0.5 ) * 0.85 )
 			: 0.0;
-		volumetricPostPass.setUniform( 'coreU', screenU );
-		volumetricPostPass.setUniform( 'coreV', screenV );
-		volumetricPostPass.setUniform( 'coreVis', inFront );
-		volumetricPostPass.setUniform( 'shaftDensity', shaftDensity );
+		volumetricCore[ 0 ] = screenU;
+		volumetricCore[ 1 ] = screenV;
+		volumetricCore[ 2 ] = inFront;
+		volumetricCore[ 3 ] = shaftDensity;
 
 		skyProjScratch.set( 0, 10.4, 4.35 ).project( camera );
 		const skyU = skyProjScratch.x * 0.5 + 0.5;
 		const skyV = 0.5 - skyProjScratch.y * 0.5;
 		const skyFront = skyProjScratch.z < 1.0 ? 1.0 : 0.0;
-		volumetricPostPass.setUniform( 'skyU', skyU );
-		volumetricPostPass.setUniform( 'skyV', skyV );
-		volumetricPostPass.setUniform( 'skyVis', skyFront );
+		volumetricSky[ 0 ] = skyU;
+		volumetricSky[ 1 ] = skyV;
+		volumetricSky[ 2 ] = skyFront;
+		syncVolumetricUniforms();
 
 		if ( frameCounter % 10 === 0 ) queueGpuPick();
 
@@ -856,7 +989,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	window.addEventListener( 'resize', onResize );
 
-	report( 1.0, 'Casimir Native Direct3D 12 v2.5 pipeline active.' );
+	report( 1.0, 'Casimir Native Direct3D 12 v2.6 pipeline active.' );
 	frameId = requestAnimationFrame( tick );
 
 	const dlssVersions = DLSS.getSupportedVersions( device );
@@ -877,12 +1010,20 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	return {
 		tier,
+		get renderer() { return renderer; },
+		get scene() { return scene; },
+		get bloomPass() { return bloomPass; },
+		get dofPass() { return dofPass; },
+		get motionBlurPass() { return motionBlurPass; },
+		get toneMapPass() { return toneMapPass; },
+		get volumetricPostPass() { return volumetricPostPass; },
+		get dxrHybridPass() { return dxrHybridPass; },
 		tierBadgeText: tier === 3
 			? '[ TIER 3 · CASIMIR D3D12 + NVIDIA STREAMLINE DLSS ]'
 			: ( dxrSupported
 				? '[ TIER 2 · CASIMIR D3D12 + DXR 1.1 + AMD FSR 3.1 ]'
 				: '[ TIER 2 · CASIMIR D3D12 SM 6.6 + AMD FSR 3.1 ]' ),
-		backendLabel: 'DIRECT3D 12 · SM 6.6 · v2.5',
+		backendLabel: 'DIRECT3D 12 · SM 6.6 · v2.6',
 		tierNotice,
 		capabilities: {
 			isNative: true,
@@ -1022,6 +1163,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			if ( renderMode === 'pathtrace' ) setRenderMode( 'hybrid' );
 			dxrEnabled = typeof force === 'boolean' ? force : ! dxrEnabled;
 			dxrHybridPass.setEnabled( dxrEnabled );
+			dxrHybridPass.resetHistory();
 			return dxrEnabled;
 
 		},
@@ -1088,7 +1230,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		setShaftDensity( val ) {
 
 			shaftDensity = Math.max( 0, Number( val ) || 0 );
-			volumetricPostPass.setUniform( 'shaftDensity', shaftDensity );
+			volumetricCore[ 3 ] = shaftDensity;
+			syncVolumetricUniforms();
 
 		},
 		setFloorRoughness( val ) {

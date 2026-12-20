@@ -32,6 +32,8 @@
     "index.d.ts",
     "binary-command-encoder.mjs",
     "binary-command-encoder.d.ts",
+    "binary-command-common.mjs",
+    "binary-command-resource-methods.mjs",
     "cbuffer-packer.mjs",
     "cbuffer-packer.d.ts",
     "src",

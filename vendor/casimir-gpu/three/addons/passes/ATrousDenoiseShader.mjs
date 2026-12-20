@@ -12,6 +12,21 @@ cbuffer Copy : register(b0) { uint4 p; };
 }`;
 
 /**
+ * HLSL helpers for protecting HDR emission from physical shadow and AO composition.
+ * @type {string}
+ */
+export const ATROUS_PROTECTION_SHADER = `
+float ATrousEmissiveProtection(float peak) {
+  return smoothstep(1.0f, 2.5f, peak);
+}
+float ATrousShadowFactor(float shadow, float protectEmissive) {
+  return lerp(lerp(0.10f, 1.0f, shadow), 1.0f, protectEmissive);
+}
+float ATrousAoFactor(float ao, float protectEmissive) {
+  return lerp(lerp(0.25f, 1.0f, ao), 1.0f, protectEmissive);
+}`;
+
+/**
  * HLSL source for composing denoised ray-traced signals.
  * @type {string}
  */
@@ -30,6 +45,7 @@ float Load1(uint index, int2 pixel) {
   Texture2D<float> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
   return texture.Load(int3(pixel, 0));
 }
+${ATROUS_PROTECTION_SHADER}
 [numthreads(8,8,1)] void ComposeMain(uint3 id : SV_DispatchThreadID) {
   if (id.x >= r.x || id.y >= r.y) return;
   int2 pixel = int2(id.xy);
@@ -50,11 +66,17 @@ float Load1(uint index, int2 pixel) {
   float3 di = Load4(q.w, pixel).rgb;
   float3 gi = Load4(r.z, pixel).rgb;
   float3 reflection = Load4(r.w, pixel).rgb;
+  float peak = max(base.r, max(base.g, base.b));
+  float protectEmissive = ATrousEmissiveProtection(peak);
+  float shadowFactor = ATrousShadowFactor(shadow, protectEmissive);
+  float aoFactor = ATrousAoFactor(ao, protectEmissive);
   float3 direct = q.w != 0u
       ? di + base.rgb * 0.15f
-      : base.rgb * (q.y != 0u ? lerp(0.10f, 1.0f, shadow) : 1.0f);
-  if (q.w != 0u && q.y != 0u) direct *= lerp(0.10f, 1.0f, shadow);
-  direct *= lerp(0.25f, 1.0f, ao);
+      : base.rgb * (q.y != 0u ? shadowFactor : 1.0f);
+  if (q.w != 0u && q.y != 0u) {
+    direct *= shadowFactor;
+  }
+  direct *= aoFactor;
   float3 color = direct + gi * albedo * (1.0f - metalness) *
       lerp(0.5f, 1.0f, ao);
   if (r.w != 0u) {

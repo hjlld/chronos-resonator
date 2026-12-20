@@ -147,20 +147,61 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   Texture2D<float4> ResolvedInputTexture = ResourceDescriptorHeap[gParams[0].x];
   RWTexture2D<float4> ResolvedOutputTexture = ResourceDescriptorHeap[gParams[0].y];
   if (any(id.xy >= ScreenSize)) return;
-  uint inW = 0u, inH = 0u;
+  uint inW = 1u, inH = 1u;
   ResolvedInputTexture.GetDimensions(inW, inH);
-  int2 inMax = int2(max(int(inW), 1) - 1, max(int(inH), 1) - 1);
-  int2 p = int2(((float2(id.xy) + 0.5) / float2(max(ScreenSize, uint2(1u, 1u)))) * float2(max(inW, 1u), max(inH, 1u)));
-  const int2 o[13] = { int2(0,0), int2(-2,0), int2(2,0), int2(0,-2), int2(0,2),
-    int2(-1,-1), int2(1,-1), int2(-1,1), int2(1,1), int2(-2,-2), int2(2,-2), int2(-2,2), int2(2,2) };
+  float2 uv = (float2(id.xy) + 0.5f) / float2(ScreenSize);
+  int2 q = clamp(int2(uv * float2(inW, inH)), int2(0, 0), int2(inW, inH) - 1);
+  int radius = (int)round(max(2.0f, 2.0f + smoothstep(1280.0f, 3840.0f,
+    float(max(inW, inH))) * max(asfloat(gParams[5].x), 0.0f)));
+  int outer = clamp(radius, 2, 4);
+  int inner = max(1, outer / 2);
+  const int2 o[13] = { int2(0,0),
+    int2(-outer,0), int2(outer,0), int2(0,-outer), int2(0,outer),
+    int2(-inner,-inner), int2(inner,-inner), int2(-inner,inner), int2(inner,inner),
+    int2(-outer,-outer), int2(outer,-outer), int2(-outer,outer), int2(outer,outer) };
   float3 sum = 0.0; float threshold = asfloat(gParams[4].x);
+  float softKnee = max(asfloat(gParams[4].y), 1.0e-5f);
   for (int i=0;i<13;i++) {
-    float3 c = ResolvedInputTexture.Load(int3(clamp(p + o[i], int2(0, 0), inMax), 0)).rgb;
-    c = (any(isnan(c)) || any(isinf(c))) ? float3(0.0, 0.0, 0.0) : clamp(c, 0.0, 24.0);
-    float k = saturate((Luma(c)-threshold) / max(asfloat(gParams[4].y), 1e-5));
-    sum += c * max(k,0.0) * (i == 0 ? 1.0 : 0.25);
+    int2 p = clamp(q + o[i], int2(0, 0), int2(inW, inH) - 1);
+    float3 c = ResolvedInputTexture.Load(int3(p, 0)).rgb;
+    c = all(isfinite(c)) ? max(c, 0.0f) : float3(0.0f, 0.0f, 0.0f);
+    float weight = i == 0 ? 1.0f : 0.25f;
+    if (threshold > 0.0f) {
+      float peak = max(c.r, max(c.g, c.b));
+      float perceptualLuma = max(Luma(c), peak * 0.6f);
+      float knee = clamp(perceptualLuma - threshold + softKnee,
+        0.0f, 2.0f * softKnee);
+      float soft = knee * knee / max(4.0f * softKnee, 1.0e-5f);
+      float response = max(soft, perceptualLuma - threshold);
+      weight *= response / max(perceptualLuma, 1.0e-4f);
+    }
+    sum += c * weight;
   }
   OutputTexture[id.xy] = float4(sum / 4.0, 1.0);
+}`;
+
+/**
+ * HLSL source for the separable bloom prefilter blur.
+ * @type {string}
+ */
+export const SEPARABLE_BLUR_SOURCE = `${POST_PRELUDE}
+cbuffer Params : register(b0) { uint4 gParams[16]; };
+[numthreads(8, 8, 1)] void CSMain(uint3 id : SV_DispatchThreadID) {
+  uint2 ResolvedScreenSize = uint2(gParams[0].z, gParams[0].w);
+  Texture2D<float4> ResolvedInputTexture = ResourceDescriptorHeap[gParams[0].x];
+  RWTexture2D<float4> ResolvedOutputTexture = ResourceDescriptorHeap[gParams[0].y];
+  if (any(id.xy >= ScreenSize)) return;
+  uint inW = 1u, inH = 1u;
+  ResolvedInputTexture.GetDimensions(inW, inH);
+  int2 direction = int2(round(float2(asfloat(gParams[4].x), asfloat(gParams[4].y))));
+  int2 p = clamp(int2(id.xy), int2(0, 0), int2(inW, inH) - 1);
+  int2 lo = int2(0, 0), hi = int2(inW, inH) - 1;
+  float3 c = ResolvedInputTexture.Load(int3(p, 0)).rgb * 6.0f;
+  c += ResolvedInputTexture.Load(int3(clamp(p + direction, lo, hi), 0)).rgb * 4.0f;
+  c += ResolvedInputTexture.Load(int3(clamp(p - direction, lo, hi), 0)).rgb * 4.0f;
+  c += ResolvedInputTexture.Load(int3(clamp(p + direction * 2, lo, hi), 0)).rgb;
+  c += ResolvedInputTexture.Load(int3(clamp(p - direction * 2, lo, hi), 0)).rgb;
+  OutputTexture[id.xy] = float4(c / 16.0f, 1.0f);
 }`;
 
 /**
@@ -235,7 +276,8 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   float cocSigned=((linearZ-focus)/max(linearZ,1.0e-3f))*
     ((focal*focal)/max(fstop*max(focus-focal,1.0e-3f),1.0e-5f))*
     (float(ScreenSize.y)/0.024f);
-  float coc=clamp(abs(cocSigned),0.0f,maxBlur);
+  float coc=clamp(max(0.0f,abs(cocSigned)-0.5f),0.0f,maxBlur);
+  if (coc <= 0.01f) { OutputTexture[id.xy] = float4(PostLoad(p).rgb, 1.0f); return; }
   float3 sum=PostLoad(p).rgb; float weight=1.0;
   float perPixelJitter=IgnNoise(float2(id.xy));
   for(int i=0;i<24;i++) {
@@ -249,7 +291,7 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
     float qSigned=((qLinearZ-focus)/max(qLinearZ,1.0e-3f))*
       ((focal*focal)/max(fstop*max(focus-focal,1.0e-3f),1.0e-5f))*
       (float(ScreenSize.y)/0.024f);
-    float qCoc=clamp(abs(qSigned),0.0f,maxBlur);
+    float qCoc=clamp(max(0.0f,abs(qSigned)-0.5f),0.0f,maxBlur);
     // Background samples never bleed across a sharp foreground silhouette.
     float foregroundGuard=qLinearZ < linearZ ? saturate((qCoc+0.5f)/max(coc,1.0f)) : 1.0f;
     float w=foregroundGuard*exp(-sampleRadius/max(coc,1.0f));
@@ -298,7 +340,30 @@ float3 MapAces(float3 x) {
   x*=0.6f; return saturate((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14));
 }
 float3 MapAgX(float3 x) {
-  float3 a=log2(max(x,0.0)+1.0); return saturate(a/(a+1.0));
+  x = max(x, 0.0f);
+  float3 rec2020 = float3(
+    dot(x, float3(0.6274f, 0.3293f, 0.0433f)),
+    dot(x, float3(0.0691f, 0.9195f, 0.0113f)),
+    dot(x, float3(0.0164f, 0.0880f, 0.8956f)));
+  float3 a = float3(
+    dot(rec2020, float3(0.856627153315983f, 0.0951212405381588f, 0.0482516061458583f)),
+    dot(rec2020, float3(0.137318972929847f, 0.761241990602591f, 0.101439036467562f)),
+    dot(rec2020, float3(0.11189821299995f, 0.0767994186031903f, 0.811302368396859f)));
+  a = saturate((log2(max(a, 1.0e-10f)) + 12.47393f) / 16.5f);
+  float3 x2 = a * a;
+  float3 x4 = x2 * x2;
+  a = 15.5f * x4 * x2 - 40.14f * x4 * a + 31.96f * x4 - 6.868f * x2 * a +
+    0.4298f * x2 + 0.1191f * a - 0.00232f;
+  float3 outset = float3(
+    dot(a, float3(1.1271005818144368f, -0.11060664309660323f, -0.016493938717834573f)),
+    dot(a, float3(-0.1413297634984383f, 1.157823702216272f, -0.016493938717834257f)),
+    dot(a, float3(-0.14132976349843826f, -0.11060664309660294f, 1.2519364065950405f)));
+  outset = pow(max(outset, 0.0f), 2.2f);
+  float3 linearSrgb = float3(
+    dot(outset, float3(1.6605f, -0.5876f, -0.0728f)),
+    dot(outset, float3(-0.1246f, 1.1329f, -0.0083f)),
+    dot(outset, float3(-0.0182f, -0.1006f, 1.1187f)));
+  return saturate(linearSrgb);
 }
 float3 MapNeutral(float3 x) {
   float peak=max(x.r,max(x.g,x.b)); return peak>0.0?x*((peak*(1.0+peak*0.5))/(peak+1.0))/peak:x;

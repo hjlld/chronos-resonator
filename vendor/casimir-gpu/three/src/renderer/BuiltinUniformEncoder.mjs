@@ -24,12 +24,20 @@ export function packLegacyBuiltinUniforms( values ) {
 
 	const material = values.materialParams || [ values.roughness ?? 1, values.metalness ?? 0, 0, 0 ];
 	const normalAndEnv = values.normalAndEnv || [ 1, 1, values.envMapIntensity ?? 1, 0 ];
+	const emissive = values.emissive || [ 0, 0, 0, 0 ];
+	const emissiveValues = Array.isArray( emissive ) || ArrayBuffer.isView( emissive )
+		? [ emissive[ 0 ], emissive[ 1 ], emissive[ 2 ], emissive[ 3 ] ]
+		: [ emissive.r, emissive.g, emissive.b, emissive.a ?? 0 ];
+	const emissiveIntensity = Number( values.emissiveIntensity ?? 1 );
 	const packedNormal = packNormalScaleWord( normalAndEnv[ 0 ] ?? 1 ) | ( packNormalScaleWord( normalAndEnv[ 1 ] ?? 1 ) << 16 );
 	const ambient = values.ambient || [ 0, 0, 0, 1 ], cameraPos = values.cameraPos || [ 0, 0, 0, 1 ];
 	const envIntensity = Math.min( 255.99609375, Math.max( 0, Number( normalAndEnv[ 2 ] ?? 1 ) || 0 ) );
 	const envIndex = values.envMapIndex ?? 0xffffffff;
 	return { ...values,
 		materialParams: [ material[ 0 ] ?? 1, material[ 1 ] ?? 0, floatBits( packedNormal ), floatBits( material[ 3 ] ?? 0 ) ],
+		emissive: [ ( emissiveValues[ 0 ] ?? 0 ) * emissiveIntensity,
+			( emissiveValues[ 1 ] ?? 0 ) * emissiveIntensity,
+			( emissiveValues[ 2 ] ?? 0 ) * emissiveIntensity, emissiveValues[ 3 ] ?? 0 ],
 		ambient: [ ambient[ 0 ] ?? 0, ambient[ 1 ] ?? 0, ambient[ 2 ] ?? 0, floatBits( material[ 2 ] ?? 0 ) ],
 		cameraPos: [ cameraPos[ 0 ] ?? 0, cameraPos[ 1 ] ?? 0, cameraPos[ 2 ] ?? 0, floatBits( values.instanceColorIndex ?? 0 ) ],
 		lightCount: ( ( Number( values.lightCount ) || 0 ) & 0xffff ) | Math.round( envIntensity * 256 ) << 16,
@@ -63,8 +71,11 @@ export function packBuiltinDraw( floatView, uintView, offset, mesh, material, fr
 		( packNormalScaleWord( normalScale?.y ?? normalScale ?? 1 ) << 16 );
 	const geometry = resources.geometryRecord || resources.cache.getGeometry( mesh );
 	uintView[ offset + 39 ] = geometry?.instanceMatrix ? resources.cache.getDescriptorIndex( geometry.instanceMatrix, 'srv' ) : 0;
-	const emInt = Number( material.emissiveIntensity ?? 1 );
-	floatView[ offset + 40 ] = emissive.r * emInt; floatView[ offset + 41 ] = emissive.g * emInt; floatView[ offset + 42 ] = emissive.b * emInt; floatView[ offset + 43 ] = material.alphaTest ?? 0;
+	const emissiveIntensity = Number( material.emissiveIntensity ?? 1 );
+	floatView[ offset + 40 ] = emissive.r * emissiveIntensity;
+	floatView[ offset + 41 ] = emissive.g * emissiveIntensity;
+	floatView[ offset + 42 ] = emissive.b * emissiveIntensity;
+	floatView[ offset + 43 ] = material.alphaTest ?? 0;
 	floatView[ offset + 44 ] = frame.ambient[ 0 ]; floatView[ offset + 45 ] = frame.ambient[ 1 ]; floatView[ offset + 46 ] = frame.ambient[ 2 ];
 	uintView[ offset + 47 ] = resources.skeletonIndex ?? 0;
 	floatView[ offset + 48 ] = frame.cameraPos[ 0 ]; floatView[ offset + 49 ] = frame.cameraPos[ 1 ]; floatView[ offset + 50 ] = frame.cameraPos[ 2 ];
@@ -81,7 +92,7 @@ export function packBuiltinDraw( floatView, uintView, offset, mesh, material, fr
 	const envIntensity = Math.min( 255.99609375, Math.max( 0, Number( material.envMapIntensity ?? frame.scene.environmentIntensity ?? 1 ) || 0 ) );
 	uintView[ offset + 62 ] = ( frame.lights.count & 0xffff ) | ( Math.round( envIntensity * 256 ) << 16 );
 	const envIndex = frame.environmentMapIndex ?? 0xffffffff;
-	uintView[ offset + 63 ] = ( resources.variantFlags & 0xffff ) |
+	uintView[ offset + 63 ] = ( resources.variantFlags & 0x7fff ) |
 		( ( envIndex === 0xffffffff || envIndex > 0xffff ? 0xffff : envIndex ) << 16 );
 	return 256;
 

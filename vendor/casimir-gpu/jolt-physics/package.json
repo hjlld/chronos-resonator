@@ -13,6 +13,8 @@
   },
   "files": [
     "index.mjs",
+    "jolt-common.mjs",
+    "jolt-world.mjs",
     "index.d.ts",
     "tsconfig.json"
   ],
