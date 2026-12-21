@@ -409,8 +409,8 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		float sigma = shaftSigma + pitSigma + forgeSigma + cryoSigma + aerialSigma;
 		float3 aerialRadiance = float3( 0.30, 0.39, 0.52 ) * 0.68;
 		float3 cryoRadiance = float3( 0.58, 0.72, 0.86 );
-		inScatter += transmittance * ( shaftLight * shaftSigma +
-			pitRadiance * 2.2 * pitSigma + forgeRadiance * 2.0 * forgeSigma +
+		inScatter += transmittance * ( shaftLight * 2.75 * shaftSigma +
+			pitRadiance * 2.85 * pitSigma + forgeRadiance * 2.0 * forgeSigma +
 			aerialRadiance * aerialSigma + cryoRadiance * cryoSigma ) *
 			densityControl * stepLength;
 		transmittance *= exp( - sigma * 0.22 * densityControl * stepLength );

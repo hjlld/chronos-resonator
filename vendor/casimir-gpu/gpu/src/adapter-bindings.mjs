@@ -193,8 +193,11 @@ export function installAdapterBindings( device, context ) {
 				}
 
 				device.pumpFrame();
-				await new Promise( ( resolve ) => typeof requestAnimationFrame === 'function'
-					? requestAnimationFrame( () => resolve() ) : setTimeout( resolve, 0 ) );
+				// Shader diagnostics arrive through an asynchronous native DXC
+				// channel. Polling at uncapped requestAnimationFrame cadence can
+				// flood pumpFrame before the GPU process has drained that channel,
+				// so keep a small wall-clock delay independent of BeginFrame rate.
+				await new Promise( ( resolve ) => setTimeout( resolve, 4 ) );
 
 			}
 
