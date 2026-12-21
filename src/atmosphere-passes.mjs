@@ -12,7 +12,7 @@ import {
 	TextureUsage,
 	VertexFormat,
 } from '@casimir-gpu/gpu';
-import { CORE_CENTER } from './scene-spec.mjs?v=3.0.11';
+import { CORE_CENTER } from './scene-spec.mjs?v=3.0.12';
 
 const _bits = new Float32Array( 1 );
 const _words = new Uint32Array( _bits.buffer );
