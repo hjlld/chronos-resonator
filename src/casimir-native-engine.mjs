@@ -34,7 +34,7 @@ import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { FrameGeneration } from '@casimir-gpu/three/addons/vendor/FrameGeneration.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=3.0.11';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.12';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -43,18 +43,18 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=3.0.11';
+} from './scene-spec.mjs?v=3.0.12';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=3.0.11';
+} from './custom-gpu-passes.mjs?v=3.0.12';
 import {
 	ChronosAtmosphericDustPass,
 	createChronosAtmosphericParticles,
 	createChronosVolumetricAtmospherePass,
-} from './atmosphere-passes.mjs?v=3.0.11';
+} from './atmosphere-passes.mjs?v=3.0.12';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
