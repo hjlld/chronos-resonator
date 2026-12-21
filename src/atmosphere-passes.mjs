@@ -866,7 +866,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 
 export function createChronosAtmosphericParticles( THREE, device, options = {} ) {
 
-	const particleCount = Number( options.particleCount ?? 3072 );
+	const particleCount = Number( options.particleCount ?? 2560 );
 	const vertexCount = particleCount * 6;
 	const state = new Float32Array( particleCount * 4 );
 	for ( let i = 0; i < particleCount; i ++ ) {
@@ -1003,7 +1003,7 @@ export function createChronosAtmosphericParticles( THREE, device, options = {} )
 	return {
 		particleCount,
 		dustCount: 2560,
-		emberCount: 512,
+		emberCount: 0,
 		positionBuffer,
 		colorBuffer,
 		computePass,

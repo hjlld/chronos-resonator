@@ -556,7 +556,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 	const plasmaSystem = createWebGLInstancedPlasma( 1024 );
 	scene.add( plasmaSystem.mesh );
-	const roomDust = createWebGLRoomDust( 3072 );
+	const roomDust = createWebGLRoomDust( 2560 );
 	scene.add( roomDust.mesh );
 
 	// 5. Real-Time JS 3D Rigid-Body Solver (Stepped Sunken Octagonal Reactor Pit & 6 Pylons)
