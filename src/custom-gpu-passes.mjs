@@ -215,7 +215,7 @@ struct RTSurface {
   float pad3;
 };
 `;
-import { CORE_CENTER } from './scene-spec.mjs?v=3.0.8';
+import { CORE_CENTER } from './scene-spec.mjs?v=3.0.9';
 
 const _f32Scratch = new Float32Array( 1 );
 const _u32Scratch = new Uint32Array( _f32Scratch.buffer );

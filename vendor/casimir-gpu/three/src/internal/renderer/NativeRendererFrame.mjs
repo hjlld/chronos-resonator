@@ -130,31 +130,31 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		displayTarget: renderer._displayTarget, gBuffer: renderer.gBuffer, lights,
 		renderState: renderer._renderState, previousCamera: renderer._previousCamera,
 		viewport: { width: renderer.renderWidth, height: renderer.renderHeight }, renderer } );
+	const forward = [
+		- camera.matrixWorld.elements[ 8 ],
+		- camera.matrixWorld.elements[ 9 ],
+		- camera.matrixWorld.elements[ 10 ],
+	];
+	const forwardLength = Math.hypot( forward[ 0 ], forward[ 1 ], forward[ 2 ] );
+	if ( forwardLength > 1e-6 ) {
+
+		forward[ 0 ] /= forwardLength;
+		forward[ 1 ] /= forwardLength;
+		forward[ 2 ] /= forwardLength;
+
+	} else {
+
+		forward[ 0 ] = 0;
+		forward[ 1 ] = 0;
+		forward[ 2 ] = - 1;
+
+	}
 	if ( renderer.gBuffer?.depth && renderer.gBuffer?.motionVectors &&
 		typeof encoder.setFrameGenerationInputs === 'function' ) {
 
 		const width = Number( renderer.renderWidth ) || renderer.gBuffer.depth.width;
 		const height = Number( renderer.renderHeight ) || renderer.gBuffer.depth.height;
 		const position = camera.matrixWorld.elements.slice( 12, 15 );
-		const forward = [
-			- camera.matrixWorld.elements[ 8 ],
-			- camera.matrixWorld.elements[ 9 ],
-			- camera.matrixWorld.elements[ 10 ],
-		];
-		const forwardLength = Math.hypot( forward[ 0 ], forward[ 1 ], forward[ 2 ] );
-		if ( forwardLength > 1e-6 ) {
-
-			forward[ 0 ] /= forwardLength;
-			forward[ 1 ] /= forwardLength;
-			forward[ 2 ] /= forwardLength;
-
-		} else {
-
-			forward[ 0 ] = 0;
-			forward[ 1 ] = 0;
-			forward[ 2 ] = - 1;
-
-		}
 		const previousPosition = renderer._previousCamera?.position;
 		const prevFwd = renderer._previousCamera?.forward;
 		const angleCut = Array.isArray( prevFwd ) &&

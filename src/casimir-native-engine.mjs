@@ -34,7 +34,7 @@ import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { FrameGeneration } from '@casimir-gpu/three/addons/vendor/FrameGeneration.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=3.0.8';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.9';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -43,18 +43,18 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=3.0.8';
+} from './scene-spec.mjs?v=3.0.9';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=3.0.8';
+} from './custom-gpu-passes.mjs?v=3.0.9';
 import {
 	ChronosAtmosphericDustPass,
 	createChronosAtmosphericParticles,
 	createChronosVolumetricAtmospherePass,
-} from './atmosphere-passes.mjs?v=3.0.8';
+} from './atmosphere-passes.mjs?v=3.0.9';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
@@ -624,7 +624,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const fsrFrameGenSupported = features.fsr3FrameGen === true;
 	const dlssFrameGenSupported = features.dlssFrameGen === true;
 
-	const tier = dlssSupported ? 3 : 2;
+	let tier = dlssSupported ? 3 : 2;
 
 	// 7. Attach Fused SM 6.6 DXR 1.1 Hybrid Pass (BEFORE TransparentForwardPass!) + Progressive Path Tracer
 	report( 0.82, dxrSupported
@@ -862,10 +862,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	await renderer.ready( scene );
 	if ( ! dlssSupported && DLSS.isSupported( device ) ) {
 
+		tier = 3;
 		dlssSupported = true;
 		dlssRrSupported = DLSS.isRayReconstructionSupported( device );
-		dlssPass = new DLSS( { id: 'VendorUpscalerDLSS', mode: 'quality', rayReconstruction: false } )
-			.attach( renderer, { before: 'BloomPass' } );
+		dlssPass = new DLSS( { id: 'DLSSUpscaler', mode: 'quality', rayReconstruction: false, enabled: false } ).attach( renderer, { before: 'ChronosAtmosphericDustPass' } );
 		await renderer.ready( scene );
 		setUpscaler( 'dlss-quality' );
 

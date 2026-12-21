@@ -15,7 +15,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=3.0.8';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.9';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -25,7 +25,7 @@ import {
 	createGyroLightningArcs,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=3.0.8';
+} from './scene-spec.mjs?v=3.0.9';
 
 function createWebGLThinFilmShell( waveguideTexture ) {
 
