@@ -19,6 +19,8 @@ export class JoltWorld {
 		this._nativeWorld = physics.isNative && worldId > 0;
 		this.id = worldId;
 		this.destroyed = false;
+		this.invalidated = false;
+		this._lastErrorSeq = 0;
 		this.maxRays = Math.max(
 			1,
 			Math.trunc( Number( options.maxRays ) || 256 ),
@@ -205,6 +207,19 @@ export class JoltWorld {
 			fixedDeltaSeconds,
 			collisionSteps,
 		);
+		const lastError = this._native.getLastError?.();
+		const errorSeq = Number( lastError?.seq ) || 0;
+		if ( errorSeq > this._lastErrorSeq ) {
+
+			this._lastErrorSeq = errorSeq;
+			if ( String( lastError?.message || '' ).includes( 'invalid world_id' ) ) {
+
+				this._nativeWorld = false;
+				this.invalidated = true;
+
+			}
+
+		}
 		this.lastStepStats = stats ?? EMPTY_STEP_STATS;
 		return this.lastStepStats;
 

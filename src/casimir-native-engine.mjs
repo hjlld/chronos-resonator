@@ -34,7 +34,7 @@ import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { FrameGeneration } from '@casimir-gpu/three/addons/vendor/FrameGeneration.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=3.0.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.6';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -43,18 +43,18 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=3.0.0';
+} from './scene-spec.mjs?v=3.0.6';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=3.0.0';
+} from './custom-gpu-passes.mjs?v=3.0.6';
 import {
 	ChronosAtmosphericDustPass,
 	createChronosAtmosphericParticles,
 	createChronosVolumetricAtmospherePass,
-} from './atmosphere-passes.mjs?v=3.0.0';
+} from './atmosphere-passes.mjs?v=3.0.6';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
@@ -225,12 +225,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.6' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.6' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.6' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.6' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.6' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.6' ),
 	] );
 
 	const assemblies = {
@@ -313,56 +313,126 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	scene.add( ambientLight, sunLight, coreLight, pitLight, westForgeLight, eastCherenkovLight,
 		...hangingLights, ...consoleLights, ...pylonCoilLights, skylightFill );
 
-	// 4. Multi-threaded Native C++ Jolt Physics Simulation
-	report( 0.65, 'Booting multi-threaded C++ Jolt Physics world...' );
-	const physicsFactory = requestPhysics();
-	const physicsCaps = getPhysicsCapabilities();
-	const physics = new PhysicsWorld( { maxBodies: 512, gravity: [ 0, - 9.81, 0 ] } );
-
-	const addStaticBox = ( size, pos, rotY = 0 ) => {
-
-		const proxy = new THREE.Mesh( new THREE.BoxGeometry( ...size ), palette.concreteVault );
-		proxy.position.set( ...pos );
-		if ( rotY ) proxy.rotation.y = rotY;
-		return physics.addBody( proxy, { motionType: 'static', friction: 0.70, restitution: 0.26 } );
-
-	};
-
-	addStaticBox( [ 26, 0.4, 9.5 ], [ 0, - 0.2, 7.8 ] );
-	addStaticBox( [ 26, 0.4, 9.5 ], [ 0, - 0.2, - 7.8 ] );
-	addStaticBox( [ 9.5, 0.4, 6.2 ], [ - 7.8, - 0.2, 0 ] );
-	addStaticBox( [ 9.5, 0.4, 6.2 ], [ 7.8, - 0.2, 0 ] );
-	addStaticBox( [ 8.0, 0.5, 8.0 ], [ 0, - 2.95, 0 ] );
-	addStaticBox( [ 7.4, 2.8, 0.6 ], [ 0, - 1.4, - 2.85 ] );
-	addStaticBox( [ 7.4, 2.8, 0.6 ], [ 0, - 1.4, 2.85 ] );
-	addStaticBox( [ 0.6, 2.8, 7.4 ], [ - 2.85, - 1.4, 0 ] );
-	addStaticBox( [ 0.6, 2.8, 7.4 ], [ 2.85, - 1.4, 0 ] );
-
-	addStaticBox( [ 0.6, 8, 26 ], [ - 9.8, 4.0, 0 ] );
-	addStaticBox( [ 0.6, 8, 26 ], [ 9.8, 4.0, 0 ] );
-	addStaticBox( [ 22, 8, 0.6 ], [ 0, 4.0, - 9.6 ] );
-	addStaticBox( [ 22, 8, 0.6 ], [ 0, 4.0, 14.5 ] );
-	addStaticBox( [ 4.2, 1.2, 1.4 ], [ - 3.3, 0.6, 9.3 ], 0.35 );
-	addStaticBox( [ 4.2, 1.2, 1.4 ], [ 3.3, 0.6, 9.3 ], - 0.35 );
-
-	for ( const deg of [ - 52, - 8, 42, 138, 188, 232 ] ) {
-
-		const rad = deg * Math.PI / 180;
-		const px = Math.cos( rad ) * 4.28;
-		const pz = - Math.sin( rad ) * 4.28;
-		addStaticBox( [ 1.35, 2.1, 1.15 ], [ px, 1.05, pz ], rad );
-
-	}
+	// 4. Native Jolt resources are created after renderer/DXR preparation.
+	// Keep the 84 instanced transforms in the startup scene so their pipeline
+	// is compiled, but do not publish a world that a stale context can release.
+	let physicsFactory = null;
+	let physicsCaps = {};
+	let physics = null;
+	const projectiles = [];
+	const projectileGeom = new THREE.SphereGeometry( 0.24, 32, 24 );
+	let contactCount = 0;
 
 	const CELL_COUNT = 84;
 	const cellInstancedMesh = new THREE.InstancedMesh( ingotGeometry, palette.kineticCell, CELL_COUNT );
 	cellInstancedMesh.name = 'KineticContainmentCells';
 	cellInstancedMesh.frustumCulled = false;
 	scene.add( cellInstancedMesh );
-
 	const cellBoxProxyGeom = new THREE.BoxGeometry( 0.36, 0.36, 0.36 );
 	const cellEntries = [];
 	const scratchColor = new THREE.Color();
+	const cellPoseScratch = new THREE.Object3D();
+
+	const applyKineticCellVisuals = ( layout ) => {
+
+		for ( let i = 0; i < layout.length; i ++ ) {
+
+			const item = layout[ i ];
+			cellPoseScratch.position.set( item.x, item.y, item.z );
+			cellPoseScratch.rotation.set( item.angle * 0.3, item.angle, item.angle * 0.2 );
+			cellPoseScratch.updateMatrixWorld( true );
+			cellInstancedMesh.setMatrixAt( i, cellPoseScratch.matrixWorld );
+			if ( item.heat === 'cyan' ) scratchColor.setRGB( 0.62, 0.94, 1.0 );
+			else if ( item.heat === 'amber' ) scratchColor.setRGB( 1.0, 0.78, 0.45 );
+			else scratchColor.setRGB( 0.84, 0.88, 0.93 );
+			cellInstancedMesh.setColorAt( i, scratchColor );
+
+		}
+
+		cellInstancedMesh.count = layout.length;
+		cellInstancedMesh.instanceMatrix.needsUpdate = true;
+		if ( cellInstancedMesh.instanceColor ) cellInstancedMesh.instanceColor.needsUpdate = true;
+
+	};
+	applyKineticCellVisuals( generateKineticCellSpawnLayout( CELL_COUNT ) );
+
+	const disposePhysicsWorld = () => {
+
+		const active = globalThis.__chronosActivePhysics;
+		if ( active ) {
+
+			try { active.dispose?.(); } catch {}
+			globalThis.__chronosActivePhysics = null;
+
+		}
+		if ( physics && physics !== active ) {
+
+			try { physics.dispose?.(); } catch {}
+
+		}
+		physics = null;
+		cellEntries.length = 0;
+
+	};
+
+	const createPhysicsWorld = () => {
+
+		const displaced = globalThis.__chronosActivePhysics;
+		if ( displaced ) {
+
+			try { displaced.dispose?.(); } catch {}
+			globalThis.__chronosActivePhysics = null;
+
+		}
+		report( 0.97, 'Starting multi-threaded C++ Jolt Physics world...' );
+		physicsFactory = requestPhysics();
+		physicsCaps = getPhysicsCapabilities();
+		physics = new PhysicsWorld( { maxBodies: 512, gravity: [ 0, - 9.81, 0 ] } );
+		globalThis.__chronosActivePhysics = physics;
+		contactCount = 0;
+
+		const addStaticBox = ( size, pos, rotY = 0 ) => {
+
+			const proxy = new THREE.Mesh( new THREE.BoxGeometry( ...size ), palette.concreteVault );
+			proxy.position.set( ...pos );
+			if ( rotY ) proxy.rotation.y = rotY;
+			return physics.addBody( proxy, { motionType: 'static', friction: 0.70, restitution: 0.26 } );
+
+		};
+
+		addStaticBox( [ 26, 0.4, 9.5 ], [ 0, - 0.2, 7.8 ] );
+		addStaticBox( [ 26, 0.4, 9.5 ], [ 0, - 0.2, - 7.8 ] );
+		addStaticBox( [ 9.5, 0.4, 6.2 ], [ - 7.8, - 0.2, 0 ] );
+		addStaticBox( [ 9.5, 0.4, 6.2 ], [ 7.8, - 0.2, 0 ] );
+		addStaticBox( [ 8.0, 0.5, 8.0 ], [ 0, - 2.95, 0 ] );
+		addStaticBox( [ 7.4, 2.8, 0.6 ], [ 0, - 1.4, - 2.85 ] );
+		addStaticBox( [ 7.4, 2.8, 0.6 ], [ 0, - 1.4, 2.85 ] );
+		addStaticBox( [ 0.6, 2.8, 7.4 ], [ - 2.85, - 1.4, 0 ] );
+		addStaticBox( [ 0.6, 2.8, 7.4 ], [ 2.85, - 1.4, 0 ] );
+		addStaticBox( [ 0.6, 8, 26 ], [ - 9.8, 4.0, 0 ] );
+		addStaticBox( [ 0.6, 8, 26 ], [ 9.8, 4.0, 0 ] );
+		addStaticBox( [ 22, 8, 0.6 ], [ 0, 4.0, - 9.6 ] );
+		addStaticBox( [ 22, 8, 0.6 ], [ 0, 4.0, 14.5 ] );
+		addStaticBox( [ 4.2, 1.2, 1.4 ], [ - 3.3, 0.6, 9.3 ], 0.35 );
+		addStaticBox( [ 4.2, 1.2, 1.4 ], [ 3.3, 0.6, 9.3 ], - 0.35 );
+
+		for ( const deg of [ - 52, - 8, 42, 138, 188, 232 ] ) {
+
+			const rad = deg * Math.PI / 180;
+			const px = Math.cos( rad ) * 4.28;
+			const pz = - Math.sin( rad ) * 4.28;
+			addStaticBox( [ 1.35, 2.1, 1.15 ], [ px, 1.05, pz ], rad );
+
+		}
+
+		spawnKineticCells();
+		physics.onContact( () => {
+
+			contactCount ++;
+
+		} );
+
+	};
 
 	const spawnKineticCells = () => {
 
@@ -371,51 +441,24 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			physics.removeBody( entry );
 
 		}
-
 		cellEntries.length = 0;
 		const layout = generateKineticCellSpawnLayout( CELL_COUNT );
+		applyKineticCellVisuals( layout );
+		for ( const item of layout ) {
 
-		for ( let i = 0; i < layout.length; i ++ ) {
-
-			const item = layout[ i ];
 			const proxy = new THREE.Mesh( cellBoxProxyGeom, palette.kineticCell );
 			proxy.position.set( item.x, item.y, item.z );
 			proxy.rotation.set( item.angle * 0.3, item.angle, item.angle * 0.2 );
-
-			const bodyEntry = physics.addBody( proxy, {
+			cellEntries.push( physics.addBody( proxy, {
 				motionType: 'dynamic',
 				mass: 2.4,
 				friction: 0.56,
 				restitution: 0.30,
-			} );
-			cellEntries.push( bodyEntry );
-
-			proxy.updateMatrixWorld( true );
-			cellInstancedMesh.setMatrixAt( i, proxy.matrixWorld );
-
-			if ( item.heat === 'cyan' ) scratchColor.setRGB( 0.62, 0.94, 1.0 );
-			else if ( item.heat === 'amber' ) scratchColor.setRGB( 1.0, 0.78, 0.45 );
-			else scratchColor.setRGB( 0.84, 0.88, 0.93 );
-			cellInstancedMesh.setColorAt( i, scratchColor );
+			} ) );
 
 		}
 
-		cellInstancedMesh.count = cellEntries.length;
-		cellInstancedMesh.instanceMatrix.needsUpdate = true;
-		if ( cellInstancedMesh.instanceColor ) cellInstancedMesh.instanceColor.needsUpdate = true;
-
 	};
-
-	spawnKineticCells();
-
-	const projectiles = [];
-	const projectileGeom = new THREE.SphereGeometry( 0.24, 32, 24 );
-	let contactCount = 0;
-	physics.onContact( () => {
-
-		contactCount ++;
-
-	} );
 
 	const firePlasmaSphere = ( targetWorldPoint = null ) => {
 
@@ -556,7 +599,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		atmosphericParticles.dispose();
 		volumetricAtmospherePass.dispose();
 		coreShell.dispose();
-		physics.dispose();
+		disposePhysicsWorld();
 		renderer.dispose();
 		throw compileErr;
 
@@ -800,6 +843,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		if ( typeof raycaster._compile === 'function' ) await raycaster._compile( device );
 
 	}
+	createPhysicsWorld();
+	let physicsRecoveryAttempted = false;
 
 	const pointerNdc = { x: 0, y: 0, active: false };
 	let lastPickHit = null;
@@ -933,8 +978,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	};
 
 	let running = true;
+	let disposed = false;
 	let frameId = 0;
 	let frameCounter = 0;
+	let tickErrorCount = 0;
 	const startClock = performance.now();
 	let prevClock = startClock;
 	let fpsWindowStart = startClock;
@@ -976,6 +1023,15 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			prevClock = now;
 
 			const cpuStart = performance.now();
+
+		if ( physics.world?.invalidated === true && ! physicsRecoveryAttempted ) {
+
+			physicsRecoveryAttempted = true;
+			for ( const projectile of projectiles.splice( 0 ) ) scene.remove( projectile.object );
+			disposePhysicsWorld();
+			createPhysicsWorld();
+
+		}
 
 		if ( targetCamPos && targetCamLook ) {
 
@@ -1099,7 +1155,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		} catch ( err ) {
 
-			console.error( '[Chronos tick]', err );
+			if ( tickErrorCount ++ < 3 ) console.error( '[Chronos tick]', err );
 
 		}
 
@@ -1460,6 +1516,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		},
 		dispose() {
 
+			if ( disposed ) return;
+			disposed = true;
 			running = false;
 			cancelAnimationFrame( frameId );
 			window.removeEventListener( 'resize', onResize );
@@ -1482,7 +1540,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			lightningSystem.dispose();
 			plasmaSystem.dispose();
 			coreShell.dispose();
-			physics.dispose();
+			disposePhysicsWorld();
 			renderer.dispose();
 
 		},

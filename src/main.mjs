@@ -2,7 +2,7 @@
 
 import { isNativeGpuSupported } from '@casimir-gpu/gpu';
 import { isCasimirRuntime } from '@casimir-gpu/sdk';
-import { decodeRawTextureSet } from './texture-decode.mjs?v=3.0.0';
+import { decodeRawTextureSet } from './texture-decode.mjs?v=3.0.6';
 
 const canvas = document.getElementById( 'viewport' );
 const bootOverlay = document.getElementById( 'boot-overlay' );
@@ -36,14 +36,14 @@ async function bootstrap() {
 
 			try {
 
-				const { createCasimirNativeEngine } = await import( './casimir-native-engine.mjs?v=3.0.0' );
+				const { createCasimirNativeEngine } = await import( './casimir-native-engine.mjs?v=3.0.6' );
 				engine = await createCasimirNativeEngine( { canvas, rawTextures, onBootProgress: setBootProgress } );
 
 			} catch ( error ) {
 
 				if ( ! error?.fallbackToWebGL ) throw error;
 				console.warn( '[Chronos] Native renderer unavailable, using WebGL2:', error.message );
-				const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=3.0.0' );
+				const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=3.0.6' );
 				engine = await createWebGLFallbackEngine( { canvas, rawTextures,
 					onBootProgress: setBootProgress, fallbackReason: error.message } );
 
@@ -51,7 +51,7 @@ async function bootstrap() {
 
 		} else {
 
-			const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=3.0.0' );
+			const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=3.0.6' );
 			engine = await createWebGLFallbackEngine( { canvas, rawTextures,
 				onBootProgress: setBootProgress,
 				fallbackReason: forceWebGL ? 'Forced WebGL2 mode' : '' } );
@@ -448,12 +448,14 @@ function bindGameUi( engine ) {
 	};
 	timer = window.setInterval( updatePerformance, 200 );
 	updatePerformance();
-	window.addEventListener( 'pagehide', () => {
+	const disposeEngine = () => {
 
 		clearInterval( timer );
 		engine.dispose();
 
-	}, { once: true } );
+	};
+	window.addEventListener( 'beforeunload', disposeEngine, { once: true } );
+	window.addEventListener( 'pagehide', disposeEngine, { once: true } );
 
 }
 
