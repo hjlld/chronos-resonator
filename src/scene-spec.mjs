@@ -1,5 +1,5 @@
 /**
- * Shared v2.7 Concept-Matched Scene Specification:
+ * Shared v2.8 Concept-Matched Scene Specification:
  * Camera presets (starting with [1] Concept Key-Art View), balanced HDR lighting regimes,
  * 30-texture PBR material palette, 294-mesh glTF binder, gyroscope kinematics,
  * 40 branching 3D jagged electrical lightning filaments, and 84-cell sunken-pit physics layout.
@@ -295,11 +295,11 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 
 	const quantumCoreSolid = new THREE.MeshStandardMaterial( {
 		name: 'CasimirQuantumCoreSolid',
-		color: 0xffffff,
+		color: 0x164254,
 		map: textures.waveguideEmissive,
-		emissive: 0xb8fbff,
+		emissive: 0x36e6ff,
 		emissiveMap: textures.waveguideEmissive,
-		emissiveIntensity: 13.5,
+		emissiveIntensity: 3.2,
 		roughness: 0.06,
 		metalness: 0.65,
 	} );
@@ -497,7 +497,12 @@ export function bindChronosAssemblies( assemblies, palette ) {
 
 				}
 
-				if ( obj.name.includes( 'CasimirQuantumCore' ) ) nodes.quantumCoreMesh = obj;
+				if ( obj.name.includes( 'CasimirQuantumCore' ) ) {
+
+					nodes.quantumCoreMesh = obj;
+					obj.scale.setScalar( 0.58 );
+
+				}
 				if ( obj.name.includes( 'OpticalLouverArrays' ) ) nodes.louverMesh = obj;
 
 				const geom = obj.geometry;
@@ -546,7 +551,7 @@ export function updateGyroscopeKinematics( nodes, elapsed, pulseBoost = 0 ) {
 
 	if ( nodes.quantumCoreMesh ) {
 
-		const s = 1.0 + Math.sin( elapsed * 3.4 ) * 0.045 + pulseBoost * 0.14;
+		const s = 0.58 * ( 1.0 + Math.sin( elapsed * 3.4 ) * 0.045 + pulseBoost * 0.14 );
 		nodes.quantumCoreMesh.scale.setScalar( s );
 		nodes.quantumCoreMesh.rotation.y = - elapsed * 1.8;
 

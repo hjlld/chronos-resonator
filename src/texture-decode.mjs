@@ -4,49 +4,49 @@
  */
 
 export const TEXTURE_MANIFEST = Object.freeze( [
-	{ key: 'basaltAlbedo', url: './assets/textures/basalt_albedo.jpg?v=2.7.0', srgb: true },
-	{ key: 'basaltNormal', url: './assets/textures/basalt_normal.png?v=2.7.0', srgb: false },
-	{ key: 'basaltRoughness', url: './assets/textures/basalt_roughness.png?v=2.7.0', srgb: false },
-	{ key: 'basaltMetalness', url: './assets/textures/basalt_metalness.png?v=2.7.0', srgb: false },
+	{ key: 'basaltAlbedo', url: './assets/textures/basalt_albedo.jpg?v=2.8.0', srgb: true },
+	{ key: 'basaltNormal', url: './assets/textures/basalt_normal.png?v=2.8.0', srgb: false },
+	{ key: 'basaltRoughness', url: './assets/textures/basalt_roughness.png?v=2.8.0', srgb: false },
+	{ key: 'basaltMetalness', url: './assets/textures/basalt_metalness.png?v=2.8.0', srgb: false },
 
-	{ key: 'concreteAlbedo', url: './assets/textures/concrete_albedo.jpg?v=2.7.0', srgb: true },
-	{ key: 'concreteNormal', url: './assets/textures/concrete_normal.png?v=2.7.0', srgb: false },
-	{ key: 'concreteRoughness', url: './assets/textures/concrete_roughness.png?v=2.7.0', srgb: false },
+	{ key: 'concreteAlbedo', url: './assets/textures/concrete_albedo.jpg?v=2.8.0', srgb: true },
+	{ key: 'concreteNormal', url: './assets/textures/concrete_normal.png?v=2.8.0', srgb: false },
+	{ key: 'concreteRoughness', url: './assets/textures/concrete_roughness.png?v=2.8.0', srgb: false },
 
-	{ key: 'titaniumAlbedo', url: './assets/textures/titanium_albedo.jpg?v=2.7.0', srgb: true },
-	{ key: 'titaniumNormal', url: './assets/textures/titanium_normal.png?v=2.7.0', srgb: false },
-	{ key: 'titaniumRoughness', url: './assets/textures/titanium_roughness.png?v=2.7.0', srgb: false },
-	{ key: 'titaniumMetalness', url: './assets/textures/titanium_metalness.png?v=2.7.0', srgb: false },
+	{ key: 'titaniumAlbedo', url: './assets/textures/titanium_albedo.jpg?v=2.8.0', srgb: true },
+	{ key: 'titaniumNormal', url: './assets/textures/titanium_normal.png?v=2.8.0', srgb: false },
+	{ key: 'titaniumRoughness', url: './assets/textures/titanium_roughness.png?v=2.8.0', srgb: false },
+	{ key: 'titaniumMetalness', url: './assets/textures/titanium_metalness.png?v=2.8.0', srgb: false },
 
-	{ key: 'brassAlbedo', url: './assets/textures/brass_albedo.jpg?v=2.7.0', srgb: true },
-	{ key: 'brassNormal', url: './assets/textures/brass_normal.png?v=2.7.0', srgb: false },
-	{ key: 'brassRoughness', url: './assets/textures/brass_roughness.png?v=2.7.0', srgb: false },
-	{ key: 'brassMetalness', url: './assets/textures/brass_metalness.png?v=2.7.0', srgb: false },
+	{ key: 'brassAlbedo', url: './assets/textures/brass_albedo.jpg?v=2.8.0', srgb: true },
+	{ key: 'brassNormal', url: './assets/textures/brass_normal.png?v=2.8.0', srgb: false },
+	{ key: 'brassRoughness', url: './assets/textures/brass_roughness.png?v=2.8.0', srgb: false },
+	{ key: 'brassMetalness', url: './assets/textures/brass_metalness.png?v=2.8.0', srgb: false },
 
-	{ key: 'copperCoilAlbedo', url: './assets/textures/copper_coil_albedo.jpg?v=2.7.0', srgb: true },
-	{ key: 'copperCoilNormal', url: './assets/textures/copper_coil_normal.png?v=2.7.0', srgb: false },
-	{ key: 'copperCoilRoughness', url: './assets/textures/copper_coil_roughness.png?v=2.7.0', srgb: false },
-	{ key: 'copperCoilMetalness', url: './assets/textures/copper_coil_metalness.png?v=2.7.0', srgb: false },
+	{ key: 'copperCoilAlbedo', url: './assets/textures/copper_coil_albedo.jpg?v=2.8.0', srgb: true },
+	{ key: 'copperCoilNormal', url: './assets/textures/copper_coil_normal.png?v=2.8.0', srgb: false },
+	{ key: 'copperCoilRoughness', url: './assets/textures/copper_coil_roughness.png?v=2.8.0', srgb: false },
+	{ key: 'copperCoilMetalness', url: './assets/textures/copper_coil_metalness.png?v=2.8.0', srgb: false },
 
-	{ key: 'cryoSteelAlbedo', url: './assets/textures/cryo_steel_albedo.jpg?v=2.7.0', srgb: true },
-	{ key: 'cryoSteelNormal', url: './assets/textures/cryo_steel_normal.png?v=2.7.0', srgb: false },
-	{ key: 'cryoSteelRoughness', url: './assets/textures/cryo_steel_roughness.png?v=2.7.0', srgb: false },
-	{ key: 'cryoSteelMetalness', url: './assets/textures/cryo_steel_metalness.png?v=2.7.0', srgb: false },
+	{ key: 'cryoSteelAlbedo', url: './assets/textures/cryo_steel_albedo.jpg?v=2.8.0', srgb: true },
+	{ key: 'cryoSteelNormal', url: './assets/textures/cryo_steel_normal.png?v=2.8.0', srgb: false },
+	{ key: 'cryoSteelRoughness', url: './assets/textures/cryo_steel_roughness.png?v=2.8.0', srgb: false },
+	{ key: 'cryoSteelMetalness', url: './assets/textures/cryo_steel_metalness.png?v=2.8.0', srgb: false },
 
-	{ key: 'yellowCraneAlbedo', url: './assets/textures/yellow_crane_albedo.jpg?v=2.7.0', srgb: true },
-	{ key: 'yellowCraneNormal', url: './assets/textures/yellow_crane_normal.png?v=2.7.0', srgb: false },
-	{ key: 'yellowCraneRoughness', url: './assets/textures/yellow_crane_roughness.png?v=2.7.0', srgb: false },
-	{ key: 'yellowCraneMetalness', url: './assets/textures/yellow_crane_metalness.png?v=2.7.0', srgb: false },
+	{ key: 'yellowCraneAlbedo', url: './assets/textures/yellow_crane_albedo.jpg?v=2.8.0', srgb: true },
+	{ key: 'yellowCraneNormal', url: './assets/textures/yellow_crane_normal.png?v=2.8.0', srgb: false },
+	{ key: 'yellowCraneRoughness', url: './assets/textures/yellow_crane_roughness.png?v=2.8.0', srgb: false },
+	{ key: 'yellowCraneMetalness', url: './assets/textures/yellow_crane_metalness.png?v=2.8.0', srgb: false },
 
-	{ key: 'telemetryScreens', url: './assets/textures/telemetry_screens.jpg?v=2.7.0', srgb: true, gltfAtlas: true },
-	{ key: 'waveguideEmissive', url: './assets/textures/waveguide_emissive.jpg?v=2.7.0', srgb: true },
-	{ key: 'foundryEnv', url: './assets/textures/foundry_env_equirect.jpg?v=2.7.0', srgb: true, equirect: true },
+	{ key: 'telemetryScreens', url: './assets/textures/telemetry_screens.jpg?v=2.8.0', srgb: true, gltfAtlas: true },
+	{ key: 'waveguideEmissive', url: './assets/textures/waveguide_emissive.jpg?v=2.8.0', srgb: true },
+	{ key: 'foundryEnv', url: './assets/textures/foundry_env_equirect.jpg?v=2.8.0', srgb: true, equirect: true },
 ] );
 
 /**
- * Pure-math 512² black-body slag field. The cooled basalt plates stay near
- * (28,12,8), their Voronoi fissures radiate (255,88,12), and the central pour
- * channel carries a 3200 K near-white (255,242,185) core.
+ * Pure-math 512² black-body slag field. Roughly three quarters of the area is
+ * 1800–3200 K steel (255,98,18) with a near-white pour stream (255,240,175);
+ * cooled (30,13,8) Voronoi islands occupy the remaining quarter.
  */
 export function generateMoltenSlagTexture( THREE, options = {} ) {
 
@@ -100,26 +100,27 @@ export function generateMoltenSlagTexture( THREE, options = {} ) {
 			}
 			const gap = Math.max( 0, second - first );
 			const noise = fbm( u, v );
-			const fissure = Math.exp( - gap * gap * 7200 ) *
-				( 0.56 + 0.44 * smooth( -0.42, 0.46, noise ) );
+			const slagBlock = smooth( 0.064 - noise * 0.006, 0.074 - noise * 0.006, gap );
 			const channelCenter = 0.5 + 0.115 * Math.sin( v * 12.0 + 0.45 ) +
 				0.034 * Math.sin( v * 31.0 );
-			const flowChannel = Math.exp( - ( ( u - channelCenter ) ** 2 ) / 0.00125 ) *
-				( 0.72 + 0.28 * smooth( -0.3, 0.45, noise ) );
-			const slag = 0.64 + 0.25 * Math.sin( cell * 7.31 + u * 21.0 + v * 17.0 ) +
-				0.11 * noise;
-			const hot = Math.max( fissure, flowChannel * 0.94 );
-			const white = Math.pow( hot, 3.4 ) * ( 0.82 + 0.18 * smooth( 0.1, 0.65,
+			const flowChannel = Math.exp( - ( ( u - channelCenter ) ** 2 ) / 0.0021 ) *
+				( 0.76 + 0.24 * smooth( -0.3, 0.45, noise ) );
+			const pulse = 0.82 + 0.18 * Math.sin( cell * 7.31 + u * 16.0 + v * 13.0 ) +
+				0.10 * noise;
+			const steelHeat = 0.92 + 0.08 * pulse;
+			const white = Math.pow( flowChannel, 0.72 ) * ( 0.84 + 0.16 * smooth( 0.1, 0.65,
 				flowChannel ) );
-			const crackChroma = ( 0.58 + 0.42 * smooth( -0.35, 0.5, noise ) ) *
-				Math.max( fissure, flowChannel );
-			const r = 28 * slag + ( 255 - 28 * slag ) * crackChroma;
-			const g = 12 * slag + ( 88 - 12 * slag ) * crackChroma;
-			const b = 8 * slag + ( 12 - 8 * slag ) * crackChroma;
+			const hotR = Math.min( 255, 251 * steelHeat + 4 * white );
+			const hotG = 98 * steelHeat + 142 * white;
+			const hotB = 18 * steelHeat + 157 * white;
+			const cool = 0.86 + 0.14 * noise;
+			const r = hotR * ( 1 - slagBlock ) + 30 * cool * slagBlock;
+			const g = hotG * ( 1 - slagBlock ) + 13 * cool * slagBlock;
+			const b = hotB * ( 1 - slagBlock ) + 8 * cool * slagBlock;
 			const offset = ( y * size + x ) * 4;
-			bytes[ offset ] = Math.round( r + ( 255 - r ) * white );
-			bytes[ offset + 1 ] = Math.round( g + ( 242 - g ) * white );
-			bytes[ offset + 2 ] = Math.round( b + ( 185 - b ) * white );
+			bytes[ offset ] = Math.round( r );
+			bytes[ offset + 1 ] = Math.round( g );
+			bytes[ offset + 2 ] = Math.round( b );
 			bytes[ offset + 3 ] = 255;
 
 		}

@@ -206,7 +206,6 @@ export class UpscalerPass {
 
 		if ( ! this.enabled ) return;
 		if ( ! this.renderer || context.renderer !== this.renderer ) this.attach( context.renderer );
-		if ( ! this.isSupported() ) throw new UnsupportedCapabilityError( this.type, this.unsupportedReason() );
 		const state = context.renderState;
 		if ( ! state?.colorTarget ) return;
 		const dimensions = [
@@ -215,6 +214,27 @@ export class UpscalerPass {
 			Number( state.displayTarget?.width || 0 ),
 			Number( state.displayTarget?.height || 0 ),
 		];
+		if ( dimensions[ 0 ] > 0 && dimensions[ 0 ] < 32 ||
+			dimensions[ 1 ] > 0 && dimensions[ 1 ] < 32 ||
+			dimensions[ 2 ] > 0 && dimensions[ 2 ] < 64 ||
+			dimensions[ 3 ] > 0 && dimensions[ 3 ] < 64 ) {
+
+			this._resetHistory = true; return;
+
+		}
+
+		if ( ! this.isSupported() ) {
+
+			if ( this._applied ) {
+
+				this._resetHistory = true; return;
+
+			}
+
+			throw new UnsupportedCapabilityError( this.type, this.unsupportedReason() );
+
+		}
+
 		if ( this._lastDimensions?.some( ( value, index ) => value !== dimensions[ index ] ) ) {
 
 			this._resetHistory = true;

@@ -123,6 +123,12 @@ export class NativeRenderer {
      */
 	setSize( width, height, updateStyle = true ) {
 
+		const requestedWidth = Number( width ), requestedHeight = Number( height );
+		const minimized = requestedWidth <= 0 || requestedHeight <= 0 ||
+			( typeof document !== 'undefined' && document.hidden &&
+			requestedWidth <= 2 && requestedHeight <= 2 );
+		if ( minimized && this._physicalSize?.[ 0 ] > 1 && this._physicalSize?.[ 1 ] > 1 &&
+			this._frameTarget?.handle && this._displayTarget?.handle && this._depthTarget?.handle ) return this;
 		this.width = Math.max( 1, Math.floor( Number( width ) || 1 ) ); this.height = Math.max( 1, Math.floor( Number( height ) || 1 ) );
 		const physicalWidth = Math.max( 1, Math.floor( this.width * this.pixelRatio ) ), physicalHeight = Math.max( 1, Math.floor( this.height * this.pixelRatio ) );
 		if ( updateStyle && this.domElement?.style ) {

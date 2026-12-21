@@ -90,16 +90,34 @@ export class BloomPass {
 		this.pool.dispose(); this.pool = new TransientTexturePool( this.device );
 		const dim = ( divisor ) => [ Math.max( 1, Math.ceil( width / divisor ) ), Math.max( 1, Math.ceil( height / divisor ) ) ];
 		const d0 = dim( 2 ), d1 = dim( 4 ), d2 = dim( 8 ), d3 = dim( 16 );
+		const sixLevels = Math.min( width, height ) > 512;
 		const usage = TextureUsage.STORAGE | TextureUsage.SAMPLED;
 		const create = ( name, size, aliasGroup, start, end ) => this.pool.create( name, {
 			width: size[ 0 ], height: size[ 1 ], format: 'rgba16float', usage,
 			aliasGroup, lifetimeStartPass: start, lifetimeEndPass: end, bindless: true } );
-		this._resources = { width, height, d0: create( 'bloom.d0', d0, 1, 0, 8 ),
-			h: create( 'bloom.blurH', d0, 8, 1, 2 ),
-			d1: create( 'bloom.d1', d1, 2, 3, 7 ), d2: create( 'bloom.d2', d2, 3, 4, 6 ),
-			d3: create( 'bloom.d3', d3, 4, 5, 6 ), u2: create( 'bloom.u2', d2, 5, 6, 7 ),
-			u1: create( 'bloom.u1', d1, 6, 7, 8 ), u0: create( 'bloom.u0', d0, 8, 8, 9 ),
-			sizes: { d0, d1, d2, d3 } };
+		if ( sixLevels ) {
+
+			const d4 = dim( 32 ), d5 = dim( 64 );
+			this._resources = { width, height, levels: 6, d0: create( 'bloom.d0', d0, 1, 0, 12 ),
+				h: create( 'bloom.blurH', d0, 13, 1, 2 ),
+				d1: create( 'bloom.d1', d1, 2, 3, 11 ), d2: create( 'bloom.d2', d2, 3, 4, 10 ),
+				d3: create( 'bloom.d3', d3, 4, 5, 9 ), d4: create( 'bloom.d4', d4, 5, 6, 8 ),
+				d5: create( 'bloom.d5', d5, 6, 7, 8 ), u4: create( 'bloom.u4', d4, 7, 8, 9 ),
+				u3: create( 'bloom.u3', d3, 8, 9, 10 ), u2: create( 'bloom.u2', d2, 9, 10, 11 ),
+				u1: create( 'bloom.u1', d1, 10, 11, 12 ),
+				u0: create( 'bloom.u0', d0, 13, 12, 13 ), sizes: { d0, d1, d2, d3, d4, d5 } };
+
+		} else {
+
+			this._resources = { width, height, d0: create( 'bloom.d0', d0, 1, 0, 8 ),
+				h: create( 'bloom.blurH', d0, 8, 1, 2 ),
+				d1: create( 'bloom.d1', d1, 2, 3, 7 ), d2: create( 'bloom.d2', d2, 3, 4, 6 ),
+				d3: create( 'bloom.d3', d3, 4, 5, 6 ), u2: create( 'bloom.u2', d2, 5, 6, 7 ),
+				u1: create( 'bloom.u1', d1, 6, 7, 8 ), u0: create( 'bloom.u0', d0, 8, 8, 9 ),
+				sizes: { d0, d1, d2, d3 } };
+
+		}
+
 		if ( this._output?.handle ) this.device.destroy( this._output );
 		this._output = this.device.createTexture( { width, height, format: 'rgba16float',
 			usage, bindless: true, label: 'Bloom output' } );
@@ -166,6 +184,34 @@ export class BloomPass {
 		this._stage( encoder, p.down, r.d1, r.d2, r.sizes.d2, 0, 1e-5 );
 		acquire( 'bloom.d3' );
 		this._stage( encoder, p.down, r.d2, r.d3, r.sizes.d3, 0, 1e-5 );
+		if ( r.levels === 6 ) {
+
+			acquire( 'bloom.d4' );
+			this._stage( encoder, p.down, r.d3, r.d4, r.sizes.d4, 0, 1e-5 );
+			acquire( 'bloom.d5' );
+			this._stage( encoder, p.down, r.d4, r.d5, r.sizes.d5, 0, 1e-5 );
+			acquire( 'bloom.u4' );
+			this._upsample( encoder, r.d5, r.d4, r.u4, r.sizes.d4, r.sizes.d5, this.radius, 1 );
+			release( 'bloom.d5' ); release( 'bloom.d4' );
+			acquire( 'bloom.u3' );
+			this._upsample( encoder, r.u4, r.d3, r.u3, r.sizes.d3, r.sizes.d4, this.radius, 1 );
+			release( 'bloom.u4' ); release( 'bloom.d3' );
+			acquire( 'bloom.u2' );
+			this._upsample( encoder, r.u3, r.d2, r.u2, r.sizes.d2, r.sizes.d3, this.radius, 1 );
+			release( 'bloom.u3' ); release( 'bloom.d2' );
+			acquire( 'bloom.u1' );
+			this._upsample( encoder, r.u2, r.d1, r.u1, r.sizes.d1, r.sizes.d2, this.radius, 1 );
+			release( 'bloom.u2' ); release( 'bloom.d1' );
+			acquire( 'bloom.u0' );
+			this._upsample( encoder, r.u1, r.d0, r.u0, r.sizes.d0, r.sizes.d1, this.radius, 1 );
+			release( 'bloom.u1' ); release( 'bloom.d0' );
+			const constants = this._baseCombine( input, r.u0, width, height );
+			p.combine.record( encoder, { workgroups: DISPATCH( width, height ), constants } );
+			release( 'bloom.u0' ); state.colorTarget = this._output; this.frame ++;
+			return;
+
+		}
+
 		acquire( 'bloom.u2' );
 		this._upsample( encoder, r.d3, r.d2, r.u2, r.sizes.d2, r.sizes.d3,
 			this.radius, 1 );

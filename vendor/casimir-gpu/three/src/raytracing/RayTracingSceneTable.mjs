@@ -11,21 +11,6 @@ function setFloat( floats, offset, value ) {
 
 }
 
-function writeMatrix( floats, offset, matrix ) {
-
-	for ( let row = 0; row < 3; row ++ ) {
-
-		for ( let column = 0; column < 4; column ++ ) {
-
-			setFloat( floats, offset + row * 4 + column,
-				matrix[ row + column * 4 ] );
-
-		}
-
-	}
-
-}
-
 function instanceWorldMatrix( object, index, out ) {
 
 	const parent = object.matrixWorld?.elements || IDENTITY_WORLD;
@@ -56,14 +41,6 @@ function textureIndex( renderer, texture ) {
 
 }
 
-function colour( value, fallback ) {
-
-	return [ Number( value?.r ?? fallback ),
-		Number( value?.g ?? fallback ), Number( value?.b ?? fallback ),
-		Number( value?.a ?? 1 ) ];
-
-}
-
 /** GPU-resident scene records for ray-tracing instance transforms, geometry, and materials. */
 export class RayTracingSceneTable {
 
@@ -75,7 +52,11 @@ export class RayTracingSceneTable {
 		this.signature = 0;
 		this.instances = [];
 		this.srvIndex = 0;
-		this._previous = new WeakMap();
+		this._headers = new WeakMap();
+		this._slots = new WeakMap();
+		this._current = new Float32Array( 0 );
+		this._history = new Float32Array( 0 );
+		this._activeSlots = [];
 		this._world = new Float32Array( 16 );
 		this._worldHash = new Float32Array( 1 );
 		this._worldBits = new Uint32Array( this._worldHash.buffer );
@@ -93,33 +74,82 @@ export class RayTracingSceneTable {
 
 	}
 
-	_packInstance( entry, index, words, floats ) {
+	_headerInvalid( header, object, descriptor, mapped, entry ) {
+
+		if ( ! header || header.geometry !== object.geometry ) return true;
+		const geometry = object.geometry, position = geometry?.getAttribute?.( 'position' );
+		const normal = geometry?.getAttribute?.( 'normal' );
+		const uv = geometry?.getAttribute?.( 'uv' ), index = geometry?.getIndex?.( );
+		for ( const [ cached, attribute ] of [
+			[ header.position, position ], [ header.normal, normal ], [ header.uv, uv ], [ header.index, index ],
+		] ) {
+
+			if ( cached.attribute !== attribute ||
+				cached.version !== ( Number( attribute?.version ) || 0 ) ||
+				cached.gpuVersion !== ( Number( attribute?.gpuBuffer?.version ) || 0 ) ) return true;
+
+		}
+
+		const material = object.material || {};
+		if ( header.material !== material || header.map !== material.map ||
+			header.emissiveMap !== material.emissiveMap ||
+			header.descriptor !== descriptor || header.mappedIndex !== mapped?.generatedIndex ||
+			header.entryIndex !== entry.generatedIndex ) return true;
+		for ( const [ cached, value ] of [
+			[ header.colorR, material.color?.r ], [ header.colorG, material.color?.g ],
+			[ header.colorB, material.color?.b ], [ header.colorA, material.color?.a ],
+			[ header.emissiveR, material.emissive?.r ], [ header.emissiveG, material.emissive?.g ],
+			[ header.emissiveB, material.emissive?.b ],
+			[ header.emissiveIntensity, material.emissiveIntensity ],
+			[ header.roughness, material.roughness ], [ header.metalness, material.metalness ],
+			[ header.opacity, material.opacity ], [ header.alphaTest, material.alphaTest ],
+		] ) {
+
+			if ( cached !== value ) return true;
+
+		}
+
+		return false;
+
+	}
+
+	_header( entry, mapped, descriptor ) {
 
 		const object = entry.object;
-		const mapped = this._mapping?.get( entry.instanceId );
-		const descriptor = mapped?.descriptor || entry.descriptor || {};
+		let header = this._headers.get( object );
+		if ( ! this._headerInvalid( header, object, descriptor, mapped, entry ) ) return header;
+		const geometry = object.geometry, index = geometry?.getIndex?.( );
+		const version = ( attribute ) => ( { attribute,
+			version: Number( attribute?.version ) || 0,
+			gpuVersion: Number( attribute?.gpuBuffer?.version ) || 0 } );
+		header = { geometry, position: version( geometry?.getAttribute?.( 'position' ) ),
+			normal: version( geometry?.getAttribute?.( 'normal' ) ),
+			uv: version( geometry?.getAttribute?.( 'uv' ) ),
+			index: { attribute: index, version: Number( index?.version ) || 0,
+				gpuVersion: Number( index?.gpuBuffer?.version ) || 0 },
+			material: object.material || {}, map: object.material?.map,
+			emissiveMap: object.material?.emissiveMap, descriptor,
+			mappedIndex: mapped?.generatedIndex, entryIndex: entry.generatedIndex,
+			words: new Uint32Array( 32 ), floats: new Float32Array( 32 ) };
+		const material = object.material || {};
+		Object.assign( header, { colorR: material.color?.r, colorG: material.color?.g,
+			colorB: material.color?.b, colorA: material.color?.a,
+			emissiveR: material.emissive?.r, emissiveG: material.emissive?.g,
+			emissiveB: material.emissive?.b, emissiveIntensity: material.emissiveIntensity,
+			roughness: material.roughness, metalness: material.metalness,
+			opacity: material.opacity, alphaTest: material.alphaTest } );
 		const packed = object.isMeshletMesh === true;
 		const record = packed ? null : this.renderer.cache.getGeometry( object );
 		const position = record?.attributes.get( 'position' );
 		const normal = record?.attributes.get( 'normal' );
 		const uv = record?.attributes.get( 'uv' );
-		const material = object.material || {};
-		const base = colour( material.color, 1 );
-		if ( object.isInstancedMesh && object.instanceColor?.array && entry.instanceIndex >= 0 ) {
-
-			const stride = object.instanceColor.itemSize || 3, offset = entry.instanceIndex * stride;
-			base[ 0 ] *= Number( object.instanceColor.array[ offset ] ?? 1 );
-			base[ 1 ] *= Number( object.instanceColor.array[ offset + 1 ] ?? 1 );
-			base[ 2 ] *= Number( object.instanceColor.array[ offset + 2 ] ?? 1 );
-
-		}
-
-		const emission = colour( material.emissive, 0 );
-		const emissionIntensity = Number( material.emissiveIntensity ?? 1 );
-		const mapBase = index * WORDS;
+		header.tail = [ packed ? 48 : ( position?.attribute?.gpuBuffer?.stride || 0 ),
+			packed ? 48 : ( normal?.attribute?.gpuBuffer?.stride || 0 ),
+			packed ? 48 : ( uv?.attribute?.gpuBuffer?.stride || 0 ) ];
+		const words = header.words, floats = header.floats;
 		const put = ( slot, value ) => {
 
-			words[ mapBase + slot ] = Number( value ) >>> 0;
+			words[ slot ] = Number( value ) >>> 0;
 
 		};
 
@@ -148,32 +178,91 @@ export class RayTracingSceneTable {
 		put( 17, textureIndex( this.renderer, material.emissiveMap ) );
 		put( 18, textureIndex( this.renderer, material.map ) );
 		put( 19, material.isMeshStandardMaterial ? 1 : 0 );
-		for ( let i = 0; i < 4; i ++ ) setFloat( floats, mapBase + 20 + i, base[ i ] );
-		for ( let i = 0; i < 3; i ++ ) setFloat( floats, mapBase + 24 + i, emission[ i ] * emissionIntensity );
-		setFloat( floats, mapBase + 27, material.opacity ?? 1 );
-		setFloat( floats, mapBase + 28, material.roughness ?? 0.5 );
-		setFloat( floats, mapBase + 29, material.metalness ?? 0 );
-		setFloat( floats, mapBase + 30, material.alphaTest ?? 0 );
-		put( 31, entry.flags || 0 );
-		const world = instanceWorldMatrix( object, entry.instanceIndex, this._world );
-		writeMatrix( floats, mapBase + 32, world );
-		let previous = this._previous.get( object )?.get( entry.instanceIndex );
-		if ( ! previous ) {
+		const emissionIntensity = Number( material.emissiveIntensity ?? 1 );
+		setFloat( floats, 20, material.color?.r ?? 1 ); setFloat( floats, 21, material.color?.g ?? 1 );
+		setFloat( floats, 22, material.color?.b ?? 1 ); setFloat( floats, 23, material.color?.a ?? 1 );
+		setFloat( floats, 24, Number( material.emissive?.r ?? 0 ) * emissionIntensity );
+		setFloat( floats, 25, Number( material.emissive?.g ?? 0 ) * emissionIntensity );
+		setFloat( floats, 26, Number( material.emissive?.b ?? 0 ) * emissionIntensity );
+		setFloat( floats, 27, material.opacity ?? 1 ); setFloat( floats, 28, material.roughness ?? 0.5 );
+		setFloat( floats, 29, material.metalness ?? 0 ); setFloat( floats, 30, material.alphaTest ?? 0 );
+		this._headers.set( object, header );
+		return header;
 
-			previous = Float32Array.from( world );
-			if ( ! this._previous.has( object ) ) this._previous.set( object, new Map() );
-			this._previous.get( object ).set( entry.instanceIndex, previous );
+	}
+
+	_slot( object, instanceIndex, current ) {
+
+		let slots = this._slots.get( object );
+		if ( ! slots ) {
+
+			slots = new Map(); this._slots.set( object, slots );
 
 		}
 
-		writeMatrix( floats, mapBase + 44, previous );
+		let slot = slots.get( instanceIndex );
+		if ( slot === undefined ) {
+
+			slot = this._nextSlot ++; slots.set( instanceIndex, slot );
+			if ( ( slot + 1 ) * 12 > this._current.length ) {
+
+				const capacity = Math.max( 64, ( slot + 1 ) * 12 * 2 );
+				const nextCurrent = new Float32Array( capacity ).fill( 0 );
+				const nextHistory = new Float32Array( capacity ).fill( 0 );
+				nextCurrent.set( this._current ); nextHistory.set( this._history );
+				this._current = nextCurrent; this._history = nextHistory;
+
+			}
+
+			for ( let i = 0; i < 12; i ++ ) {
+
+				this._current[ slot * 12 + i ] = current[ i ];
+				this._history[ slot * 12 + i ] = current[ i ];
+
+			}
+
+		}
+
+		return slot;
+
+	}
+
+	_packInstance( entry, index, words, floats ) {
+
+		const object = entry.object, mapped = this._mapping?.get( entry.instanceId );
+		const descriptor = mapped?.descriptor || entry.descriptor || {};
+		const header = this._header( entry, mapped, descriptor );
+		const mapBase = index * WORDS;
+		words.set( header.words, mapBase );
+		for ( let slot = 20; slot < 31; slot ++ ) floats[ mapBase + slot ] = header.floats[ slot ];
+		if ( object.isInstancedMesh && object.instanceColor?.array && entry.instanceIndex >= 0 ) {
+
+			const stride = object.instanceColor.itemSize || 3, offset = entry.instanceIndex * stride;
+			for ( let channel = 0; channel < 3; channel ++ ) {
+
+				floats[ mapBase + 20 + channel ] *=
+					Number( object.instanceColor.array[ offset + channel ] ?? 1 );
+
+			}
+
+		}
+
+		words[ mapBase + 14 ] = Number( entry.mask ) >>> 0;
+		words[ mapBase + 31 ] = Number( entry.flags || 0 ) >>> 0;
+		let world = this._world;
+		if ( entry.transform?.length >= 12 ) world = entry.transform;
+		else world = instanceWorldMatrix( object, entry.instanceIndex, this._world );
+		for ( let i = 0; i < 12; i ++ ) floats[ mapBase + 32 + i ] = Number( world[ i ] ) || 0;
+		const slot = this._slot( object, entry.instanceIndex, world );
+		const historyOffset = slot * 12;
+		for ( let i = 0; i < 12; i ++ ) floats[ mapBase + 44 + i ] = this._history[ historyOffset + i ];
+		this._activeSlots[ index ] = slot;
+		const currentOffset = slot * 12;
+		for ( let i = 0; i < 12; i ++ ) this._current[ currentOffset + i ] = Number( world[ i ] ) || 0;
 		setFloat( floats, mapBase + 56, object.userData?.motionScale ?? 1 );
-		put( 57, packed ? 48 :
-			( position?.attribute?.gpuBuffer?.stride || 0 ) );
-		put( 58, packed ? 48 :
-			( normal?.attribute?.gpuBuffer?.stride || 0 ) );
-		put( 59, packed ? 48 :
-			( uv?.attribute?.gpuBuffer?.stride || 0 ) );
+		words[ mapBase + 57 ] = header.tail[ 0 ];
+		words[ mapBase + 58 ] = header.tail[ 1 ];
+		words[ mapBase + 59 ] = header.tail[ 2 ];
 
 	}
 
@@ -194,6 +283,16 @@ export class RayTracingSceneTable {
 			mixValue( entry.blas?.handle ); mixValue( entry.mask ); mixValue( entry.flags );
 			const world = object.matrixWorld?.elements || IDENTITY_WORLD;
 			for ( let index = 0; index < 16; index ++ ) mixValue( world[ index ] );
+			for ( let index = 0; index < 12; index ++ ) mixValue( entry.transform?.[ index ] );
+			const geometry = object.geometry;
+			for ( const name of [ 'position', 'normal', 'uv' ] ) {
+
+				const attribute = geometry?.getAttribute?.( name );
+				mixValue( attribute?.version ); mixValue( attribute?.gpuBuffer?.version );
+
+			}
+
+			mixValue( geometry?.getIndex?.( )?.version );
 			if ( object.isInstancedMesh ) {
 
 				const start = entry.instanceIndex * 16, local = object.instanceMatrix?.array;
@@ -208,6 +307,7 @@ export class RayTracingSceneTable {
 			mixValue( material.color?.r ?? 1 ); mixValue( material.color?.g ?? 1 ); mixValue( material.color?.b ?? 1 );
 			mixValue( material.emissive?.r ?? 0 ); mixValue( material.emissive?.g ?? 0 );
 			mixValue( material.emissive?.b ?? 0 ); mixValue( material.emissiveIntensity ?? 1 );
+			mixValue( material.map?.id ?? 0 ); mixValue( material.emissiveMap?.id ?? 0 );
 
 		}
 
@@ -264,6 +364,12 @@ export class RayTracingSceneTable {
 		}
 
 		this.instances = acceleration.instances.slice();
+		if ( this._activeSlots.length !== acceleration.instances.length ) {
+
+			this._activeSlots.length = acceleration.instances.length;
+
+		}
+
 		this.signature = signature;
 		return this;
 
@@ -275,19 +381,10 @@ export class RayTracingSceneTable {
 	/** Saves current transforms as history after the frame consumes the table. */
 	commitHistory() {
 
-		for ( const entry of this.instances ) {
+		for ( const slot of this._activeSlots ) {
 
-			const object = entry.object;
-			if ( ! this._previous.has( object ) ) this._previous.set( object, new Map() );
-			let previous = this._previous.get( object ).get( entry.instanceIndex );
-			if ( ! previous ) {
-
-				previous = new Float32Array( 16 );
-				this._previous.get( object ).set( entry.instanceIndex, previous );
-
-			}
-
-			previous.set( instanceWorldMatrix( object, entry.instanceIndex, this._world ) );
+			const offset = slot * 12;
+			for ( let i = 0; i < 12; i ++ ) this._history[ offset + i ] = this._current[ offset + i ];
 
 		}
 
@@ -300,6 +397,8 @@ export class RayTracingSceneTable {
 		this.buffer = null;
 		this.instances = [];
 		this.signature = 0;
+		this._activeSlots = []; this._headers = new WeakMap(); this._slots = new WeakMap();
+		this._current = new Float32Array( 0 ); this._history = new Float32Array( 0 );
 
 	}
 

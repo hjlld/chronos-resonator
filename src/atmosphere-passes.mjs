@@ -1,5 +1,5 @@
 /**
- * Chronos Resonator v2.7 — true world-space volumetric atmosphere and
+ * Chronos Resonator v2.8 — true world-space volumetric atmosphere and
  * compute-driven GPU particles. The atmosphere pass consumes the linear HDR
  * target, G-Buffer depth and optional DXR TLAS and replaces state.colorTarget
  * before Bloom. No pixel readback or image assets are used by either system.
@@ -12,7 +12,7 @@ import {
 	TextureUsage,
 	VertexFormat,
 } from '@casimir-gpu/gpu';
-import { CORE_CENTER } from './scene-spec.mjs?v=2.7.0';
+import { CORE_CENTER } from './scene-spec.mjs?v=2.8.0';
 
 const _bits = new Float32Array( 1 );
 const _words = new Uint32Array( _bits.buffer );
@@ -93,8 +93,12 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	Texture2D<float> depthTexture = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
 	float4 sourceColor = source.Load( int3( id.xy, 0 ) );
 	if ( any( isnan( sourceColor ) ) || any( isinf( sourceColor ) ) ) sourceColor = 0.0;
-	float depth = depthTexture.Load( int3( id.xy, 0 ) );
 	float2 uv = ( float2( id.xy ) + 0.5 ) / float2( u1.x, u1.y );
+	uint depthW = 0u, depthH = 0u;
+	depthTexture.GetDimensions( depthW, depthH );
+	int2 depthPx = clamp( int2( uv * float2( depthW, depthH ) ), int2( 0, 0 ),
+		int2( int( depthW ) - 1, int( depthH ) - 1 ) );
+	float depth = depthTexture.Load( int3( depthPx, 0 ) );
 	float3 cameraPos = cameraPosAndTime.xyz;
 	float time = cameraPosAndTime.w;
 	float3 sunDir = normalize( sunDirAndDensity.xyz );
@@ -111,7 +115,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float startDistance = noise * stepLength;
 	float3 inScatter = 0.0;
 	float transmittance = 1.0;
-	float phase = CrepuscularPhase( saturate( dot( -rayDir, sunDir ) ), 0.62 );
+	float phase = 0.24 + 1.85 * CrepuscularPhase( saturate( dot( -rayDir, sunDir ) ), 0.58 );
 	bool useDxr = ( u1.w & 1u ) != 0u && u0.w != 0u;
 	RaytracingAccelerationStructure tlas =
 		ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
@@ -121,7 +125,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		float distanceAlongRay = startDistance + ( float( index ) + 0.5 ) * stepLength;
 		float3 p = cameraPos + rayDir * distanceAlongRay;
 		float shaftSigma = 0.0;
-		float3 shaftRadiance = 0.0;
+		float3 shaftLight = 0.0;
 		if ( p.y > 0.1 && p.y < 10.85 ) {
 			float2 oculusXZ = p.xz + sunDir.xz * ( ( 10.85 - p.y ) / max( sunDir.y, 0.25 ) );
 			float radius = length( oculusXZ );
@@ -142,8 +146,8 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 				} else {
 					visibility = CraneFallbackVisibility( p );
 				}
-				shaftSigma = 0.075 * cone * airNoise * visibility;
-				shaftRadiance = sunTintAndPhase.rgb * phase;
+				shaftSigma = 0.055 * cone * airNoise * visibility;
+				shaftLight = sunTintAndPhase.rgb * 14.5 * phase;
 			}
 		}
 
@@ -181,17 +185,16 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 			cryoSigma = 0.065 * sideFade * floorMist * curl;
 		}
 
-		float heightFade = exp( - max( p.y, 0.0 ) * 0.115 );
-		float aerialSigma = 0.0045 * heightFade * ( 0.72 + 0.28 * FlowNoise( p * 0.23,
-			time * 0.04 ) );
-		float sigma = densityControl * ( shaftSigma + pitSigma + forgeSigma + cryoSigma +
-			aerialSigma );
-		float3 radiance = sunTintAndPhase.rgb * shaftSigma * phase +
-			pitRadiance * pitSigma + forgeRadiance * forgeSigma +
-			float3( 0.30, 0.39, 0.52 ) * 0.68 * aerialSigma +
-			float3( 0.58, 0.72, 0.86 ) * cryoSigma;
-		inScatter += transmittance * densityControl * radiance * stepLength;
-		transmittance *= exp( - sigma * 0.22 * stepLength );
+		float aerialSigma = 0.0018 * smoothstep( 7.0, 22.0, distanceAlongRay ) *
+			( 0.72 + 0.28 * FlowNoise( p * 0.23, time * 0.04 ) );
+		float sigma = shaftSigma + pitSigma + forgeSigma + cryoSigma + aerialSigma;
+		float3 aerialRadiance = float3( 0.30, 0.39, 0.52 ) * 0.68;
+		float3 cryoRadiance = float3( 0.58, 0.72, 0.86 );
+		inScatter += transmittance * ( shaftLight * shaftSigma +
+			pitRadiance * 2.2 * pitSigma + forgeRadiance * 2.0 * forgeSigma +
+			aerialRadiance * aerialSigma + cryoRadiance * cryoSigma ) *
+			densityControl * stepLength;
+		transmittance *= exp( - sigma * 0.22 * densityControl * stepLength );
 	}
 
 	float3 color = sourceColor.rgb * transmittance + inScatter;
@@ -210,7 +213,7 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 		needsGBuffer: options.enabled !== false,
 		dependencies: [ 'TransparentForwardPass' ],
 		isRayTracingPass: false,
-		shaftDensity: Number( options.shaftDensity ?? 0.42 ),
+		shaftDensity: Number( options.shaftDensity ?? 0.48 ),
 		dxrEnabled: options.dxrEnabled !== false,
 		regime: 'twilight',
 		sunDir: [ - 0.13, 0.96, 0.18 ],
@@ -395,6 +398,7 @@ cbuffer ParticleParams : register( b0 ) {
 	float4 cameraPos;
 	float4 cameraRight;
 	float4 cameraUp;
+	float4 sunDir;
 	uint stateUav;
 	uint positionUav;
 	uint colorUav;
@@ -433,7 +437,24 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float3 center;
 	float size;
 	float4 tint;
-	if ( id.x < 2048u ) {
+	float camDist = 0.0;
+	if ( id.x < 1474u ) {
+		float y = lerp( 0.5, 10.6, stored.y );
+		float radius = sqrt( stored.x ) * 4.8;
+		float angle = stored.z * 6.2831853;
+		float2 axis = -normalize( sunDir.xyz ).xz / max( sunDir.y, 0.25 );
+		float2 centerXZ = axis * ( 10.85 - y ) + radius * float2( cos( angle ), sin( angle ) );
+		center = float3( centerXZ.x, y, centerXZ.y ) +
+			CurlDrift( float3( centerXZ.x, y, centerXZ.y ), time ) +
+			float3( sin( time * 0.11 + seed ), -time * 0.003, cos( time * 0.09 + seed ) );
+		camDist = length( center - cameraPos.xyz );
+		size = max( 0.018 + 0.024 * stored.w, camDist * ( 0.0020 + 0.0015 * stored.w ) );
+		float twinkle = 0.30 + 1.10 * pow( 0.5 + 0.5 *
+			sin( time * ( 1.3 + stored.w * 1.9 ) + seed * 17.13 ), 4.0 );
+		float shaftScale = saturate( shaftDensity / 0.48 );
+		float radiance = stored.w > 0.22 ? ( 1.8 + 2.4 * stored.w ) * shaftScale : 0.03;
+		tint = float4( float3( 1.0, 0.86, 0.62 ) * radiance * twinkle, 1.0 );
+	} else if ( id.x < 2048u ) {
 		float3 base = float3(
 			lerp( -8.5, 8.5, stored.x ),
 			lerp( 0.4, 10.4, stored.y ),
@@ -442,19 +463,11 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		center = base + CurlDrift( base, time ) * ( 0.6 + seed * 0.0001 ) +
 			float3( sin( time * 0.11 + seed ), -time * 0.0045, cos( time * 0.09 + seed ) );
 		center.y = 0.4 + fmod( abs( center.y - 0.4 ), 10.0 );
-		float2 oculus = center.xz + normalize(float3(-0.13, 0.96, 0.18)).xz *
-			((10.85 - center.y) / 0.96);
-		float beam = (1.0 - smoothstep(2.65, 4.35, length(oculus))) *
-			(center.y > 0.2 ? 1.0 : 0.0);
-		float core = exp(-length(center - float3(0.0, 3.32, 0.0)) * 0.64);
-		float lit = saturate(max(beam, core * 1.35));
-		float dark = lerp(0.08, 1.0, lit);
-		float nearFade = smoothstep(0.45, 1.45, length(center - cameraPos.xyz));
-		float farFade = 1.0 - smoothstep(18.0, 28.0, length(center - cameraPos.xyz));
-		size = (0.010 + 0.013 * stored.w) * (0.78 + core * 0.35);
-		tint = float4(lerp(float3(0.72, 0.84, 1.0), float3(1.0, 0.85, 0.56),
-			saturate(core * 0.55)) * dark, 1.0) *
-			(0.47 * shaftDensity * nearFade * farFade);
+		camDist = length( center - cameraPos.xyz );
+		size = max( 0.018 + 0.024 * stored.w, camDist * ( 0.0020 + 0.0015 * stored.w ) );
+		float twinkle = 0.30 + 1.10 * pow( 0.5 + 0.5 *
+			sin( time * ( 1.3 + stored.w * 1.9 ) + seed * 17.13 ), 4.0 );
+		tint = float4( float3( 0.72, 0.84, 1.0 ) * 0.03 * twinkle, 1.0 );
 	} else {
 		float lifetime = 3.2 + 2.6 * Hash11(seed + 7.0);
 		float life = fmod(time / lifetime + stored.w, 1.0);
@@ -463,14 +476,18 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		center = float3(-9.15 + cos(angle) * radius * life,
 			1.55 + life * (3.25 + stored.z * 1.2),
 			-1.05 + sin(angle) * radius * life);
-		size = (0.024 + 0.025 * stored.w) * (1.0 - life * 0.58);
+		camDist = length( center - cameraPos.xyz );
+		size = max( 0.026 + 0.034 * stored.w, camDist * ( 0.0024 + 0.0022 * stored.w ) ) *
+			( 1.0 - life * 0.58 );
 		float3 hot = float3(1.0, 0.88, 0.46);
 		float3 orange = float3(1.0, 0.25, 0.035);
 		float3 red = float3(0.32, 0.012, 0.002);
 		float3 body = life < 0.28 ? lerp(hot, orange, life / 0.28) :
 			lerp(orange, red, saturate((life - 0.28) / 0.62));
 		float emberFade = smoothstep(0.0, 0.05, life) * (1.0 - smoothstep(0.84, 1.0, life));
-		tint = float4(body * emberFade, 1.0) * (0.52 + 0.58 * (regime == 1u ? 1.0 : 0.48));
+		float emberHdr = lerp( 3.0, 6.0, saturate( 1.0 - life ) );
+		tint = float4(body * emberHdr * emberFade, 1.0) *
+			(regime == 1u ? 1.0 : 0.78);
 	}
 
 	uint base = id.x * 6u;
@@ -540,9 +557,10 @@ export function createChronosAtmosphericParticles( THREE, device, options = {} )
 		entryPoint: 'CSMain',
 		workgroups: [ Math.ceil( particleCount / 64 ), 1, 1 ],
 		uniforms: {
-			time: 0, delta: 1 / 60, shaftDensity: 0.42, regime: 0,
+			time: 0, delta: 1 / 60, shaftDensity: 0.48, regime: 0,
 			cameraPos: [ 0, 2.45, 14.85, 1 ],
 			cameraRight: [ 1, 0, 0, 0 ], cameraUp: [ 0, 1, 0, 0 ],
+			sunDir: [ -0.13, 0.96, 0.18, 0 ],
 			stateUav: stateBuffer.uavIndex,
 			positionUav: positionBuffer.uavIndex,
 			colorUav: colorBuffer.uavIndex,
@@ -582,9 +600,9 @@ export function createChronosAtmosphericParticles( THREE, device, options = {} )
 		};
 		float4 PSMain( PIn input ) : SV_TARGET {
 			float2 q = input.uv * 2.0 - 1.0;
-			float radial = exp( -dot( q, q ) * 4.2 );
-			float core = exp( -dot( q, q ) * 12.0 );
-			float3 rgb = input.color.rgb * ( radial * 0.72 + core * 1.2 );
+			float radial = exp( -dot( q, q ) * 3.0 );
+			float core = exp( -dot( q, q ) * 7.0 );
+			float3 rgb = input.color.rgb * ( radial * 0.78 + core * 0.72 );
 			return float4( max( rgb, 0.0 ), saturate( radial ) );
 		}
 	`;
@@ -623,7 +641,8 @@ export function createChronosAtmosphericParticles( THREE, device, options = {} )
 		emberCount: 512,
 		computePass,
 		mesh,
-		update( { elapsed, delta, camera, shaftDensity = 0.42, regime = 'twilight' } ) {
+		update( { elapsed, delta, camera, shaftDensity = 0.48, regime = 'twilight',
+			sunDir = [ -0.13, 0.96, 0.18 ] } ) {
 
 			camera.updateMatrixWorld();
 			const e = camera.matrixWorld.elements;
@@ -637,6 +656,7 @@ export function createChronosAtmosphericParticles( THREE, device, options = {} )
 				camera.position.z, 1 ] );
 			computePass.setUniform( 'cameraRight', [ right.x, right.y, right.z, 0 ] );
 			computePass.setUniform( 'cameraUp', [ up.x, up.y, up.z, 0 ] );
+			computePass.setUniform( 'sunDir', [ sunDir[ 0 ], sunDir[ 1 ], sunDir[ 2 ], 0 ] );
 			d3d12ViewProjection( THREE, camera, viewProjection );
 			material.setUniform( 'viewProj', viewProjection.elements );
 

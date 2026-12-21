@@ -1,8 +1,8 @@
 /**
- * Casimir Native Direct3D 12 Engine v2.7 (Handles BOTH Tier 2: Casimir Base without Streamline
+ * Casimir Native Direct3D 12 Engine v2.8 (Handles BOTH Tier 2: Casimir Base without Streamline
  * AND Tier 3: Casimir with NVIDIA Streamline DLSS / Ray Reconstruction / Reflex).
  *
- * v2.7 Upstream-SDK Verification:
+ * v2.8 Upstream-SDK Verification:
  *   - Uses the upstream Slab-Arena/FNV-1a ray-tracing scene table without monkey patches.
  *   - Fused SM 6.6 `ChronosDXRHybridPass` (selective glossy DXR reflections with real `foundryEnv`
  *     equirectangular sky, soft area shadows, contact AO, optional 1-bounce diffuse GI, motion-vector
@@ -33,7 +33,7 @@ import { DLSS } from '@casimir-gpu/three/addons/vendor/DLSS.mjs';
 import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.7.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=2.8.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -42,17 +42,17 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.7.0';
+} from './scene-spec.mjs?v=2.8.0';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=2.7.0';
+} from './custom-gpu-passes.mjs?v=2.8.0';
 import {
 	createChronosAtmosphericParticles,
 	createChronosVolumetricAtmospherePass,
-} from './atmosphere-passes.mjs?v=2.7.0';
+} from './atmosphere-passes.mjs?v=2.8.0';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
@@ -153,17 +153,14 @@ const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	}
 
 	float vignette = 1.0f - gradeVec.w * smoothstep( 0.18f, 0.86f, r2 );
-	float3 toned = saturate( color * vignette );
-	float3 contrastCurve = toned * toned * ( 3.0f - 2.0f * toned );
-	color = max( lerp( toned, contrastCurve, 0.55f ), 0.0f );
-	return float4( saturate( color ), 1.0f );
+	return float4( saturate( max( color * vignette, float3( 0.0f, 0.0f, 0.0f ) ) ), 1.0f );
 `;
 
 export async function createCasimirNativeEngine( { canvas, rawTextures, onBootProgress } ) {
 
 	const report = ( pct, label ) => typeof onBootProgress === 'function' && onBootProgress( pct, label );
 
-	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v2.7)...' );
+	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v2.8)...' );
 	const renderer = new THREE.NativeRenderer( { canvas, clearColor: 0x04070c } );
 	const device = renderer.device;
 	if ( ! device?.isNative ) {
@@ -219,12 +216,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.8.0' ),
 	] );
 
 	const assemblies = {
@@ -271,13 +268,13 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	eastCherenkovLight.position.set( 9.15, 1.85, - 1.05 );
 
 	const hangingLightPositions = [
-		[ - 5.8, 7.6, - 4.2 ], [ 5.8, 7.6, - 4.2 ],
-		[ - 5.8, 7.6, 1.8 ], [ 5.8, 7.6, 1.8 ],
-		[ - 5.8, 7.6, 7.8 ], [ 5.8, 7.6, 7.8 ],
+		[ - 5.8, 8.35, - 4.2 ], [ 5.8, 8.35, - 4.2 ],
+		[ - 5.8, 8.35, 1.8 ], [ 5.8, 8.35, 1.8 ],
+		[ - 5.8, 8.35, 7.8 ], [ 5.8, 8.35, 7.8 ],
 	];
 	const hangingLights = hangingLightPositions.map( ( position ) => {
 
-		const light = new THREE.PointLight( 0xffbe76, 36, 14, 2 );
+		const light = new THREE.PointLight( 0xffe6c8, 18, 18, 2 );
 		light.position.set( ...position );
 		return light;
 
@@ -292,8 +289,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	} );
 
+	const skylightFill = new THREE.PointLight( 0xb8dcff, 36, 18, 2 );
+	skylightFill.position.set( 0, 6.2, 0 );
 	scene.add( ambientLight, sunLight, coreLight, pitLight, westForgeLight, eastCherenkovLight,
-		...hangingLights, ...consoleLights );
+		...hangingLights, ...consoleLights, skylightFill );
 
 	// 4. Multi-threaded Native C++ Jolt Physics Simulation
 	report( 0.65, 'Booting multi-threaded C++ Jolt Physics world...' );
@@ -484,7 +483,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const volumetricAtmospherePass = createChronosVolumetricAtmospherePass( THREE, {
 		enabled: true,
 		dxrEnabled: true,
-		shaftDensity: 0.42,
+		shaftDensity: 0.48,
 	} );
 
 	const coreShell = createQuantumCoreShell( THREE, textures.waveguideEmissive );
@@ -505,8 +504,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	const syncSize = () => {
 
-		const w = Math.max( 1, canvas.clientWidth || window.innerWidth );
-		const h = Math.max( 1, canvas.clientHeight || window.innerHeight );
+		const rawW = canvas.clientWidth || window.innerWidth;
+		const rawH = canvas.clientHeight || window.innerHeight;
+		if ( rawW < 64 || rawH < 64 ) return;
+		const w = rawW, h = rawH;
 		renderer.setPixelRatio( Math.min( window.devicePixelRatio || 1, 2 ) );
 		renderer.setSize( w, h, false );
 		camera.aspect = w / h;
@@ -567,12 +568,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	const syncDxrRegime = ( cfg ) => {
 
-		if ( ! dxrHybridPass ) return;
 		const [ sx, sy, sz ] = cfg.sunPosition;
 		const sLen = Math.hypot( sx, sy, sz ) || 1;
 		const normalizedSun = [ sx / sLen, sy / sLen, sz / sLen ];
-		dxrHybridPass.sunDir = normalizedSun;
 		volumetricAtmospherePass.sunDir = normalizedSun;
+		if ( ! dxrHybridPass ) return;
+		dxrHybridPass.sunDir = normalizedSun;
 		dxrHybridPass.sunIntensity = cfg.sunIntensity;
 		dxrHybridPass.coreIntensity = cfg.coreIntensity;
 		dxrHybridPass.forgeIntensity = cfg.westBounceIntensity;
@@ -689,9 +690,9 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	// 9. Upstream HDR Bloom, DoF, Motion Blur, ACES Tone Mapping & reflected-vector HLSL Post
 	const bloomPass = new BloomPass( {
 		id: 'BloomPass',
-		threshold: 1.05,
-		strength: 0.40,
-		radius: 1.0,
+		threshold: 0.90,
+		strength: 0.46,
+		radius: 1.15,
 	} );
 	const dofPass = new DepthOfFieldPass( {
 		id: 'OpticsDepthOfField',
@@ -714,7 +715,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		exposure: 1.02,
 		saturation: 1.06,
 	} );
-	const volumetricCore = [ 0.5, 0.46, 1.0, 0.42 ];
+	const volumetricCore = [ 0.5, 0.46, 1.0, 0.48 ];
 	const volumetricSky = [ 0.5, 0.08, 1.0, 0.18 ];
 	const volumetricGrade = [ 0.36, 0.90, 1.0, 0.24 ];
 	const volumetricPostPass = new HLSLPostPass( {
@@ -790,7 +791,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	let renderMode = 'hybrid';
 	let dxrEnabled = dxrSupported;
 	let giEnabled = false;
-	let shaftDensity = 0.42;
+	let shaftDensity = 0.48;
 	let targetCamPos = null;
 	let targetCamLook = null;
 	let targetFov = CAMERA_PRESETS.overview.fov;
@@ -891,10 +892,35 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	let lastGpuMs = 0;
 	const coreProjScratch = new THREE.Vector3();
 	const skyProjScratch = new THREE.Vector3();
+	let _wasHidden = false;
+	let diagnosticRenderPaused = false;
 
 	const tick = () => {
 
 		if ( ! running ) return;
+		if ( diagnosticRenderPaused ) {
+
+			frameId = requestAnimationFrame( tick );
+			return;
+
+		}
+		const hidden = document.hidden || ( canvas.clientWidth || window.innerWidth ) < 64;
+		if ( hidden ) {
+
+			_wasHidden = true;
+			prevClock = performance.now();
+			frameId = requestAnimationFrame( tick );
+			return;
+
+		}
+		if ( _wasHidden ) {
+
+			_wasHidden = false;
+			syncSize();
+			dxrHybridPass?.resetHistory();
+			prevClock = performance.now();
+
+		}
 		const now = performance.now();
 		const dt = Math.min( Math.max( ( now - prevClock ) * 0.001, 1 / 240 ), 1 / 24 );
 		const elapsed = ( now - startClock ) * 0.001;
@@ -968,6 +994,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			camera,
 			shaftDensity: volumetricAtmospherePass.enabled ? shaftDensity : 0,
 			regime: activeRegime,
+			sunDir: volumetricAtmospherePass.sunDir || [ -0.13, 0.96, 0.18 ],
 		} );
 
 		// Project 3D Quantum Core & Overhead Skylight Oculus into reflected HLSLPostPass vectors.
@@ -1032,7 +1059,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	window.addEventListener( 'resize', onResize );
 
-	report( 1.0, 'Casimir Native Direct3D 12 v2.7 pipeline active.' );
+	report( 1.0, 'Casimir Native Direct3D 12 v2.8 pipeline active.' );
 	frameId = requestAnimationFrame( tick );
 
 	const dlssVersions = DLSS.getSupportedVersions( device );
@@ -1068,7 +1095,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			: ( dxrSupported
 				? '[ TIER 2 · CASIMIR D3D12 + DXR 1.1 + AMD FSR 3.1 ]'
 				: '[ TIER 2 · CASIMIR D3D12 SM 6.6 + AMD FSR 3.1 ]' ),
-		backendLabel: 'DIRECT3D 12 · SM 6.6 · v2.7',
+		backendLabel: 'DIRECT3D 12 · SM 6.6 · v2.8',
 		tierNotice,
 		capabilities: {
 			isNative: true,
@@ -1232,6 +1259,24 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		},
 		setUpscaler,
+		setDiagnosticRenderPaused( paused ) {
+
+			diagnosticRenderPaused = paused === true;
+			return diagnosticRenderPaused;
+
+		},
+		renderDiagnosticStill( count = 1 ) {
+
+			if ( ! diagnosticRenderPaused ) throw new Error( 'Diagnostic stills require pause' );
+			const frames = Math.max( 1, Math.min( 16, Math.trunc( Number( count ) || 1 ) ) );
+			for ( let index = 0; index < frames; index ++ ) {
+
+				renderer.render( scene, camera, 1 / 60 );
+
+			}
+			return frames;
+
+		},
 		toggleReflex( force ) {
 
 			if ( ! reflex ) return false;

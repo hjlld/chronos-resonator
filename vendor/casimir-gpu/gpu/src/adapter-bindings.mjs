@@ -3,6 +3,7 @@ import { unwrap } from './helpers.mjs';
 
 export function installAdapterBindings( device, context ) {
 
+	const descriptorIndexCache = new WeakMap();
 	Object.assign( device, {
 		/**
 			* Resets native device state and invalidates cached generations.
@@ -275,6 +276,9 @@ export function installAdapterBindings( device, context ) {
 			}
 
 			const kind = viewType === 'uav' ? 'uav' : 'srv';
+			const cacheable = handle && typeof handle === 'object' && Number( handle.handle ) > 0;
+			const extensible = cacheable && Object.isExtensible( handle );
+			let external = cacheable && ! extensible ? descriptorIndexCache.get( handle ) : null;
 			if ( mipLevel !== undefined && mipLevel !== null ) {
 
 				if ( ! Number.isInteger( mipLevel ) || mipLevel < 0 ) {
@@ -283,11 +287,78 @@ export function installAdapterBindings( device, context ) {
 
 				}
 
-				return context.raw.getDescriptorIndex( nativeHandle, kind, mipLevel );
+				const property = kind === 'uav' ? '_casimirMipUav' : '_casimirMipSrv';
+				const cache = cacheable ? ( extensible ? handle[ property ] : external?.[ property ] ) : null;
+				if ( ( extensible ? handle._casimirMipDescRaw === context.raw : Boolean( external ) ) &&
+					Array.isArray( cache ) && Number.isInteger( cache[ mipLevel ] ) ) {
+
+					return cache[ mipLevel ];
+
+				}
+
+				const index = context.raw.getDescriptorIndex( nativeHandle, kind, mipLevel );
+				if ( cacheable ) {
+
+					if ( extensible ) {
+
+						if ( handle._casimirMipDescRaw !== context.raw || ! Array.isArray( cache ) ) {
+
+							handle[ property ] = []; handle._casimirMipDescRaw = context.raw;
+
+						}
+
+						handle[ property ][ mipLevel ] = index;
+
+					} else {
+
+						if ( ! external ) {
+
+							external = {}; descriptorIndexCache.set( handle, external );
+
+						}
+
+						if ( ! Array.isArray( external[ property ] ) ) external[ property ] = [];
+						external[ property ][ mipLevel ] = index;
+
+					}
+
+				}
+
+				return index;
 
 			}
 
-			return context.raw.getDescriptorIndex( nativeHandle, kind );
+			const property = kind === 'uav' ? '_casimirUavIndex' : '_casimirSrvIndex';
+			const cached = extensible ? handle[ property ] : external?.[ property ];
+			if ( ( extensible ? handle._casimirDescRaw === context.raw : Boolean( external ) ) &&
+				Number.isInteger( cached ) ) {
+
+				return cached;
+
+			}
+
+			const index = context.raw.getDescriptorIndex( nativeHandle, kind );
+			if ( cacheable ) {
+
+				if ( extensible ) {
+
+					handle[ property ] = index; handle._casimirDescRaw = context.raw;
+
+				} else {
+
+					if ( ! external ) {
+
+						external = {}; descriptorIndexCache.set( handle, external );
+
+					}
+
+					external[ property ] = index;
+
+				}
+
+			}
+
+			return index;
 
 		},
 

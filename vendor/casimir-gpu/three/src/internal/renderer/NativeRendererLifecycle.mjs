@@ -151,7 +151,16 @@ export async function prepareRenderer( renderer, scene ) {
 
 	}
 
-	await DLSS.whenReady( renderer.device );
+	if ( renderer._displayTarget?.handle &&
+		Number( renderer.device.getAdapterInfo?.( )?.framesExecuted || 0 ) === 0 ) {
+
+		const encoder = renderer.device.createCommandEncoder();
+		encoder?.compositeToCanvas?.( { source: renderer._displayTarget, mode: 0, opacity: 1 } );
+		encoder?.submit?.( true );
+
+	}
+
+	await DLSS.whenReady( renderer.device, { renderer } );
 	return true;
 
 }

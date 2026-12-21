@@ -26,7 +26,18 @@ export class DLSS extends UpscalerPass {
 		*/
 	static isSupported( device ) {
 
-		return adapterFeatures( device ).features.dlss === true;
+		const { features } = adapterFeatures( device );
+		if ( features.dlss === true ) {
+
+			device._casimirConfirmedDlssCaps = { resetGen: device.getResetGeneration?.( ) ?? 0,
+				dlss: true, dlssRr: features.dlssRayReconstruction === true };
+			return true;
+
+		}
+
+		const caps = device?._casimirConfirmedDlssCaps;
+		return caps?.dlss === true &&
+			caps.resetGen === ( device.getResetGeneration?.( ) ?? 0 );
 
 	}
 	/**
@@ -47,10 +58,11 @@ export class DLSS extends UpscalerPass {
 
 		}
 
-		const maxFrames = Math.max( 1, Math.min( 90, Math.floor( Number( options.maxFrames ?? 90 ) || 90 ) ) );
-		const intervalMs = Math.max( 0, Number( options.intervalMs ?? 16 ) || 0 );
+		const maxFrames = Math.max( 1, Math.min( 260, Math.floor( Number( options.maxFrames ?? 260 ) || 260 ) ) );
+		const intervalMs = Math.max( 0, Number( options.intervalMs ?? 20 ) || 0 );
 		const hardDllError = /no streamline|streamline.*(dll|missing|unavailable)|sl[._-]?dll|dlss.*not found/i;
 		device._casimirVendorWarmupFrames = 0;
+		let providerResolved = false;
 		for ( let frame = 0; frame < maxFrames; frame ++ ) {
 
 			device.pumpFrame?.();
@@ -59,13 +71,23 @@ export class DLSS extends UpscalerPass {
 			const info = device.getAdapterInfo?.() || {};
 			const features = info.features || {};
 			const vendor = info.vendor || {};
-			if ( features.dlss === true || vendor.initialized === true ||
-				hardDllError.test( `${vendor.lastError || ''} ${info.lastError || ''}` ) ) break;
+			if ( features.dlss === true ) {
+
+				providerResolved = true; break;
+
+			}
+
+			if ( hardDllError.test( `${vendor.lastError || ''} ${info.lastError || ''}` ) ) {
+
+				providerResolved = true; break;
+
+			}
 
 		}
 
-		device._casimirVendorWarmupDone = true;
-		return DLSS.isSupported( device );
+		const ready = DLSS.isSupported( device );
+		if ( ready || providerResolved ) device._casimirVendorWarmupDone = true;
+		return ready;
 
 	}
 	/**
@@ -76,7 +98,17 @@ export class DLSS extends UpscalerPass {
 	static isRayReconstructionSupported( device ) {
 
 		const { features } = adapterFeatures( device );
-		return features.dlss === true && features.dlssRayReconstruction === true;
+		if ( features.dlss === true ) {
+
+			device._casimirConfirmedDlssCaps = { resetGen: device.getResetGeneration?.( ) ?? 0,
+				dlss: true, dlssRr: features.dlssRayReconstruction === true };
+			return features.dlssRayReconstruction === true;
+
+		}
+
+		const caps = device?._casimirConfirmedDlssCaps;
+		return caps?.dlss === true && caps.dlssRr === true &&
+			caps.resetGen === ( device.getResetGeneration?.( ) ?? 0 );
 
 	}
 	/**
@@ -138,6 +170,12 @@ export class DLSS extends UpscalerPass {
 	record( encoder, context ) {
 
 		this.backend = this.rayReconstruction ? 'dlss_rr' : 'dlss_sr';
+		if ( this._applied && ! this.isSupported() ) {
+
+			this._resetHistory = true; return;
+
+		}
+
 		if ( this.rayReconstruction ) {
 
 			const g = context.gBuffer || context.renderState?.gBuffer || {};

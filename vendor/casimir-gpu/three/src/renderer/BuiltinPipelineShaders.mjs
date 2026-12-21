@@ -263,7 +263,12 @@ float4 PSMain(VertexOutput input) : SV_TARGET {
 		float ndv = saturate(dot(normal, normalize(cameraPos.xyz - input.worldPosition)));
 		float coatRoughness = saturate(extendedParams.z);
 		float coat = f0 + (1.0f - f0) * pow(1.0f - ndv, 5.0f);
-		color += clearcoat * coat * (0.25f + 0.75f * (1.0f - coatRoughness)) * float3(1.0f, 1.0f, 1.0f);
+		float3 view = normalize(cameraPos.xyz - input.worldPosition);
+		float3 coatRefl = reflect(-view, normal);
+		float3 coatEnv = (flags >> 16u) == 0xffffu ? ambient.rgb * 1.25f :
+		sampleEnvironmentDirection(flags >> 16u, coatRefl,
+		clamp(coatRoughness * 4.0f, 0.0f, 4.0f));
+		color += clearcoat * coat * (0.35f + 0.65f * (1.0f - coatRoughness)) * coatEnv;
 		}
 		return float4(color, baseColor.a * input.color.a);
 }`;

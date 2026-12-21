@@ -106,6 +106,9 @@ export class GpuRaycaster {
 		this.layers = new Layers();
 		this.mask = 0xff;
 		this._compiled = null;
+		this._rayBuffer = null; this._hitBuffer = null;
+		this._rayBufferDevice = null; this._hitBufferDevice = null;
+		this._rayCapacity = 0; this._hitCapacity = 0;
 
 	}
 
@@ -192,18 +195,34 @@ export class GpuRaycaster {
 		if ( ! renderer?.device?.isNative || ! rays?.length ) return [];
 		const device = renderer.device;
 		const compiled = await this._compile( device );
-		const acceleration = renderer.updateRayTracingScene( scene );
+		const acceleration = renderer.accelerationStructures?.get?.( scene )?.tlas ?
+			renderer.accelerationStructures.get( scene ) : renderer.updateRayTracingScene( scene );
 		if ( ! acceleration?.tlas ) return [];
 		const { data, normalized } = this._rayData( rays );
-		const rayBuffer = device.createBuffer( {
-			sizeBytes: data.byteLength, usage: BufferUsage.STORAGE | BufferUsage.COPY_DST,
-			structureStride: RAY_BYTES, bindless: true, label: 'GpuRaycaster rays',
-		} );
-		const hitBuffer = device.createBuffer( {
-			sizeBytes: rays.length * RESULT_BYTES,
-			usage: BufferUsage.STORAGE | BufferUsage.COPY_SRC, bindless: true, label: 'GpuRaycaster hits',
-			structureStride: RESULT_BYTES,
-		} );
+		if ( ! this._rayBuffer || this._rayBufferDevice !== device || this._rayCapacity < data.byteLength ) {
+
+			if ( this._rayBuffer?.handle ) this._rayBufferDevice?.destroy?.( this._rayBuffer );
+			this._rayBuffer = device.createBuffer( {
+				sizeBytes: data.byteLength, usage: BufferUsage.STORAGE | BufferUsage.COPY_DST,
+				structureStride: RAY_BYTES, bindless: true, label: 'GpuRaycaster rays',
+			} );
+			this._rayBufferDevice = device; this._rayCapacity = data.byteLength;
+
+		}
+
+		const resultBytes = rays.length * RESULT_BYTES;
+		if ( ! this._hitBuffer || this._hitBufferDevice !== device || this._hitCapacity < resultBytes ) {
+
+			if ( this._hitBuffer?.handle ) this._hitBufferDevice?.destroy?.( this._hitBuffer );
+			this._hitBuffer = device.createBuffer( {
+				sizeBytes: resultBytes, usage: BufferUsage.STORAGE | BufferUsage.COPY_SRC,
+				bindless: true, label: 'GpuRaycaster hits', structureStride: RESULT_BYTES,
+			} );
+			this._hitBufferDevice = device; this._hitCapacity = resultBytes;
+
+		}
+
+		const rayBuffer = this._rayBuffer, hitBuffer = this._hitBuffer;
 		try {
 
 			if ( ! rayBuffer?.handle || ! hitBuffer?.handle ||
@@ -216,7 +235,6 @@ export class GpuRaycaster {
 			const layerMask = Math.max( 1, Number( this.mask ?? this.layers.mask ?? 0xff ) ) & 0xff;
 			const near = Number.isFinite( rays[ 0 ]?.near ) ? rays[ 0 ].near : this.near;
 			const far = Number.isFinite( rays[ 0 ]?.far ) ? rays[ 0 ].far : this.far || 3.402823466e38;
-			const resultBytes = rays.length * RESULT_BYTES;
 			const requestId = ( ( Math.random() * 0xFFFFFFFF ) >>> 0 ) || 1;
 			const frameTask = device._enqueueFrameTask( ( encoder ) => {
 
@@ -270,10 +288,9 @@ export class GpuRaycaster {
 
 			return results.sort( ( a, b ) => a.distance - b.distance );
 
-		} finally {
+		} catch ( error ) {
 
-			if ( rayBuffer?.handle ) device.destroy( rayBuffer );
-			if ( hitBuffer?.handle ) device.destroy( hitBuffer );
+			throw error;
 
 		}
 
@@ -301,6 +318,11 @@ export class GpuRaycaster {
 
 		this._compiled?.device?.destroy( this._compiled.pipeline );
 		this._compiled?.device?.destroy( this._compiled.shader );
+		if ( this._rayBuffer?.handle ) this._rayBufferDevice?.destroy?.( this._rayBuffer );
+		if ( this._hitBuffer?.handle ) this._hitBufferDevice?.destroy?.( this._hitBuffer );
+		this._rayBuffer = null; this._hitBuffer = null;
+		this._rayBufferDevice = null; this._hitBufferDevice = null;
+		this._rayCapacity = 0; this._hitCapacity = 0;
 		this._compiled = null;
 
 	}

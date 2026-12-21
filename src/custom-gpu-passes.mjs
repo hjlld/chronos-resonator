@@ -1,5 +1,5 @@
 /**
- * Chronos Resonator v2.7 — Showcase-owned Direct3D 12 Shader Model 6.6 GPU Compute,
+ * Chronos Resonator v2.8 — Showcase-owned Direct3D 12 Shader Model 6.6 GPU Compute,
  * Hybrid DXR 1.1 and HLSL fields built directly on `@casimir-gpu/gpu` & `@casimir-gpu/three`:
  *
  *   1. `createChronosDXRHybridPass`: Fused single-pass SM 6.6 Inline-DXR (`RayQuery`) glossy
@@ -215,7 +215,7 @@ struct RTSurface {
   float pad3;
 };
 `;
-import { CORE_CENTER } from './scene-spec.mjs?v=2.7.0';
+import { CORE_CENTER } from './scene-spec.mjs?v=2.8.0';
 
 const _f32Scratch = new Float32Array( 1 );
 const _u32Scratch = new Uint32Array( _f32Scratch.buffer );
@@ -1605,8 +1605,10 @@ export function createQuantumCoreShell( THREE, waveguideTexture ) {
 			float3 cyanCorona = float3( 0.48, 0.94, 1.0 );
 			float3 corona = lerp( cyanCorona, interference, 0.45 ) * ( 0.50 + 1.42 * fresnel ) + circuit * 0.32;
 			float centerSpecies = pow( max( cosTheta, 0.0 ), 5.0 );
-			float3 whiteHot = centerSpecies * float3( 2.4, 3.6, 4.2 );
-			float3 rimGlow = ( corona + whiteHot ) * ( 1.0 + pulseBoost * 1.25 );
+			float3 singularity = pow( max( cosTheta, 0.0 ), 7.0 ) * float3( 5.8, 7.4, 8.2 ) +
+				pow( max( cosTheta, 0.0 ), 2.4 ) * float3( 0.38, 1.65, 2.25 );
+			float3 rimGlow = ( corona + singularity + centerSpecies * float3( 0.4, 0.7, 0.8 ) ) *
+				( 1.0 + pulseBoost * 1.25 );
 			float alpha = saturate( 0.12 + 0.32 * fresnel + 0.74 * centerSpecies );
 			return float4( max( rimGlow, 0.0 ), alpha );
 		}

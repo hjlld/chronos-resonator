@@ -1,5 +1,5 @@
 /**
- * Tier 1 — Standard Browser WebGL2 Engine v2.7 (Chrome, Edge, Firefox, Safari).
+ * Tier 1 — Standard Browser WebGL2 Engine v2.8 (Chrome, Edge, Firefox, Safari).
  *
  * Loads the exact same 6 Blender glTF 2.0 assemblies (294 discrete named meshes + 40 branching
  * 3D electrical lightning filaments + 84 rigid-body energy cells = 418+ discrete 3D entities)
@@ -15,7 +15,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.7.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=2.8.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -25,7 +25,7 @@ import {
 	createGyroLightningArcs,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.7.0';
+} from './scene-spec.mjs?v=2.8.0';
 
 function createWebGLThinFilmShell( waveguideTexture ) {
 
@@ -102,7 +102,7 @@ function createWebGLThinFilmShell( waveguideTexture ) {
 const OpticalVolumetricShader = {
 	uniforms: {
 		tDiffuse: { value: null },
-		uCoreScreen: { value: new THREE.Vector4( 0.5, 0.46, 1.0, 0.42 ) },
+		uCoreScreen: { value: new THREE.Vector4( 0.5, 0.46, 1.0, 0.48 ) },
 		uSkylightScreen: { value: new THREE.Vector3( 0.5, 0.08, 1.0 ) },
 		uFlareTint: { value: new THREE.Vector3( 0.36, 0.90, 1.0 ) },
 		uEnabled: { value: 1.0 },
@@ -354,12 +354,12 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.7.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.8.0' ),
 	] );
 
 	const assemblies = {
@@ -415,12 +415,12 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	eastCherenkovLight.position.set( 9.15, 1.85, - 1.05 );
 
 	const hangingLights = [
-		[ - 5.8, 7.6, - 4.2 ], [ 5.8, 7.6, - 4.2 ],
-		[ - 5.8, 7.6, 1.8 ], [ 5.8, 7.6, 1.8 ],
-		[ - 5.8, 7.6, 7.8 ], [ 5.8, 7.6, 7.8 ],
+		[ - 5.8, 8.35, - 4.2 ], [ 5.8, 8.35, - 4.2 ],
+		[ - 5.8, 8.35, 1.8 ], [ 5.8, 8.35, 1.8 ],
+		[ - 5.8, 8.35, 7.8 ], [ 5.8, 8.35, 7.8 ],
 	].map( ( position ) => {
 
-		const light = new THREE.PointLight( 0xffbe76, 36, 14, 2 );
+		const light = new THREE.PointLight( 0xffe6c8, 18, 18, 2 );
 		light.position.set( ...position );
 		return light;
 
@@ -434,8 +434,10 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		return light;
 
 	} );
+	const skylightFill = new THREE.PointLight( 0xb8dcff, 36, 18, 2 );
+	skylightFill.position.set( 0, 6.2, 0 );
 	scene.add( ambientLight, sunLight, coreLight, pitLight, westForgeLight, eastCherenkovLight,
-		...hangingLights, ...consoleLights );
+		...hangingLights, ...consoleLights, skylightFill );
 
 	// 4. Custom WebGL2 Effects: Thin-Film Containment Halo + 40 Branching 3D Lightning Bolts + 1,024 Micro-Sparks
 	report( 0.80, 'Building custom GLSL thin-film shell, 40 branching lightning bolts & micro-sparks...' );
@@ -739,7 +741,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	];
 
 	let activeRegime = 'twilight';
-	let shaftDensity = 0.42;
+	let shaftDensity = 0.48;
 	let volumetricEnabled = true;
 	let targetCamPos = null;
 	let targetCamLook = null;
@@ -747,8 +749,10 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 	const syncSize = () => {
 
-		const w = Math.max( 1, canvas.clientWidth || window.innerWidth );
-		const h = Math.max( 1, canvas.clientHeight || window.innerHeight );
+		const rawW = canvas.clientWidth || window.innerWidth;
+		const rawH = canvas.clientHeight || window.innerHeight;
+		if ( rawW < 64 || rawH < 64 ) return;
+		const w = rawW, h = rawH;
 		const dpr = Math.min( window.devicePixelRatio || 1, 2 );
 		renderer.setPixelRatio( dpr );
 		renderer.setSize( w, h, false );
@@ -773,10 +777,27 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	let lastCpuMs = 0;
 	const coreProjScratch = new THREE.Vector3();
 	const skyProjScratch = new THREE.Vector3();
+	let _wasHidden = false;
 
 	const tick = () => {
 
 		if ( ! running ) return;
+		const hidden = document.hidden || ( canvas.clientWidth || window.innerWidth ) < 64;
+		if ( hidden ) {
+
+			_wasHidden = true;
+			prevClock = performance.now();
+			frameId = requestAnimationFrame( tick );
+			return;
+
+		}
+		if ( _wasHidden ) {
+
+			_wasHidden = false;
+			syncSize();
+			prevClock = performance.now();
+
+		}
 		const now = performance.now();
 		const dt = Math.min( Math.max( ( now - prevClock ) * 0.001, 1 / 240 ), 1 / 24 );
 		const elapsed = ( now - startClock ) * 0.001;
@@ -873,7 +894,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	return {
 		tier: 1,
 		tierBadgeText: '[ TIER 1 · STANDARD BROWSER · WEBGL2 PBR + IBL ]',
-		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.7',
+		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.8',
 		tierNotice: notice,
 		capabilities: {
 			isNative: false,

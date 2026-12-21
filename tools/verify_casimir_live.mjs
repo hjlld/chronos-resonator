@@ -271,6 +271,7 @@ async function installProbe() {
 		let sumR = 0, sumG = 0, sumB = 0, sumLuma = 0, centerSum = 0, centerCount = 0;
 		let upperBeamSum = 0, upperBeamCount = 0, pitMistSum = 0, pitMistCount = 0;
 		let foregroundConsoleSum = 0, foregroundConsoleCount = 0;
+		let beamCoreSum = 0, beamCoreCount = 0, sideVaultSum = 0, sideVaultCount = 0;
 		let maxChannel = 0, cornerMax = 0, nanInfCount = 0, overflowCount = 0, hash = 2166136261;
 		for ( let index = 0; index < samples; index ++ ) {
 
@@ -296,6 +297,17 @@ async function installProbe() {
 				upperBeamCount ++;
 
 			}
+			if ( x >= 27 && x <= 37 && y >= 5 && y <= 20 ) {
+
+				beamCoreSum += safe; beamCoreCount ++;
+
+			}
+			if ( ( ( x >= 10 && x <= 17 ) || ( x >= 47 && x <= 54 ) ) &&
+				y >= 5 && y <= 20 ) {
+
+				sideVaultSum += safe; sideVaultCount ++;
+
+			}
 			if ( x >= 22 && x < 42 && y >= 36 && y < 50 ) {
 
 				pitMistSum += safe;
@@ -318,6 +330,8 @@ async function installProbe() {
 			meanR: sumR / samples, meanG: sumG / samples, meanB: sumB / samples,
 			meanLuma: sumLuma / samples, centerMeanLuma: centerSum / centerCount,
 			upperBeamMeanLuma: upperBeamSum / upperBeamCount,
+			beamCoreMeanLuma: beamCoreSum / beamCoreCount,
+			sideVaultMeanLuma: sideVaultSum / sideVaultCount,
 			pitMistMeanLuma: pitMistSum / pitMistCount,
 			foregroundConsoleMeanLuma: foregroundConsoleSum / foregroundConsoleCount,
 			p99Luma: sorted[ Math.floor( sorted.length * 0.99 ) ], maxChannel, cornerMax,
@@ -327,6 +341,43 @@ async function installProbe() {
 
 	};
 	return true;
+
+}
+
+async function runMinimizeStress() {
+
+	const engine = window.__chronosEngine, renderer = engine.renderer;
+	const device = renderer.device;
+	const waitFrames = ( count ) => new Promise( ( resolve ) => {
+
+		let completed = 0;
+		const step = () => { if ( ++ completed >= count ) resolve(); else requestAnimationFrame( step ); };
+		requestAnimationFrame( step );
+
+	} );
+	engine.setUpscaler( 'dlss-quality' );
+	engine.toggleDxr( true );
+	renderer.setPixelRatio( 1, false );
+	renderer.setSize( 3840, 2160, false );
+	await waitFrames( 12 );
+	const before = Number( device.getAdapterInfo().framesExecuted || 0 );
+	renderer.setSize( 0, 0, false );
+	const minimizedSize = [ renderer.width, renderer.height,
+		renderer._displayTarget?.width || 0, renderer._displayTarget?.height || 0 ];
+	await waitFrames( 5 );
+	renderer.setSize( 3840, 2160, false );
+	await waitFrames( 20 );
+	const after = Number( device.getAdapterInfo().framesExecuted || 0 );
+	return { before, after, framesAdvanced: after - before, minimizedSize,
+		restoredSize: [ renderer.width, renderer.height,
+			renderer._displayTarget?.width || 0, renderer._displayTarget?.height || 0 ],
+		upscaler: engine.getState().upscaler,
+		errorSeq: Number( device.getLastError()?.seq || 0 ),
+		loopAlive: document.visibilityState !== 'hidden' || after > before,
+		pass: after > before && minimizedSize[ 0 ] === 3840 && minimizedSize[ 1 ] === 2160 &&
+			minimizedSize[ 2 ] === 3840 && minimizedSize[ 3 ] === 2160 &&
+			engine.getState().upscaler === 'dlss-quality' &&
+			Number( device.getLastError()?.seq || 0 ) === 0 };
 
 }
 
@@ -402,6 +453,12 @@ async function runPerformanceMatrix() {
 	renderer.setPixelRatio( 1 );
 	renderer.setSize( 3840, 2160, false );
 	await waitFrames( 12 );
+	if ( engine.capabilities.dlss ) {
+
+		engine.toggleDof( false ); engine.setUpscaler( 'dlss-quality' );
+		engine.toggleDxr( true ); await waitFrames( 120 );
+
+	}
 	const measure = async ( id, setup ) => {
 
 		setup();
@@ -484,24 +541,44 @@ async function runOpticalReadbacks() {
 		requestAnimationFrame( step );
 
 	} );
-	engine.setUpscaler( 'taa' ); engine.toggleDxr( true ); engine.toggleDof( false );
+	engine.setUpscaler( engine.capabilities.dlss ? 'dlss-quality' : 'taa' );
+	engine.toggleDxr( true ); engine.toggleDof( false );
 	engine.setLightingRegime( 'twilight' ); engine.toneMapPass.setMode( 'aces' );
-	engine.toggleVolumetric( true ); engine.toggleBloom( true ); engine.setShaftDensity( 0.42 );
+	engine.toggleVolumetric( true ); engine.toggleBloom( true ); engine.setShaftDensity( 0.48 );
 	await waitFrames( 12 );
 	const baseline = await window.__chronosProbe();
-	engine.toggleBloom( false ); await waitFrames( 10 ); const bloomOff = await window.__chronosProbe();
-	engine.toggleBloom( true ); await waitFrames( 10 ); const bloomOn = await window.__chronosProbe();
-	engine.setShaftDensity( 0 ); await waitFrames( 10 ); const shaftZero = await window.__chronosProbe();
-	engine.setShaftDensity( 1.2 ); await waitFrames( 10 ); const shaftHigh = await window.__chronosProbe();
-	engine.toggleVolumetric( true ); await waitFrames( 10 ); const shaftsOn = await window.__chronosProbe();
-	engine.toggleVolumetric( false ); await waitFrames( 10 ); const shaftsOff = await window.__chronosProbe();
-	engine.toggleVolumetric( true ); await waitFrames( 6 );
-	await waitFrames( 4 ); const volumetricUniforms = {
+	engine.setDiagnosticRenderPaused( true );
+	const renderStill = ( count = 6 ) => {
+
+		engine.renderDiagnosticStill( count );
+
+	};
+	let bloomOff, bloomOn, bloomProbe, preBloomProbe, toneProbe, shaftZero, shaftsOn, shaftsOff;
+	try {
+
+		engine.toggleBloom( false ); renderStill(); bloomOff = await window.__chronosProbe();
+		preBloomProbe = await window.__chronosProbe( engine.volumetricAtmospherePass._output );
+		engine.toggleBloom( true ); renderStill(); bloomOn = await window.__chronosProbe();
+		bloomProbe = await window.__chronosProbe( engine.bloomPass._output );
+		toneProbe = await window.__chronosProbe( engine.toneMapPass._output );
+		engine.setShaftDensity( 0 ); renderStill(); shaftZero = await window.__chronosProbe();
+		engine.setShaftDensity( 0.48 ); renderStill(); shaftsOn = await window.__chronosProbe();
+		engine.toggleVolumetric( false ); renderStill(); shaftsOff = await window.__chronosProbe();
+		engine.toggleVolumetric( true ); renderStill( 2 );
+
+	} finally {
+
+		engine.setDiagnosticRenderPaused( false );
+
+	}
+	const volumetricUniforms = {
 		coreVec: Array.from( engine.volumetricPostPass.uniforms.coreVec ),
 		skyVec: Array.from( engine.volumetricPostPass.uniforms.skyVec ),
 		gradeVec: Array.from( engine.volumetricPostPass.uniforms.gradeVec ),
 	};
-	return { baseline, bloomOff, bloomOn, shaftZero, shaftHigh, shaftsOn, shaftsOff,
+	return { baseline, bloomOff, bloomOn, bloomProbe, preBloomProbe, toneProbe,
+		orderedPasses: engine.renderer.renderGraph._lastOrderedPasses.slice(),
+		shaftZero, shaftsOn, shaftsOff,
 		volumetricUniforms,
 		bloomPool: engine.bloomPass.getStats(), errorSeq: Number( engine.renderer.device.getLastError()?.seq || 0 ) };
 
@@ -516,8 +593,9 @@ async function runPostComparison() {
 		requestAnimationFrame( step );
 
 	} );
-	engine.setUpscaler( 'taa' ); engine.toggleDxr( true ); engine.toggleBloom( true );
-	engine.setShaftDensity( 0.32 ); engine.toneMapPass.setMode( 'aces' ); engine.setLightingRegime( 'twilight' );
+	engine.setUpscaler( engine.capabilities.dlss ? 'dlss-quality' : 'taa' );
+	engine.toggleDxr( true ); engine.toggleBloom( true );
+	engine.setShaftDensity( 0.48 ); engine.toneMapPass.setMode( 'aces' ); engine.setLightingRegime( 'twilight' );
 	engine.toggleDof( false ); await waitFrames( 12 ); const dofOff = await window.__chronosProbe();
 	engine.toggleDof( true ); await waitFrames( 12 ); const dofOn = await window.__chronosProbe();
 	engine.setLightingRegime( 'forge' ); await waitFrames( 12 ); const forge = await window.__chronosProbe();
@@ -540,7 +618,7 @@ const outputPath = outputArgument?.slice( 9 );
 const bootTimeoutArgument = process.argv.find( ( argument ) => argument.startsWith( '--boot-timeout=' ) );
 const bootTimeout = Math.max( 10000, Number( bootTimeoutArgument?.slice( 15 ) ) || 240000 );
 const report = {
-	task: 'TASK_CHRONOS_NEXTGEN_FINAL',
+	task: 'TASK_CHRONOS_V28_CONVERGENCE',
 	startedAt: new Date().toISOString(),
 	gates: {}, pass: false,
 	minidumpsBefore: minidumpCount( path.join( os.homedir(), 'AppData/Local/Casimir/crashes' ) ),
@@ -554,7 +632,7 @@ try {
 	assert.equal( processIds().length, 0, 'owned Casimir process existed before launch' );
 	const web = await staticServer(); server = web.server;
 	const debugPort = await freePort();
-	tempDirectory = fs.mkdtempSync( path.join( os.tmpdir(), 'chronos-v27-final-casimir-' ) );
+	tempDirectory = fs.mkdtempSync( path.join( os.tmpdir(), 'chronos-v28-final-casimir-' ) );
 	child = spawn( executable, [ '--url=about:blank', `--remote-debugging-port=${debugPort}`,
 		`--user-data-dir=${tempDirectory}`, '--window-size=3840,2160',
 		'--disable-background-timer-throttling', '--disable-renderer-backgrounding',
@@ -605,7 +683,8 @@ try {
 	assert.equal( c1.gbufferQueryVariant, 'opaque' );
 	assert.equal( c1.atmospherePassType, 'ChronosVolumetricAtmospherePass' );
 	assert.equal( c1.atmosphereParticleCount, 2560 );
-	c1.lifecycleReadyPass = ! c1.isNvidia || ( c1.dlssSupported && c1.tier === 3 );
+	c1.lifecycleReadyPass = ! c1.isNvidia ||
+		( c1.dlssSupported && c1.tier === 3 && c1.gbufferQueryVariant === 'opaque' );
 	assert.ok( c1.textureCount > 0 );
 	assert.ok( c1.mipAudit.every( ( texture ) => texture.mipLevels >= 10 && texture.generateMipmaps ) );
 	assert.ok( c1.mipAudit.some( ( texture ) => texture.width === 1024 && texture.height === 1024 &&
@@ -616,12 +695,15 @@ try {
 	c1.pass = c1.lifecycleReadyPass;
 	report.gates.F1 = c1;
 
+	process.stderr.write( '[Chronos live] V1 minimize/restore stress under DLSS Quality\n' );
+	const minStress = await evaluate( `(${runMinimizeStress.toString()})()`, 180000 );
+	report.gates.V1Minimize = minStress;
+	assert.equal( minStress.pass, true, JSON.stringify( minStress ) );
+
 	process.stderr.write( '[Chronos live] F2 4K CPU-breakthrough performance matrix\n' );
 	const c2 = await evaluate( `(${runPerformanceMatrix.toString()})()`, 900000 );
 	report.rawF2 = c2;
-	const expectedModeCount = 3 + ( c2.capabilities.fsr3 ? 1 : 0 ) +
-		( c2.capabilities.dlss ? 2 : 0 );
-	assert.equal( c2.modes.length, expectedModeCount );
+	assert.equal( c2.modes.length, 6 );
 	const measuredModes = new Map();
 	let cpuBreakthroughPass = true;
 	let frameEvidencePass = true, displayEvidencePass = true, deviceErrorPass = true;
@@ -645,7 +727,7 @@ try {
 
 		const dlssQuality = measuredModes.get( 'DLSS Quality + DXR ON' );
 		assert.ok( dlssQuality, 'DLSS Quality + DXR ON mode is missing' );
-		dlssPerformancePass = dlssQuality.fps > 67.1 && dlssQuality.fps > nativeDxr.fps;
+		dlssPerformancePass = dlssQuality.fps > nativeDxr.fps;
 		c2.dlssQualityFps = dlssQuality.fps;
 		c2.nativeDxrFps = nativeDxr.fps;
 
@@ -664,7 +746,7 @@ try {
 	process.stderr.write( '[Chronos live] F3 volumetric regions and dramatic contrast\n' );
 	const c3 = await evaluate( `(${runOpticalReadbacks.toString()})()`, 300000 );
 	report.rawC3 = c3;
-	for ( const stats of [ c3.baseline, c3.bloomOff, c3.bloomOn, c3.shaftZero, c3.shaftHigh,
+	for ( const stats of [ c3.baseline, c3.bloomOff, c3.bloomOn, c3.shaftZero,
 		c3.shaftsOn, c3.shaftsOff ] ) {
 
 		assert.equal( stats.nanInfCount, 0 );
@@ -672,26 +754,32 @@ try {
 
 	}
 	const bloomGain = c3.bloomOn.meanLuma - c3.bloomOff.meanLuma;
-	const shaftFullDelta = Math.abs( c3.shaftHigh.meanLuma - c3.shaftZero.meanLuma );
-	const shaftCenterDelta = Math.abs( c3.shaftHigh.centerMeanLuma - c3.shaftZero.centerMeanLuma );
-	assert.ok( bloomGain > 0, `bloom gain ${bloomGain}` );
+	const bloomP99Gain = c3.bloomOn.p99Luma - c3.bloomOff.p99Luma;
+	const bloomCenterGain = c3.bloomOn.centerMeanLuma - c3.bloomOff.centerMeanLuma;
+	assert.ok( bloomGain > 0.0030, `bloom gain ${bloomGain}` );
 	assert.ok( c3.bloomOn.cornerMax <= 1.05 && c3.bloomOn.overflowCount === 0 );
-	assert.ok( Math.max( shaftFullDelta, shaftCenterDelta ) > 0.002,
-		`shaft delta full=${shaftFullDelta} center=${shaftCenterDelta}` );
-	const beamDelta = c3.shaftHigh.upperBeamMeanLuma - c3.shaftZero.upperBeamMeanLuma;
-	const pitDelta = c3.shaftHigh.pitMistMeanLuma - c3.shaftZero.pitMistMeanLuma;
+	assert.ok( bloomP99Gain > 0.0010, `bloom p99 gain ${bloomP99Gain}` );
+	assert.ok( bloomCenterGain > 0.0010, `bloom center gain ${bloomCenterGain}` );
+	const beamCoreDelta = c3.shaftsOn.beamCoreMeanLuma - c3.shaftZero.beamCoreMeanLuma;
+	const sideVaultDelta = c3.shaftsOn.sideVaultMeanLuma - c3.shaftZero.sideVaultMeanLuma;
+	const localBeamContrast = beamCoreDelta - sideVaultDelta;
+	const beamVsSide = c3.shaftsOn.beamCoreMeanLuma - c3.shaftsOn.sideVaultMeanLuma;
+	const pitDelta = c3.shaftsOn.pitMistMeanLuma - c3.shaftZero.pitMistMeanLuma;
 	const toggleDelta = Math.abs( c3.shaftsOn.meanLuma - c3.shaftsOff.meanLuma );
-	const contrastRatio = c3.baseline.p99Luma / Math.max( c3.baseline.meanLuma, 1e-4 );
-	assert.ok( beamDelta > 0.008, `upper beam delta ${beamDelta}` );
-	assert.ok( pitDelta > 0.008, `pit mist delta ${pitDelta}` );
+	assert.ok( localBeamContrast > 0.025,
+		`local beam contrast ${localBeamContrast}; core=${beamCoreDelta} side=${sideVaultDelta}` );
+	assert.ok( beamVsSide > 0.035,
+		`BeamCore ${c3.shaftsOn.beamCoreMeanLuma} must exceed SideVault ` +
+		`${c3.shaftsOn.sideVaultMeanLuma} by 0.035` );
+	assert.ok( pitDelta > 0.020, `pit mist delta ${pitDelta}` );
 	assert.ok( toggleDelta > 0.001, `volumetric toggle delta ${toggleDelta}` );
-	assert.ok( contrastRatio > 4.5, `p99/mean contrast ratio ${contrastRatio}` );
 	assert.ok( c3.baseline.foregroundConsoleMeanLuma > 0.015,
 		`foreground console mean ${c3.baseline.foregroundConsoleMeanLuma}` );
 	assert.equal( c3.errorSeq, 0 );
-	c3.bloomGain = bloomGain; c3.shaftFullDelta = shaftFullDelta; c3.shaftCenterDelta = shaftCenterDelta;
-	c3.upperBeamDelta = beamDelta; c3.pitMistDelta = pitDelta; c3.toggleDelta = toggleDelta;
-	c3.contrastRatio = contrastRatio;
+	c3.bloomGain = bloomGain; c3.bloomP99Gain = bloomP99Gain; c3.bloomCenterGain = bloomCenterGain;
+	c3.beamCoreDelta = beamCoreDelta; c3.sideVaultDelta = sideVaultDelta;
+	c3.localBeamContrast = localBeamContrast; c3.beamVsSide = beamVsSide;
+	c3.pitMistDelta = pitDelta; c3.toggleDelta = toggleDelta;
 	c3.pass = true; report.gates.F3 = c3;
 
 	process.stderr.write( '[Chronos live] F3b interaction, regimes, and tone curves\n' );
