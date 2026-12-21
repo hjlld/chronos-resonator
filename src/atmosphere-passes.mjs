@@ -130,7 +130,10 @@ export class ChronosAtmosphericDustPass {
 		this.name = this.id;
 		this.type = 'ChronosAtmosphericDustPass';
 		this.enabled = options.enabled !== false;
-		this.needsGBuffer = true;
+		// Dust consumes the already-upscaled colour target. Declaring a
+		// G-Buffer requirement would let UpscalerPass schedule this pass as a
+		// pre-upscale guide producer at render resolution.
+		this.needsGBuffer = false;
 		this.dependencies = options.dependencies || [];
 		this.particles = options.particles;
 		this.renderer = null;
@@ -176,9 +179,20 @@ export class ChronosAtmosphericDustPass {
 
 			const target = options.before || 'BloomPass';
 			const passes = renderer.renderGraph.passes;
-			const index = passes.findIndex( ( pass ) => pass.id === target );
-			const previous = index > 0 ? passes[ index - 1 ] : null;
-			if ( previous && ! this.dependencies.includes( previous.id ) ) this.dependencies.push( previous.id );
+			const upstreamIds = [
+				'TransparentForwardPass',
+				'ChronosVolumetricAtmosphere',
+				'TemporalAA',
+				'DLSSUpscaler',
+				'FSR3Upscaler',
+				'LatencyReflex',
+			];
+			for ( const id of upstreamIds ) {
+
+				if ( passes.some( ( pass ) => pass.id === id ) &&
+					! this.dependencies.includes( id ) ) this.dependencies.push( id );
+
+			}
 			renderer.renderGraph.insertPassBefore( target, {
 				id: this.id, name: this.name, pass: this, dependencies: this.dependencies,
 			} );
@@ -204,7 +218,7 @@ export class ChronosAtmosphericDustPass {
 		const state = context.renderState;
 		const target = state?.colorTarget;
 		const renderer = context.renderer || this.renderer;
-		const g = context.gBuffer || state?.gBuffer;
+		const g = context.gBuffer || state?.gBuffer || renderer.gBuffer;
 		if ( ! target || ! g?.depth?.handle ) throw new Error( 'ChronosAtmosphericDustPass requires output color and gBuffer.depth' );
 		const width = target.width || renderer.viewport.width;
 		const height = target.height || renderer.viewport.height;
@@ -257,10 +271,10 @@ export class ChronosAtmosphericDustPass {
 
 }
 
-const VOLUMETRIC_INTEGRATE_HLSL = `
+const VOLUMETRIC_ATMOSPHERE_HLSL = `
 cbuffer AtmosphereParams : register( b0 ) {
-	uint4 u0; // sourceSrv, rawVolumeUav, depthSrv, tlasSrv
-	uint4 u1; // width, height, frameIndex, flags (bit0 = DXR)
+	uint4 u0; // inputSrv, outputUav, depthSrv, tlasSrv
+	uint4 u1; // width, height, frameIndex, flags (bit0 = DXR, bit1 = temporal AA)
 	float4 cameraPosAndTime;
 	float4 sunDirAndDensity;
 	float4 invCol0;
@@ -308,8 +322,11 @@ float CraneFallbackVisibility( float3 p ) {
 [numthreads( 8, 8, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( id.x >= u1.x || id.y >= u1.y ) return;
-	RWTexture2D<float4> rawVolume = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
+	Texture2D<float4> source = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.x ) ];
+	RWTexture2D<float4> output = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
 	Texture2D<float> depthTexture = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
+	float4 sourceColor = source.Load( int3( id.xy, 0 ) );
+	if ( any( isnan( sourceColor ) ) || any( isinf( sourceColor ) ) ) sourceColor = 0.0;
 	float2 uv = ( float2( id.xy ) + 0.5 ) / float2( u1.x, u1.y );
 	uint depthW = 0u, depthH = 0u;
 	depthTexture.GetDimensions( depthW, depthH );
@@ -325,12 +342,14 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( depth >= 0.99999 ) rayDelta = normalize( rayDelta + float3( 0.0, 1.0e-5, 0.0 ) ) * 32.0;
 	float rayLength = min( max( length( rayDelta ), 0.05 ), 30.0 );
 	float3 rayDir = normalize( rayDelta );
-	uint h = id.x * 747796405u + id.y * 2891336453u + 277803737u;
-	h = ( ( h >> ( ( h >> 28u ) + 4u ) ) ^ h ) * 277803737u;
-	h = ( h >> 22u ) ^ h;
-	float noise = float( h & 0xffffu ) / 65535.0;
-	float stepLength = rayLength / 32.0;
-	float startDistance = ( noise - 0.5 ) * 0.55 * stepLength;
+	bool temporalUpscalerActive = ( u1.w & 2u ) != 0u;
+	uint phaseIdx = temporalUpscalerActive ? ( u1.z % 16u ) : 0u;
+	float noise = frac( 52.9829189 * frac( dot( float2( id.xy ) +
+		float( phaseIdx ) * float2( 5.588238, 3.381966 ),
+		float2( 0.06711056, 0.00583715 ) ) ) );
+	uint stepCount = temporalUpscalerActive ? 16u : 48u;
+	float stepLength = rayLength / float( stepCount );
+	float startDistance = noise * stepLength;
 	float3 inScatter = 0.0;
 	float transmittance = 1.0;
 	float phase = 0.24 + 1.85 * CrepuscularPhase( saturate( dot( -rayDir, sunDir ) ), 0.58 );
@@ -339,7 +358,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
 
 	[loop]
-	for ( uint index = 0u; index < 32u; index ++ ) {
+	for ( uint index = 0u; index < stepCount; index ++ ) {
 		float distanceAlongRay = startDistance + ( float( index ) + 0.5 ) * stepLength;
 		float3 p = cameraPos + rayDir * distanceAlongRay;
 		float shaftSigma = 0.0;
@@ -415,79 +434,9 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		transmittance *= exp( - sigma * 0.22 * densityControl * stepLength );
 	}
 
-	if ( any( isnan( inScatter ) ) || any( isinf( inScatter ) ) ||
-		isnan( transmittance ) || isinf( transmittance ) ) {
-		rawVolume[ id.xy ] = float4( 0.0, 0.0, 0.0, 1.0 );
-	} else {
-		rawVolume[ id.xy ] = float4( max( inScatter, 0.0 ), saturate( transmittance ) );
-	}
-}
-`;
-
-const VOLUMETRIC_BILATERAL_COMPOSITE_HLSL = `
-cbuffer AtmosphereParams : register( b0 ) {
-	uint4 u0; // sourceSrv, rawVolumeSrv, depthSrv, unused
-	uint4 u1; // width, height, frameIndex, flags
-};
-
-[numthreads( 8, 8, 1 )]
-void CSMain( uint3 id : SV_DispatchThreadID ) {
-	if ( id.x >= u1.x || id.y >= u1.y ) return;
-	Texture2D<float4> source = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.x ) ];
-	Texture2D<float4> rawVolume = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
-	Texture2D<float> depthTexture = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
-	RWTexture2D<float4> output = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
-
-	float4 sourceColor = source.Load( int3( id.xy, 0 ) );
-	uint depthW = 0u, depthH = 0u;
-	depthTexture.GetDimensions( depthW, depthH );
-	const int2 volumeSize = int2( u1.xy );
-	const int2 maxVolumeCoord = volumeSize - int2( 1, 1 );
-	const int2 depthSize = int2( int( depthW ), int( depthH ) );
-	const int2 maxDepthCoord = depthSize - int2( 1, 1 );
-
-	const int2 offsets[ 13 ] = {
-		int2( 0, 0 ),
-		int2( -1, -1 ), int2( 0, -1 ), int2( 1, -1 ),
-		int2( -1, 0 ), int2( 1, 0 ),
-		int2( -1, 1 ), int2( 0, 1 ), int2( 1, 1 ),
-		int2( -2, -2 ), int2( 2, -2 ), int2( -2, 2 ), int2( 2, 2 )
-	};
-	float2 centerDepthUv = ( float2( id.xy ) + 0.5 ) / float2( volumeSize );
-	int2 centerDepthCoord = clamp( int2( centerDepthUv * float2( depthSize ) ),
-		int2( 0, 0 ), maxDepthCoord );
-	float centerDepth = depthTexture.Load( int3( centerDepthCoord, 0 ) );
-	float3 colorSum = 0.0;
-	float transmittanceSum = 0.0;
-	float weightSum = 0.0;
-	[unroll]
-	for ( uint tap = 0u; tap < 13u; tap ++ ) {
-		int2 offset = offsets[ tap ];
-		int2 sampleCoord = clamp( int2( id.xy ) + offset,
-			int2( 0, 0 ), maxVolumeCoord );
-		float4 sampleVolume = rawVolume.Load( int3( sampleCoord, 0 ) );
-		float2 sampleDepthUv = ( float2( sampleCoord ) + 0.5 ) / float2( volumeSize );
-		int2 sampleDepthCoord = clamp( int2( sampleDepthUv * float2( depthSize ) ),
-			int2( 0, 0 ), maxDepthCoord );
-		float sampleDepth = depthTexture.Load( int3( sampleDepthCoord, 0 ) );
-		float spatialWeight = exp( -dot( float2( offset ), float2( offset ) ) / 4.5 );
-		float depthWeight = exp( -abs( sampleDepth - centerDepth ) * 220.0 );
-		float weight = spatialWeight * depthWeight;
-		colorSum += sampleVolume.rgb * weight;
-		transmittanceSum += sampleVolume.a * weight;
-		weightSum += weight;
-	}
-
-	float invWeight = 1.0 / max( weightSum, 1.0e-5 );
-	float3 filteredScatter = colorSum * invWeight;
-	float filteredTransmittance = saturate( transmittanceSum * invWeight );
-	float3 color = sourceColor.rgb * filteredTransmittance + filteredScatter;
-	if ( any( isnan( color ) ) || any( isinf( color ) ) ||
-		any( isnan( sourceColor ) ) || any( isinf( sourceColor ) ) ) {
-		output[ id.xy ] = float4( 0.0, 0.0, 0.0, 1.0 );
-	} else {
-		output[ id.xy ] = float4( max( color, 0.0 ), sourceColor.a );
-	}
+	float3 color = sourceColor.rgb * transmittance + inScatter;
+	if ( any( isnan( color ) ) || any( isinf( color ) ) ) color = sourceColor.rgb;
+	output[ id.xy ] = float4( max( color, 0.0 ), sourceColor.a );
 }
 `;
 
@@ -503,16 +452,15 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 		isRayTracingPass: false,
 		shaftDensity: Number( options.shaftDensity ?? 0.48 ),
 		dxrEnabled: options.dxrEnabled !== false,
+		temporalActive: options.temporalActive !== false,
 		regime: 'twilight',
 		sunDir: [ - 0.13, 0.96, 0.18 ],
 		device: null,
 		renderer: null,
 		_registered: false,
 		_disposed: false,
-		_integrateCompute: null,
-		_compositeCompute: null,
+		_compute: null,
 		_output: null,
-		_rawVolume: null,
 		_width: 0,
 		_height: 0,
 		_frame: 0,
@@ -538,25 +486,16 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 		async compile( device, renderer = null ) {
 
-			if ( this._integrateCompute && this._compositeCompute && this.device === device ) return;
+			if ( this._compute && this.device === device ) return;
 			this.device = device;
 			this.renderer = renderer || this.renderer;
-			this._integrateCompute = new THREE.ComputePass( {
-				name: 'ChronosVolumetricIntegrateCompute',
-				hlslSource: VOLUMETRIC_INTEGRATE_HLSL,
+			this._compute = new THREE.ComputePass( {
+				name: 'ChronosVolumetricAtmosphereCompute',
+				hlslSource: VOLUMETRIC_ATMOSPHERE_HLSL,
 				entryPoint: 'CSMain',
 				bindless: true,
 			} );
-			this._compositeCompute = new THREE.ComputePass( {
-				name: 'ChronosVolumetricBilateralCompositeCompute',
-				hlslSource: VOLUMETRIC_BILATERAL_COMPOSITE_HLSL,
-				entryPoint: 'CSMain',
-				bindless: true,
-			} );
-			await Promise.all( [
-				this._integrateCompute.compile( device ),
-				this._compositeCompute.compile( device ),
-			] );
+			await this._compute.compile( device );
 
 		},
 
@@ -570,18 +509,8 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 		_ensureOutput( width, height ) {
 
-			if ( this._output?.handle && this._rawVolume?.handle &&
-				this._width === width && this._height === height ) return;
+			if ( this._output?.handle && this._width === width && this._height === height ) return;
 			if ( this._output?.handle ) this.device.destroy( this._output );
-			if ( this._rawVolume?.handle ) this.device.destroy( this._rawVolume );
-			this._rawVolume = this.device.createTexture( {
-				width,
-				height,
-				format: GpuTextureFormat.RGBA16_FLOAT,
-				usage: TextureUsage.STORAGE | TextureUsage.SAMPLED,
-				bindless: true,
-				label: 'ChronosVolumetricRawVolumeHDR',
-			} );
 			this._output = this.device.createTexture( {
 				width,
 				height,
@@ -597,8 +526,7 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 		record( encoder, context ) {
 
-			if ( ! this.enabled || ! this.needsGBuffer ||
-				! this._integrateCompute || ! this._compositeCompute ) return;
+			if ( ! this.enabled || ! this.needsGBuffer || ! this._compute ) return;
 			const renderer = context.renderer || this.renderer;
 			const state = context.renderState;
 			const target = state?.colorTarget;
@@ -623,7 +551,6 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 			const constants = new Uint32Array( 40 );
 			const floats = new Float32Array( constants.buffer );
-			const compositeConstants = new Uint32Array( 40 );
 			const world = camera?.matrixWorld?.elements;
 			const cameraPos = world
 				? [ world[ 12 ], world[ 13 ], world[ 14 ] ]
@@ -641,13 +568,14 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 				renderer._currentFrame?.time ?? 0 );
 
 			constants[ 0 ] = device.getDescriptorIndex( target, 'srv' ) >>> 0;
-			constants[ 1 ] = device.getDescriptorIndex( this._rawVolume, 'uav' ) >>> 0;
+			constants[ 1 ] = device.getDescriptorIndex( this._output, 'uav' ) >>> 0;
 			constants[ 2 ] = device.getDescriptorIndex( gBuffer.depth, 'srv' ) >>> 0;
 			constants[ 3 ] = tlasSrv;
 			constants[ 4 ] = width >>> 0;
 			constants[ 5 ] = height >>> 0;
 			constants[ 6 ] = this._frame >>> 0;
-			constants[ 7 ] = this.dxrEnabled && tlasSrv !== 0 ? 1 : 0;
+			constants[ 7 ] = ( this.dxrEnabled && tlasSrv !== 0 ? 1 : 0 ) |
+				( this.temporalActive ? 2 : 0 );
 			floats[ 8 ] = cameraPos[ 0 ];
 			floats[ 9 ] = cameraPos[ 1 ];
 			floats[ 10 ] = cameraPos[ 2 ];
@@ -666,20 +594,9 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			floats[ 39 ] = forge ? 1 : 0;
 
 			const workgroups = [ Math.ceil( width / 8 ), Math.ceil( height / 8 ), 1 ];
-			compositeConstants[ 0 ] = constants[ 0 ];
-			compositeConstants[ 1 ] = device.getDescriptorIndex( this._rawVolume, 'srv' ) >>> 0;
-			compositeConstants[ 2 ] = constants[ 2 ];
-			compositeConstants[ 3 ] = device.getDescriptorIndex( this._output, 'uav' ) >>> 0;
-			compositeConstants[ 4 ] = constants[ 4 ];
-			compositeConstants[ 5 ] = constants[ 5 ];
-
-			this._integrateCompute.record( encoder, {
+			this._compute.record( encoder, {
 				workgroups,
 				constants,
-			} );
-			this._compositeCompute.record( encoder, {
-				workgroups,
-				constants: compositeConstants,
 			} );
 			state.colorTarget = this._output;
 			this._frame ++;
@@ -690,14 +607,10 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 			if ( this._disposed ) return;
 			this._disposed = true;
-			this._integrateCompute?.dispose?.();
-			this._compositeCompute?.dispose?.();
+			this._compute?.dispose?.();
 			if ( this._output?.handle ) this.device?.destroy?.( this._output );
-			if ( this._rawVolume?.handle ) this.device?.destroy?.( this._rawVolume );
 			this._output = null;
-			this._rawVolume = null;
-			this._integrateCompute = null;
-			this._compositeCompute = null;
+			this._compute = null;
 			if ( this._registered ) {
 
 				try {

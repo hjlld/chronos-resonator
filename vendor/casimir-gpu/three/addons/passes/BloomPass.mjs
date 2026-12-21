@@ -25,6 +25,7 @@ export class BloomPass {
 		this._explicitDependencies = Array.isArray( options.dependencies ) && options.dependencies.length > 0;
 		this.device = null; this.renderer = null; this.pool = null; this._pipelines = null;
 		this._output = null; this._resources = null; this._registered = false; this._disposed = false;
+		this._retiredPools = []; this._retiredOutputs = [];
 		this.frame = 0;
 
 	}
@@ -100,7 +101,13 @@ export class BloomPass {
 	_ensureResources( width, height ) {
 
 		if ( this._resources && this._resources.width === width && this._resources.height === height ) return;
-		this.pool.dispose(); this.pool = new TransientTexturePool( this.device );
+		if ( this._resources ) {
+
+			this._retiredPools.push( this.pool );
+			if ( this._output?.handle ) this._retiredOutputs.push( this._output );
+
+		}
+		this.pool = new TransientTexturePool( this.device );
 		const dim = ( divisor ) => [ Math.max( 1, Math.ceil( width / divisor ) ), Math.max( 1, Math.ceil( height / divisor ) ) ];
 		const d0 = dim( 2 ), d1 = dim( 4 ), d2 = dim( 8 ), d3 = dim( 16 );
 		const sixLevels = Math.min( width, height ) > 512;
@@ -131,7 +138,6 @@ export class BloomPass {
 
 		}
 
-		if ( this._output?.handle ) this.device.destroy( this._output );
 		this._output = this.device.createTexture( { width, height, format: 'rgba16float',
 			usage, bindless: true, label: 'Bloom output' } );
 
@@ -275,7 +281,10 @@ export class BloomPass {
 		if ( this._disposed ) return; this._disposed = true;
 		for ( const pipeline of Object.values( this._pipelines || {} ) ) pipeline.dispose?.();
 		if ( this._output?.handle ) this.device?.destroy( this._output );
+		for ( const output of this._retiredOutputs ) this.device?.destroy( output );
+		for ( const pool of this._retiredPools ) pool.dispose();
 		this.pool?.dispose(); this._output = null; this._pipelines = null; this.pool = null;
+		this._retiredPools = []; this._retiredOutputs = [];
 		if ( this._registered ) {
 
 			try {

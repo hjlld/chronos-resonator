@@ -188,8 +188,15 @@ export class RenderGraph {
 			if ( typeof this.device?.destroy === 'function' ) this.device.destroy( resource );
 
 		}
+		for ( const resource of pass._retiredTransients || [] ) {
+
+			if ( typeof this.device?.destroy === 'function' ) this.device.destroy( resource );
+
+		}
 
 		pass._transients = [];
+		pass._retiredTransients = [];
+		pass._transientByKey = new Map();
 
 	}
 	_orderedPasses() {
@@ -244,18 +251,34 @@ export class RenderGraph {
 	_prepareTransients( ordered ) {
 
 		const resources = new Map(); const lifetimes = new Map(); const newlyCreated = [];
+		const signature = ( output ) => JSON.stringify( [ output.width, output.height,
+			output.depthOrArrayLayers ?? output.arrayLayers ?? 1,
+			output.mipLevelCount ?? output.mipLevels ?? 1, output.format,
+			output.usage, output.bindless, output.transient ] );
 		for ( let producerIndex = 0; producerIndex < ordered.length; producerIndex ++ ) {
 
 			const pass = ordered[ producerIndex ];
+			const previous = pass._transientByKey || new Map();
+			const retained = new Map();
 			for ( let i = 0; i < pass.outputs.length; i ++ ) {
 
 				const output = pass.outputs[ i ];
 				if ( ! output || typeof output !== 'object' || output.transient !== true || output.texture ) continue;
 				const key = outputKey( pass.id, output, i );
-				const resource = this.device.createTransientTexture( output );
+				const outputSignature = signature( output );
+				const cached = previous.get( key );
+				let resource = cached?.signature === outputSignature ? cached.resource : null;
+				if ( ! resource?.handle ) {
+
+					if ( cached?.resource ) ( pass._retiredTransients ??= [] ).push( cached.resource );
+					resource = this.device.createTransientTexture( output );
+
+				}
 				if ( ! resource?.handle ) throw new Error( `RenderGraph could not allocate transient texture: ${key}` );
 				const token = { key, resource, passId: pass.id, first: producerIndex, last: producerIndex };
-				resources.set( key, token ); lifetimes.set( `${pass.id}:${i}`, token ); newlyCreated.push( token );
+				resources.set( key, token ); lifetimes.set( `${pass.id}:${i}`, token );
+				retained.set( key, { resource, signature: outputSignature } );
+				if ( cached?.resource !== resource ) newlyCreated.push( token );
 				for ( let consumerIndex = producerIndex + 1; consumerIndex < ordered.length; consumerIndex ++ ) {
 
 					if ( ordered[ consumerIndex ].dependencies.some( ( d ) => referenceName( d ) === pass.id || referenceName( d ) === pass.name || referenceName( d ) === key ) ) token.last = consumerIndex;
@@ -263,6 +286,12 @@ export class RenderGraph {
 				}
 
 			}
+			for ( const [ key, entry ] of previous ) {
+
+				if ( ! retained.has( key ) ) ( pass._retiredTransients ??= [] ).push( entry.resource );
+
+			}
+			pass._transientByKey = retained;
 
 		}
 
@@ -279,7 +308,6 @@ export class RenderGraph {
      */
 	record( encoder, context = {} ) {
 
-		for ( const pass of this._passes ) this.disposeTransients( pass );
 		const ordered = this._orderedPasses(); const { resources, lifetimes, newlyCreated } = this._prepareTransients( ordered );
 		const asyncFences = new Map(); const asyncIds = new Map(); const recorded = [];
 		for ( let index = 0; index < ordered.length; index ++ ) {
@@ -337,9 +365,12 @@ export class RenderGraph {
 		this._lastOrderedPasses = ordered.map( ( entry ) => entry.id );
 		for ( const token of newlyCreated ) {
 
-			const producer = ordered[ token.first ]; ( producer._transients ??= [] ).push( token.resource );
+			const producer = ordered[ token.first ];
+			( producer._transients ??= [] ).push( token.resource );
 
 		}
+		for ( const pass of ordered ) pass._transients = Array.from( pass._transientByKey?.values() || [],
+			( entry ) => entry.resource );
 
 		this._timings = this.device?.getPassTimings?.() ?? null; this.frame ++;
 		return encoder;

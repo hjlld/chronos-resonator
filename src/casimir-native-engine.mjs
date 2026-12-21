@@ -289,11 +289,21 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		return light;
 
 	} );
+	const pylonCoilLights = [
+		[ - 3.15, 1.95, 3.25 ], [ 3.15, 1.95, 3.25 ],
+		[ - 3.85, 1.95, - 1.25 ], [ 3.85, 1.95, - 1.25 ],
+	].map( ( position ) => {
+
+		const light = new THREE.PointLight( 0xff7a22, 5.2, 5.4, 2 );
+		light.position.set( ...position );
+		return light;
+
+	} );
 
 	const skylightFill = new THREE.PointLight( 0xb8dcff, 36, 18, 2 );
 	skylightFill.position.set( 0, 6.2, 0 );
 	scene.add( ambientLight, sunLight, coreLight, pitLight, westForgeLight, eastCherenkovLight,
-		...hangingLights, ...consoleLights, skylightFill );
+		...hangingLights, ...consoleLights, ...pylonCoilLights, skylightFill );
 
 	// 4. Multi-threaded Native C++ Jolt Physics Simulation
 	report( 0.65, 'Booting multi-threaded C++ Jolt Physics world...' );
@@ -588,7 +598,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		dxrHybridPass = createChronosDXRHybridPass( THREE, {
 			id: 'DXRHybridLighting',
-			maxRoughness: 0.29,
+			maxRoughness: 0.36,
 			giEnabled: false,
 			envTexture: textures.foundryEnv,
 		} );
@@ -683,6 +693,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			activeUpscalerKind = 'native';
 
 		}
+		volumetricAtmospherePass.temporalActive = activeUpscalerKind !== 'native';
 
 		return activeUpscalerKind;
 
@@ -707,7 +718,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const bloomPass = new BloomPass( {
 		id: 'BloomPass',
 		threshold: 0.88,
-		strength: 0.48,
+		strength: 0.65,
 		radius: 1.15,
 	} );
 	const atmosphericDustPass = new ChronosAtmosphericDustPass( {
@@ -851,6 +862,9 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		palette.eastCherenkovPanel.color.setHex( cfg.eastBounceColor );
 		palette.eastCherenkovPanel.emissive.setHex( cfg.eastEmissive );
 		palette.eastCherenkovPanel.emissiveIntensity = cfg.eastEmissiveIntensity;
+		const pylonCoilIntensity = key === 'forge' ? 6.4 :
+			( key === 'cherenkov' ? 3.8 : 5.2 );
+		for ( const light of pylonCoilLights ) light.intensity = pylonCoilIntensity;
 
 		scene.environmentIntensity = cfg.envIntensity;
 		syncDxrRegime( cfg );
@@ -1013,6 +1027,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		coreShell.update( { elapsed, camera, pulseBoost } );
 		volumetricAtmospherePass.elapsed = elapsed;
 		volumetricAtmospherePass.shaftDensity = shaftDensity;
+		volumetricAtmospherePass.temporalActive = activeUpscalerKind !== 'native';
 		atmosphericDustPass.timeSeconds = elapsed;
 		atmosphericParticles.update( {
 			elapsed,
@@ -1251,6 +1266,11 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 				interpolatedFramesPresented: Number( hostStats.frameGenGeneratedFrameCount || 0 ),
 				dustParticlesEnabled: atmosphericDustPass.enabled,
 			};
+
+		},
+		getHostStats() {
+
+			return sdkClient.telemetry.getStats?.() || {};
 
 		},
 		setPointerNdc( x, y ) {

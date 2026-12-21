@@ -174,11 +174,41 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		normalScale: v2( 1.12, 1.12 ),
 		roughnessMap: textures.copperCoilRoughness,
 		metalnessMap: textures.copperCoilMetalness,
-		roughness: 0.18,
+		roughness: 0.24,
 		metalness: 0.94,
-		emissive: 0x7c2604,
+		emissive: 0xd84e0e,
 		emissiveMap: textures.copperCoilAlbedo,
-		emissiveIntensity: 0.28,
+		emissiveIntensity: 0.92,
+	} );
+
+	const pylonEmitterNozzle = new THREE.MeshStandardMaterial( {
+		name: 'PylonEmitterNozzlePBR',
+		color: 0xffd29c,
+		map: textures.brassAlbedo,
+		normalMap: textures.brassNormal,
+		normalScale: v2( 0.75, 0.75 ),
+		roughnessMap: textures.brassRoughness,
+		metalnessMap: textures.brassMetalness,
+		roughness: 0.22,
+		metalness: 0.88,
+		emissive: 0xff6b18,
+		emissiveMap: textures.brassAlbedo,
+		emissiveIntensity: 0.46,
+	} );
+
+	const pylonWarmFrame = new THREE.MeshStandardMaterial( {
+		name: 'PylonWarmTitaniumFramePBR',
+		color: 0xd6a57a,
+		map: textures.titaniumAlbedo,
+		normalMap: textures.titaniumNormal,
+		normalScale: v2( 0.78, 0.78 ),
+		roughnessMap: textures.titaniumRoughness,
+		metalnessMap: textures.titaniumMetalness,
+		roughness: 0.28,
+		metalness: 0.86,
+		emissive: 0x7a2608,
+		emissiveMap: textures.titaniumAlbedo,
+		emissiveIntensity: 0.42,
 	} );
 
 	const cryoSteel = new THREE.MeshStandardMaterial( {
@@ -354,6 +384,8 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		brushedTitanium,
 		forgedBrass,
 		copperCoil,
+		pylonEmitterNozzle,
+		pylonWarmFrame,
 		cryoSteel,
 		yellowCrane,
 		telemetryScreen,
@@ -391,6 +423,12 @@ export function bindChronosAssemblies( assemblies, palette ) {
 
 		if ( name.includes( 'BasaltInspectionFloor' ) ) return palette.basaltFloor;
 		if ( name.includes( 'CopperCoilDrum' ) ) return palette.copperCoil;
+		if ( name.includes( 'PylonLaserEmitterNozzle' ) ||
+			name.includes( 'PylonBrassFlanges' ) ) return palette.pylonEmitterNozzle;
+		if ( name.includes( 'PylonAnchorPedestal' ) ||
+			name.includes( 'PylonArticulatedArm' ) ||
+			name.includes( 'PylonShoulderKnuckle' ) ||
+			name.includes( 'PylonHydraulicPiston' ) ) return palette.pylonWarmFrame;
 		if ( name.includes( 'CryoDewarTank' ) || name.includes( 'CryoRearAccumulator' ) ||
 			name.includes( 'CryoWallHeaderMain' ) ||
 			( name.includes( 'CryoBraidedFloorHose_' ) && Number( name.split( '_' ).pop() ) <= 8 ) ) {
@@ -415,7 +453,7 @@ export function bindChronosAssemblies( assemblies, palette ) {
 
 		if ( name.includes( 'Brass' ) || name.includes( 'StatorInductionRing' ) ||
 			name.includes( 'GyroTopSuspensionTurret' ) || name.includes( 'GyroBottomPlumbSpike' ) ||
-			name.includes( 'PylonLaserEmitterNozzle' ) || name.includes( '_Collar' ) ) {
+			name.includes( '_Collar' ) ) {
 
 			return palette.forgedBrass;
 
@@ -445,7 +483,7 @@ export function bindChronosAssemblies( assemblies, palette ) {
 		if ( name.includes( 'SkylightDaylightDiffuser' ) ) return palette.skylightDiffuser;
 		if ( name.includes( 'OperatorChairSeat' ) ) return palette.darkUpholstery;
 		if ( name.includes( 'CalibrationMirrorChrome' ) || name.includes( 'InnerAstrolabeChrome' ) ||
-			name.includes( 'PylonHydraulicPiston' ) || name.includes( 'OperatorChairStarBase' ) ||
+			name.includes( 'OperatorChairStarBase' ) ||
 			name.includes( 'OpticalLouverArrays' ) ) {
 
 			return palette.mirrorChrome;

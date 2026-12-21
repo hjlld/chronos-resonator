@@ -36,7 +36,7 @@ export function allocateRendererTargets( renderer ) {
 	for ( const resource of [ renderer._frameTarget, renderer._displayTarget, renderer._depthTarget ] ) {
 
 		if ( resource?.handle ) renderer._retiredTargets.push( {
-			resource, afterFrame: renderer.info.render.frame + 2 } );
+			resource, afterFrame: renderer.info.render.frame + 12 } );
 
 	}
 
