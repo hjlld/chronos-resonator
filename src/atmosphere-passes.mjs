@@ -1,5 +1,5 @@
 /**
- * Chronos Resonator v2.8 — true world-space volumetric atmosphere and
+ * Chronos Resonator v2.9 — true world-space volumetric atmosphere and
  * compute-driven GPU particles. The atmosphere pass consumes the linear HDR
  * target, G-Buffer depth and optional DXR TLAS and replaces state.colorTarget
  * before Bloom. No pixel readback or image assets are used by either system.
@@ -12,7 +12,7 @@ import {
 	TextureUsage,
 	VertexFormat,
 } from '@casimir-gpu/gpu';
-import { CORE_CENTER } from './scene-spec.mjs?v=2.8.0';
+import { CORE_CENTER } from './scene-spec.mjs?v=2.9.0';
 
 const _bits = new Float32Array( 1 );
 const _words = new Uint32Array( _bits.buffer );
@@ -111,7 +111,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float noise = frac( 52.9829189 * frac( dot( float2( id.xy ) +
 		float( u1.z % 16 ) * float2( 5.588238, 3.381966 ),
 		float2( 0.06711056, 0.00583715 ) ) ) );
-	float stepLength = rayLength / 20.0;
+	float stepLength = rayLength / 16.0;
 	float startDistance = noise * stepLength;
 	float3 inScatter = 0.0;
 	float transmittance = 1.0;
@@ -121,7 +121,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
 
 	[loop]
-	for ( uint index = 0u; index < 20u; index ++ ) {
+	for ( uint index = 0u; index < 16u; index ++ ) {
 		float distanceAlongRay = startDistance + ( float( index ) + 0.5 ) * stepLength;
 		float3 p = cameraPos + rayDir * distanceAlongRay;
 		float shaftSigma = 0.0;
@@ -233,7 +233,7 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			this.renderer = renderer;
 			if ( ! this._registered ) {
 
-				renderer.renderGraph.insertPassBefore( 'BloomPass', {
+				renderer.renderGraph.insertPassBefore( 'CompositePass', {
 					id: this.id,
 					name: this.name,
 					pass: this,
@@ -426,6 +426,13 @@ float3 CurlDrift( float3 p, float t ) {
 	) * float3( 0.038, 0.024, 0.034 );
 }
 
+float CraneFallbackVisibility( float3 p ) {
+	float rails = max( 1.0 - smoothstep( 0.16, 0.34, abs( p.z + 3.45 ) ),
+		1.0 - smoothstep( 0.16, 0.34, abs( p.z - 2.60 ) ) );
+	float deck = 1.0 - smoothstep( 0.10, 0.26, abs( p.y - 7.15 ) );
+	return 1.0 - 0.78 * max( rails, deck * ( 1.0 - smoothstep( 2.0, 3.8, abs( p.x ) ) ) );
+}
+
 [numthreads( 64, 1, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( id.x >= particleCount ) return;
@@ -438,36 +445,59 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float size;
 	float4 tint;
 	float camDist = 0.0;
-	if ( id.x < 1474u ) {
-		float y = lerp( 0.5, 10.6, stored.y );
-		float radius = sqrt( stored.x ) * 4.8;
-		float angle = stored.z * 6.2831853;
-		float2 axis = -normalize( sunDir.xyz ).xz / max( sunDir.y, 0.25 );
-		float2 centerXZ = axis * ( 10.85 - y ) + radius * float2( cos( angle ), sin( angle ) );
-		center = float3( centerXZ.x, y, centerXZ.y ) +
-			CurlDrift( float3( centerXZ.x, y, centerXZ.y ), time ) +
-			float3( sin( time * 0.11 + seed ), -time * 0.003, cos( time * 0.09 + seed ) );
+	if ( id.x < 2560u ) {
+		float3 base;
+		float floorY, ceilingY;
+		if ( id.x < 1920u ) {
+			base = float3( lerp( -13.6, 13.6, stored.x ), lerp( 0.32, 10.45, stored.y ),
+				lerp( -9.0, 13.8, stored.z ) );
+			floorY = 0.32; ceilingY = 10.45;
+		} else {
+			base = float3( lerp( -7.8, 7.8, stored.x ), lerp( 0.45, 10.6, stored.y ),
+				lerp( -6.5, 9.5, stored.z ) );
+			floorY = 0.45; ceilingY = 10.6;
+		}
+		float speed = 0.04 + 0.05 * stored.w;
+		float3 convection = float3(
+			sin( time * 0.08 + seed * 0.37 ) * speed / 0.08,
+			cos( time * 0.11 + seed * 0.19 ) * speed / 0.11,
+			sin( time * 0.07 + seed * 0.23 ) * speed / 0.07 );
+		center = base + CurlDrift( base, time ) + convection;
+		center.y = floorY + fmod( abs( center.y - floorY ), ceilingY - floorY );
 		camDist = length( center - cameraPos.xyz );
-		size = max( 0.018 + 0.024 * stored.w, camDist * ( 0.0020 + 0.0015 * stored.w ) );
-		float twinkle = 0.30 + 1.10 * pow( 0.5 + 0.5 *
-			sin( time * ( 1.3 + stored.w * 1.9 ) + seed * 17.13 ), 4.0 );
-		float shaftScale = saturate( shaftDensity / 0.48 );
-		float radiance = stored.w > 0.22 ? ( 1.8 + 2.4 * stored.w ) * shaftScale : 0.03;
-		tint = float4( float3( 1.0, 0.86, 0.62 ) * radiance * twinkle, 1.0 );
-	} else if ( id.x < 2048u ) {
-		float3 base = float3(
-			lerp( -8.5, 8.5, stored.x ),
-			lerp( 0.4, 10.4, stored.y ),
-			lerp( -7.5, 11.5, stored.z )
-		);
-		center = base + CurlDrift( base, time ) * ( 0.6 + seed * 0.0001 ) +
-			float3( sin( time * 0.11 + seed ), -time * 0.0045, cos( time * 0.09 + seed ) );
-		center.y = 0.4 + fmod( abs( center.y - 0.4 ), 10.0 );
-		camDist = length( center - cameraPos.xyz );
-		size = max( 0.018 + 0.024 * stored.w, camDist * ( 0.0020 + 0.0015 * stored.w ) );
-		float twinkle = 0.30 + 1.10 * pow( 0.5 + 0.5 *
-			sin( time * ( 1.3 + stored.w * 1.9 ) + seed * 17.13 ), 4.0 );
-		tint = float4( float3( 0.72, 0.84, 1.0 ) * 0.03 * twinkle, 1.0 );
+		float bokeh = stored.w > 0.88 ? 1.0 : 0.0;
+		size = bokeh > 0.5
+			? clamp( camDist * ( 0.00060 + 0.00042 * (( stored.w - 0.88 ) / 0.12 ) ),
+				0.0038, 0.0135 ) * 0.82
+			: clamp( camDist * ( 0.00026 + 0.00030 * ( stored.w / 0.88 ) ),
+				0.0018, 0.0082 );
+		size *= smoothstep( 2.8, 4.5, camDist ) * 0.90;
+		float2 oculusXZ = center.xz + normalize( sunDir.xyz ).xz *
+			(( 10.85 - center.y ) / max( normalize( sunDir.xyz ).y, 0.25 ) );
+		float beam = ( 1.0 - smoothstep( 2.0, 5.4, length( oculusXZ ) ) ) *
+			smoothstep( 0.1, 1.8, center.y ) * CraneFallbackVisibility( center ) *
+			saturate( shaftDensity / 0.48 );
+		float dForge = length( center - float3( -9.15, 2.25, -1.05 ) );
+		float wForge = 1.0 / ( 1.0 + 0.11 * dForge * dForge );
+		float dCore = length( center - float3( 0.0, 3.1, 0.0 ) );
+		float wCore = 1.0 / ( 1.0 + 0.13 * dCore * dCore );
+		float dLampRow = length( float2( abs( center.x ) - 5.8, center.y - 7.8 ) );
+		float wLamp = 1.0 / ( 1.0 + 0.16 * dLampRow * dLampRow );
+		float3 radiance = float3( 1.0, 0.90, 0.72 ) * ( 0.95 * beam ) +
+			float3( 1.0, 0.50, 0.16 ) * ( 0.85 * wForge ) +
+			float3( 0.36, 0.92, 1.0 ) * ( 0.62 * wCore ) +
+			float3( 1.0, 0.84, 0.64 ) * ( 0.52 * wLamp ) +
+			float3( 0.74, 0.85, 1.0 ) * 0.20 +
+			float3( 0.42, 0.88, 1.0 ) * 0.18 * smoothstep( 5.5, 11.5, center.z ) *
+				( 1.0 - smoothstep( 1.5, 4.5, center.y ) );
+		float twinkle = 0.45 + 0.75 * pow( 0.5 + 0.5 *
+			sin( time * ( 1.1 + stored.w * 1.6 ) + seed * 13.7 ), 3.0 );
+		float nearFade = smoothstep( 1.1, 2.8, camDist );
+		radiance *= twinkle * nearFade;
+		float peak = max( radiance.r, max( radiance.g, radiance.b ) );
+		if ( peak > 1.45 ) radiance *= 1.45 / peak;
+		if ( bokeh > 0.5 ) radiance *= 0.22;
+		tint = float4( radiance, 1.0 );
 	} else {
 		float lifetime = 3.2 + 2.6 * Hash11(seed + 7.0);
 		float life = fmod(time / lifetime + stored.w, 1.0);
@@ -477,15 +507,15 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 			1.55 + life * (3.25 + stored.z * 1.2),
 			-1.05 + sin(angle) * radius * life);
 		camDist = length( center - cameraPos.xyz );
-		size = max( 0.026 + 0.034 * stored.w, camDist * ( 0.0024 + 0.0022 * stored.w ) ) *
-			( 1.0 - life * 0.58 );
+		size = clamp( camDist * ( 0.00035 + 0.00040 * stored.w ), 0.0025, 0.011 ) *
+			( 1.0 - life * 0.55 );
 		float3 hot = float3(1.0, 0.88, 0.46);
 		float3 orange = float3(1.0, 0.25, 0.035);
 		float3 red = float3(0.32, 0.012, 0.002);
 		float3 body = life < 0.28 ? lerp(hot, orange, life / 0.28) :
 			lerp(orange, red, saturate((life - 0.28) / 0.62));
 		float emberFade = smoothstep(0.0, 0.05, life) * (1.0 - smoothstep(0.84, 1.0, life));
-		float emberHdr = lerp( 3.0, 6.0, saturate( 1.0 - life ) );
+		float emberHdr = lerp( 2.5, 5.0, saturate( 1.0 - life ) );
 		tint = float4(body * emberHdr * emberFade, 1.0) *
 			(regime == 1u ? 1.0 : 0.78);
 	}
@@ -507,17 +537,20 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 
 export function createChronosAtmosphericParticles( THREE, device, options = {} ) {
 
-	const particleCount = Number( options.particleCount ?? 2560 );
+	const particleCount = Number( options.particleCount ?? 3072 );
 	const vertexCount = particleCount * 6;
 	const state = new Float32Array( particleCount * 4 );
 	for ( let i = 0; i < particleCount; i ++ ) {
 
 		const offset = i * 4;
-		let value = ( i + 1 ) * 0.61803398875;
+		let value = ( i + 1 ) >>> 0;
 		const random = () => {
 
-			value = Math.imul( value * 1664525 + 1013904223, 1 ) >>> 0;
-			return ( value >>> 8) / 16777216;
+			value = ( value + 0x6d2b79f5 ) | 0;
+			let mixed = value;
+			mixed = Math.imul( mixed ^ ( mixed >>> 15 ), mixed | 1 );
+			mixed ^= mixed + Math.imul( mixed ^ ( mixed >>> 7 ), mixed | 61 );
+			return ( ( mixed ^ ( mixed >>> 14 ) ) >>> 0 ) / 4294967296;
 
 		};
 		state[ offset ] = random();
@@ -533,12 +566,12 @@ export function createChronosAtmosphericParticles( THREE, device, options = {} )
 	} );
 	const positionBuffer = new THREE.StorageBuffer( new Float32Array( vertexCount * 4 ), {
 		device, stride: 16, itemSize: 4,
-		usage: BufferUsage.STORAGE | BufferUsage.VERTEX | BufferUsage.COPY_DST,
+		usage: BufferUsage.STORAGE | BufferUsage.VERTEX | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,
 		bindless: true, label: 'ChronosAtmosphereParticleVertices',
 	} );
 	const colorBuffer = new THREE.StorageBuffer( new Float32Array( vertexCount * 4 ), {
 		device, stride: 16, itemSize: 4,
-		usage: BufferUsage.STORAGE | BufferUsage.VERTEX | BufferUsage.COPY_DST,
+		usage: BufferUsage.STORAGE | BufferUsage.VERTEX | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,
 		bindless: true, label: 'ChronosAtmosphereParticleColors',
 	} );
 	const uvs = new Float32Array( vertexCount * 2 );
@@ -637,8 +670,10 @@ export function createChronosAtmosphericParticles( THREE, device, options = {} )
 
 	return {
 		particleCount,
-		dustCount: 2048,
+		dustCount: 2560,
 		emberCount: 512,
+		positionBuffer,
+		colorBuffer,
 		computePass,
 		mesh,
 		update( { elapsed, delta, camera, shaftDensity = 0.48, regime = 'twilight',

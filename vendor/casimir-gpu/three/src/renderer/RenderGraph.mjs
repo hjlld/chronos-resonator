@@ -195,10 +195,11 @@ export class RenderGraph {
 	_orderedPasses() {
 
 		const byId = new Map( this._passes.filter( ( p ) => p.enabled && p.pass?.enabled !== false ).map( ( p ) => [ p.id, p ] ) );
-		const aliases = new Map( byId );
-		for ( const p of byId.values() ) {
+		const allById = new Map( this._passes.map( ( p ) => [ p.id, p ] ) );
+		const allAliases = new Map( allById );
+		for ( const p of this._passes ) {
 
-			aliases.set( p.name, p ); if ( p.pass?.name ) aliases.set( p.pass.name, p );
+			allAliases.set( p.name, p ); if ( p.pass?.name ) allAliases.set( p.pass.name, p );
 
 		}
 
@@ -206,12 +207,18 @@ export class RenderGraph {
 		for ( const pass of byId.values() ) {
 
 			const deps = new Set();
-			for ( const dependency of pass.dependencies ) {
+			const collect = ( dependency, visited ) => {
 
-				const target = aliases.get( referenceName( dependency ) );
-				if ( target && target.id !== pass.id ) deps.add( target.id );
+				const target = allAliases.get( referenceName( dependency ) );
+				if ( ! target || target.id === pass.id || visited.has( target.id ) ) return;
+				visited.add( target.id );
+				if ( byId.has( target.id ) ) deps.add( target.id );
+				else for ( const ancestor of target.dependencies ) collect( ancestor, visited );
 
-			}
+			};
+
+			const visited = new Set();
+			for ( const dependency of pass.dependencies ) collect( dependency, visited );
 
 			indegree.set( pass.id, deps.size );
 			for ( const id of deps ) edges.get( id ).add( pass.id );

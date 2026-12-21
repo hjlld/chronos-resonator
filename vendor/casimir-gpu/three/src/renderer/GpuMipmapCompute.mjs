@@ -85,18 +85,18 @@ export class GpuMipmapCompute {
 		const entry = this.pipelines.get( format );
 		if ( ! entry ) throw new Error( `GPU mip generation pipeline is not prepared for ${format}` );
 		const encoder = this.device.createCommandEncoder();
+		const constants = new Uint32Array( 4 );
 		let sourceWidth = width, sourceHeight = height;
 		for ( let level = 1; sourceWidth > 1 || sourceHeight > 1; level ++ ) {
 
 			const outputWidth = Math.max( 1, sourceWidth >> 1 );
 			const outputHeight = Math.max( 1, sourceHeight >> 1 );
+			constants[ 0 ] = this.device.getDescriptorIndex( resource, 'srv', level - 1 );
+			constants[ 1 ] = this.device.getDescriptorIndex( resource, 'uav', level );
+			constants[ 2 ] = outputWidth; constants[ 3 ] = outputHeight;
 			encoder.dispatchCompute( { pipeline: entry.pipeline,
 				workgroups: [ Math.ceil( outputWidth / 8 ), Math.ceil( outputHeight / 8 ), 1 ],
-				constants: new Uint32Array( [
-					this.device.getDescriptorIndex( resource, 'srv', level - 1 ),
-					this.device.getDescriptorIndex( resource, 'uav', level ),
-					outputWidth, outputHeight,
-				] ) } );
+				constants } );
 			sourceWidth = outputWidth; sourceHeight = outputHeight;
 
 		}

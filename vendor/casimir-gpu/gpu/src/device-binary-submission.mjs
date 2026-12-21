@@ -35,8 +35,14 @@ export function installBinarySubmissionBindings( device, context ) {
 			if ( ! pending?.length ) return true;
 			if ( typeof context.raw?.submitBinaryCommands !== 'function' ) return false;
 			const accepted = !! context.raw.submitBinaryCommands(
-				mergeBinaryCommands( pending ), false );
-			if ( accepted ) device._pendingBinaryCommands = [];
+				mergeBinaryCommands( pending ), true );
+			if ( accepted ) {
+
+				device._pendingBinaryCommands = [];
+				device._presentGeneration ++;
+
+			}
+
 			return accepted;
 
 		},

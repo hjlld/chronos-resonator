@@ -1,5 +1,5 @@
 /**
- * Tier 1 — Standard Browser WebGL2 Engine v2.8 (Chrome, Edge, Firefox, Safari).
+ * Tier 1 — Standard Browser WebGL2 Engine v2.9 (Chrome, Edge, Firefox, Safari).
  *
  * Loads the exact same 6 Blender glTF 2.0 assemblies (294 discrete named meshes + 40 branching
  * 3D electrical lightning filaments + 84 rigid-body energy cells = 418+ discrete 3D entities)
@@ -15,7 +15,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.8.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=2.9.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -25,7 +25,7 @@ import {
 	createGyroLightningArcs,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.8.0';
+} from './scene-spec.mjs?v=2.9.0';
 
 function createWebGLThinFilmShell( waveguideTexture ) {
 
@@ -277,6 +277,110 @@ function createWebGLInstancedPlasma( count = 1024 ) {
 
 }
 
+function createWebGLRoomDust( count = 3072 ) {
+
+	const positions = new Float32Array( count * 3 );
+	const colors = new Float32Array( count * 3 );
+	const seeds = new Float32Array( count * 4 );
+	const geometry = new THREE.BufferGeometry();
+	const position = new THREE.BufferAttribute( positions, 3 );
+	const color = new THREE.BufferAttribute( colors, 3 );
+	geometry.setAttribute( 'position', position );
+	geometry.setAttribute( 'color', color );
+	for ( let index = 0; index < count; index ++ ) {
+
+		let value = ( index + 1 ) >>> 0;
+		for ( let channel = 0; channel < 4; channel ++ ) {
+
+			value = ( value + 0x6d2b79f5 ) | 0;
+			let mixed = value;
+			mixed = Math.imul( mixed ^ ( mixed >>> 15 ), mixed | 1 );
+			mixed ^= mixed + Math.imul( mixed ^ ( mixed >>> 7 ), mixed | 61 );
+			seeds[ index * 4 + channel ] = ( ( mixed ^ ( mixed >>> 14 ) ) >>> 0 ) / 4294967296;
+
+		}
+
+	}
+	const material = new THREE.PointsMaterial( {
+		color: 0xffffff,
+		size: 0.016,
+		sizeAttenuation: true,
+		vertexColors: true,
+		transparent: true,
+		opacity: 0.62,
+		depthWrite: false,
+		depthTest: true,
+		blending: THREE.AdditiveBlending,
+	} );
+	const points = new THREE.Points( geometry, material );
+	points.frustumCulled = false;
+	points.name = 'ChronosWebGLRoomWideMicroDust';
+	return {
+		count,
+		mesh: points,
+		update( elapsed, camera ) {
+
+			for ( let index = 0; index < count; index ++ ) {
+
+				const offset = index * 4, out = index * 3;
+				const sx = seeds[ offset ], sy = seeds[ offset + 1 ];
+				const sz = seeds[ offset + 2 ], sw = seeds[ offset + 3 ];
+				if ( index < 2560 ) {
+
+					const full = index < 1920;
+					let x = full ? -13.6 + sx * 27.2 : -7.8 + sx * 15.6;
+					let y = full ? 0.32 + sy * 10.13 : 0.45 + sy * 10.15;
+					let z = full ? -9.0 + sz * 22.8 : -6.5 + sz * 16.0;
+					const speed = 0.04 + 0.05 * sw;
+					x += Math.sin( elapsed * 0.08 + index * 0.37 ) * speed / 0.08;
+					y += Math.cos( elapsed * 0.11 + index * 0.19 ) * speed / 0.11;
+					z += Math.sin( elapsed * 0.07 + index * 0.23 ) * speed / 0.07;
+					const low = full ? 0.32 : 0.45, span = full ? 10.13 : 10.15;
+					y = low + Math.abs( y - low ) % span;
+					positions[ out ] = x; positions[ out + 1 ] = y; positions[ out + 2 ] = z;
+					const beam = Math.max( 0, 1 - Math.hypot( x, z - 0.8 ) / 5.4 );
+					const forge = 1 / ( 1 + 0.11 * ( ( x + 9.15 ) ** 2 + ( y - 2.25 ) ** 2 + ( z + 1.05 ) ** 2 ) );
+					const core = 1 / ( 1 + 0.13 * ( x * x + ( y - 3.1 ) ** 2 + z * z ) );
+					const lamp = 1 / ( 1 + 0.16 * ( ( Math.abs( x ) - 5.8 ) ** 2 + ( y - 7.8 ) ** 2 ) );
+					const twinkle = 0.45 + 0.75 * ( 0.5 + 0.5 * Math.sin( elapsed * ( 1.1 + sw * 1.6 ) +
+						index * 13.7 ) ) ** 3;
+					const camDist = Math.hypot( x - camera.position.x, y - camera.position.y, z - camera.position.z );
+					const near = Math.min( 1, Math.max( 0, ( camDist - 1.1 ) / 1.7 ) );
+					const scale = twinkle * near * ( sw > 0.88 ? 0.22 : 1 );
+					const r = ( ( beam * 0.95 ) + forge * 0.85 + core * 0.22 + lamp * 0.52 + 0.20 ) * scale;
+					const g = ( beam * 0.855 + forge * 0.425 + core * 0.57 + lamp * 0.437 + 0.2125 ) * scale;
+					const b = ( beam * 0.684 + forge * 0.136 + core * 0.62 + lamp * 0.333 + 0.24 ) * scale;
+					const peak = Math.max( r, g, b ), clamp = peak > 1.45 ? 1.45 / peak : 1;
+					colors[ out ] = r * clamp; colors[ out + 1 ] = g * clamp; colors[ out + 2 ] = b * clamp;
+
+				} else {
+
+					const life = ( elapsed / ( 3.2 + sw * 2.6 ) + sw ) % 1;
+					const angle = index * 2.39996 + elapsed * ( 0.34 + sx * 0.22 );
+					const radius = ( 0.14 + life * ( 0.55 + sy * 1.25 ) ) * life;
+					const x = -9.15 + Math.cos( angle ) * radius;
+					const y = 1.55 + life * ( 3.25 + sz * 1.2 );
+					const z = -1.05 + Math.sin( angle ) * radius;
+					positions[ out ] = x; positions[ out + 1 ] = y; positions[ out + 2 ] = z;
+					const cooling = 1 - life, peak = ( 2.5 + 2.5 * cooling ) * ( 1 - life * 0.55 );
+					colors[ out ] = peak; colors[ out + 1 ] = peak * ( 0.88 - life * 0.6 );
+					colors[ out + 2 ] = peak * ( 0.46 - life * 0.45 );
+
+				}
+
+			}
+			position.needsUpdate = true; color.needsUpdate = true;
+
+		},
+		dispose() {
+
+			geometry.dispose(); material.dispose();
+
+		},
+	};
+
+}
+
 export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootProgress, fallbackReason = '' } ) {
 
 	const report = ( pct, label ) => typeof onBootProgress === 'function' && onBootProgress( pct, label );
@@ -354,12 +458,12 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.8.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.8.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.8.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.8.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.8.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.8.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.9.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.9.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.9.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.9.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=2.9.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.9.0' ),
 	] );
 
 	const assemblies = {
@@ -452,6 +556,8 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 	const plasmaSystem = createWebGLInstancedPlasma( 1024 );
 	scene.add( plasmaSystem.mesh );
+	const roomDust = createWebGLRoomDust( 3072 );
+	scene.add( roomDust.mesh );
 
 	// 5. Real-Time JS 3D Rigid-Body Solver (Stepped Sunken Octagonal Reactor Pit & 6 Pylons)
 	const CELL_COUNT = 84;
@@ -834,6 +940,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		lightningArcs.update( elapsed, pulseBoost, camera, activeRegime );
 		stepRigidBodies( dt );
 		plasmaSystem.update( elapsed, dt, pulseBoost );
+		roomDust.update( elapsed, camera );
 
 		coreShell.mesh.rotation.y = elapsed * 0.35;
 		coreShell.material.uniforms.uTime.value = elapsed;
@@ -894,7 +1001,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	return {
 		tier: 1,
 		tierBadgeText: '[ TIER 1 · STANDARD BROWSER · WEBGL2 PBR + IBL ]',
-		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.8',
+		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.9',
 		tierNotice: notice,
 		capabilities: {
 			isNative: false,

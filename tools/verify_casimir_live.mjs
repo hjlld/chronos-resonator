@@ -380,6 +380,87 @@ async function runMinimizeStress() {
 
 }
 
+async function runParticleReadback() {
+
+	const engine = window.__chronosEngine, particles = engine.atmosphericParticles;
+	const waitFrames = ( count ) => new Promise( ( resolve ) => {
+
+		let completed = 0;
+		const step = () => { if ( ++ completed >= count ) resolve(); else requestAnimationFrame( step ); };
+		requestAnimationFrame( step );
+
+	} );
+	await waitFrames( 10 );
+	const device = engine.renderer.device;
+	const readChunks = async ( storage ) => {
+
+		const resource = storage.ensure(), bytes = new Uint8Array( storage.byteLength );
+		const chunkBytes = 16 * 1024;
+		for ( let offset = 0; offset < bytes.byteLength; offset += chunkBytes ) {
+
+			const data = await device.readbackBufferAsync( resource, offset,
+				Math.min( chunkBytes, bytes.byteLength - offset ) );
+			bytes.set( data, offset );
+
+		}
+		return bytes;
+
+	};
+	const positionBytes = await readChunks( particles.positionBuffer );
+	const colorBytes = await readChunks( particles.colorBuffer );
+	const positions = new Float32Array( positionBytes.buffer, positionBytes.byteOffset,
+		positionBytes.byteLength / 4 );
+	const colors = new Float32Array( colorBytes.buffer, colorBytes.byteOffset, colorBytes.byteLength / 4 );
+	const dustCount = 2560, camera = engine.camera;
+	const tangent = Math.tan( 23 * Math.PI / 180 );
+	let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, maxY = -Infinity;
+	let centerCount = 0, sideCount = 0, sidePeakSum = 0, maxColorPeak = 0;
+	let within35 = 0, measured = 0, maxPixels = 0;
+	for ( let index = 0; index < dustCount; index ++ ) {
+
+		let cx = 0, cy = 0, cz = 0, peak = 0;
+		const vertices = [];
+		for ( let corner = 0; corner < 6; corner ++ ) {
+
+			const offset = ( index * 6 + corner ) * 4;
+			const x = positions[ offset ], y = positions[ offset + 1 ], z = positions[ offset + 2 ];
+			cx += x; cy += y; cz += z;
+			peak += Math.max( colors[ offset ], colors[ offset + 1 ], colors[ offset + 2 ] );
+			vertices.push( [ x, y, z ] );
+
+		}
+		cx /= 6; cy /= 6; cz /= 6; peak /= 6;
+		minX = Math.min( minX, cx ); maxX = Math.max( maxX, cx );
+		minZ = Math.min( minZ, cz ); maxZ = Math.max( maxZ, cz );
+		maxY = Math.max( maxY, cy ); maxColorPeak = Math.max( maxColorPeak, peak );
+		if ( Math.hypot( cx, cz ) < 4.8 ) centerCount ++;
+		if ( Math.abs( cx ) > 6.5 ) {
+
+			sideCount ++; sidePeakSum += peak;
+
+		}
+		const camDist = Math.hypot( cx - camera.position.x, cy - camera.position.y,
+			cz - camera.position.z );
+		if ( camDist <= 1.5 ) continue;
+		let radius = 0;
+		for ( const vertex of vertices ) radius = Math.max( radius, Math.hypot(
+			vertex[ 0 ] - cx, vertex[ 1 ] - cy, vertex[ 2 ] - cz ) );
+		const halfSize = radius / Math.SQRT2;
+		const pixels = 2 * halfSize / camDist * ( 2160 / ( 2 * tangent ) );
+		if ( pixels <= 3.5 ) within35 ++;
+		maxPixels = Math.max( maxPixels, pixels ); measured ++;
+
+	}
+	const result = { dustCount, minX, maxX, minZ, maxZ, maxY,
+		centerFraction: centerCount / dustCount, sideCount, sideMeanColorPeak: sidePeakSum / sideCount,
+		maxColorPeak, within35Fraction: within35 / measured, maxPixels, measured };
+	result.pass = minX < -12 && maxX > 12 && minZ < -8 && maxZ > 12.5 && maxY > 9.8 &&
+		result.centerFraction < 0.4 && result.sideMeanColorPeak >= 0.14 &&
+		maxColorPeak <= 1.6 && result.within35Fraction >= 0.85 && maxPixels <= 6;
+	return result;
+
+}
+
 async function inspectIntegrity() {
 
 	const engine = window.__chronosEngine, renderer = engine.renderer, device = renderer.device;
@@ -425,6 +506,7 @@ async function inspectIntegrity() {
 		vendorWarmupFrames: Number( device._casimirVendorWarmupFrames || 0 ),
 		atmospherePassType: engine.volumetricAtmospherePass?.type || '',
 		atmosphereParticleCount: engine.atmosphericParticles?.particleCount || 0,
+		recordedPasses: renderer.renderGraph.inspect().lastRecorded.map( ( pass ) => pass.id ),
 		bloomClass: engine.bloomPass?.constructor?.name || '',
 		bloomPoolReady: engine.bloomPass?.pool != null,
 		bloomStats: engine.bloomPass?.getStats?.() || null,
@@ -540,6 +622,7 @@ async function runOpticalReadbacks() {
 		requestAnimationFrame( step );
 
 	} );
+	const nextFrame = () => new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
 	engine.setUpscaler( engine.capabilities.dlss ? 'dlss-quality' : 'taa' );
 	engine.toggleDxr( true ); engine.toggleDof( false );
 	engine.setLightingRegime( 'twilight' ); engine.toneMapPass.setMode( 'aces' );
@@ -547,17 +630,22 @@ async function runOpticalReadbacks() {
 	await waitFrames( 12 );
 	const baseline = await window.__chronosProbe();
 	engine.setDiagnosticRenderPaused( true );
-	const renderStill = ( count = 6 ) => {
+	const renderStill = async ( count = 6 ) => {
 
-		engine.renderDiagnosticStill( count );
+		for ( let index = 0; index < count; index ++ ) {
+
+			engine.renderDiagnosticStill( 1 );
+			await nextFrame();
+
+		}
 
 	};
 	let bloomOff, bloomOn, bloomProbe, preBloomProbe, toneProbe;
 	try {
 
-		engine.toggleBloom( false ); renderStill(); bloomOff = await window.__chronosProbe();
+		engine.toggleBloom( false ); await renderStill(); bloomOff = await window.__chronosProbe();
 		preBloomProbe = await window.__chronosProbe( engine.volumetricAtmospherePass._output );
-		engine.toggleBloom( true ); renderStill(); bloomOn = await window.__chronosProbe();
+		engine.toggleBloom( true ); await renderStill(); bloomOn = await window.__chronosProbe();
 		bloomProbe = await window.__chronosProbe( engine.bloomPass._output );
 		toneProbe = await window.__chronosProbe( engine.toneMapPass._output );
 
@@ -617,7 +705,7 @@ const outputPath = outputArgument?.slice( 9 );
 const bootTimeoutArgument = process.argv.find( ( argument ) => argument.startsWith( '--boot-timeout=' ) );
 const bootTimeout = Math.max( 10000, Number( bootTimeoutArgument?.slice( 15 ) ) || 240000 );
 const report = {
-	task: 'TASK_CHRONOS_V28_CONVERGENCE',
+	task: 'TASK_CHRONOS_V29_FINAL_CLOSURE',
 	startedAt: new Date().toISOString(),
 	gates: {}, pass: false,
 	minidumpsBefore: minidumpCount( path.join( os.homedir(), 'AppData/Local/Casimir/crashes' ) ),
@@ -631,7 +719,7 @@ try {
 	assert.equal( processIds().length, 0, 'owned Casimir process existed before launch' );
 	const web = await staticServer(); server = web.server;
 	const debugPort = await freePort();
-	tempDirectory = fs.mkdtempSync( path.join( os.tmpdir(), 'chronos-v28-final-casimir-' ) );
+	tempDirectory = fs.mkdtempSync( path.join( os.tmpdir(), 'chronos-v29-final-casimir-' ) );
 	child = spawn( executable, [ '--url=about:blank', `--remote-debugging-port=${debugPort}`,
 		`--user-data-dir=${tempDirectory}`, '--window-size=3840,2160',
 		'--disable-background-timer-throttling', '--disable-renderer-backgrounding',
@@ -681,7 +769,15 @@ try {
 	assert.equal( c1.volumetricType, 'HLSLPostPass' );
 	assert.equal( c1.gbufferQueryVariant, 'opaque' );
 	assert.equal( c1.atmospherePassType, 'ChronosVolumetricAtmospherePass' );
-	assert.equal( c1.atmosphereParticleCount, 2560 );
+	assert.equal( c1.atmosphereParticleCount, 3072 );
+	const recorded = c1.recordedPasses;
+	assert.ok( recorded.indexOf( 'TransparentForwardPass' ) < recorded.indexOf( 'ChronosVolumetricAtmosphere' ) &&
+		recorded.indexOf( 'ChronosVolumetricAtmosphere' ) < recorded.indexOf( 'DLSSUpscaler' ) &&
+		recorded.indexOf( 'DLSSUpscaler' ) < recorded.indexOf( 'BloomPass' ) &&
+		recorded.indexOf( 'BloomPass' ) < recorded.indexOf( 'ToneMappingPass' ) &&
+		recorded.indexOf( 'ToneMappingPass' ) < recorded.indexOf( 'OpticalVolumetricGrade' ) &&
+		recorded.indexOf( 'OpticalVolumetricGrade' ) < recorded.indexOf( 'CompositePass' ),
+		`recorded DAG order: ${recorded.join( ' -> ' )}` );
 	c1.lifecycleReadyPass = ! c1.isNvidia ||
 		( c1.dlssSupported && c1.tier === 3 && c1.gbufferQueryVariant === 'opaque' );
 	assert.ok( c1.textureCount > 0 );
@@ -755,9 +851,10 @@ try {
 	const bloomGain = c3.bloomOn.meanLuma - c3.bloomOff.meanLuma;
 	const bloomP99Gain = c3.bloomOn.p99Luma - c3.bloomOff.p99Luma;
 	const bloomCenterGain = c3.bloomOn.centerMeanLuma - c3.bloomOff.centerMeanLuma;
-	assert.ok( bloomGain > 0.0030, `bloom gain ${bloomGain}` );
-	assert.ok( c3.bloomOn.cornerMax <= 1.05 );
-	assert.ok( bloomP99Gain > 0.0010, `bloom p99 gain ${bloomP99Gain}` );
+	assert.ok( bloomGain > 0.0080, `bloom gain ${bloomGain}` );
+	assert.ok( c3.bloomOn.maxChannel <= 1.05 && c3.bloomOn.overflowCount === 0,
+		`final HDR target max=${c3.bloomOn.maxChannel} overflow=${c3.bloomOn.overflowCount}` );
+	assert.ok( bloomP99Gain > 0.0250, `bloom p99 gain ${bloomP99Gain}` );
 	assert.ok( bloomCenterGain > 0.0010, `bloom center gain ${bloomCenterGain}` );
 	const beamCoreDelta = c3.shaftsOn.beamCoreMeanLuma - c3.shaftZero.beamCoreMeanLuma;
 	const sideVaultDelta = c3.shaftsOn.sideVaultMeanLuma - c3.shaftZero.sideVaultMeanLuma;
@@ -780,6 +877,11 @@ try {
 	c3.localBeamContrast = localBeamContrast; c3.beamVsSide = beamVsSide;
 	c3.pitMistDelta = pitDelta; c3.toggleDelta = toggleDelta;
 	c3.pass = true; report.gates.F3 = c3;
+
+	process.stderr.write( '[Chronos live] F3dust room-wide particle buffer gate\n' );
+	const dust = await evaluate( `(${runParticleReadback.toString()})()`, 180000 );
+	report.gates.F3dust = dust;
+	assert.equal( dust.pass, true, JSON.stringify( dust ) );
 
 	process.stderr.write( '[Chronos live] F3b interaction, regimes, and tone curves\n' );
 	const c4 = await evaluate( `(${runPostComparison.toString()})()`, 360000 );

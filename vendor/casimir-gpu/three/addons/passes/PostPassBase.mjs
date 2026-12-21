@@ -46,6 +46,7 @@ export class PostPassBase {
 		this.type = type; this.id = options.id || type; this.name = options.name || this.id;
 		this.renderer = null; this.device = null; this.enabled = options.enabled !== false;
 		this.needsGBuffer = options.needsGBuffer === true; this.dependencies = options.dependencies || [ 'TransparentForwardPass' ];
+		this._explicitDependencies = Array.isArray( options.dependencies ) && options.dependencies.length > 0;
 		this.hlslSource = source || options.hlslSource || PostPassBase.minimalSource();
 		this.entryPoint = options.entryPoint || 'CSMain';
 		this._compute = new ComputePass( { hlslSource: this.hlslSource, entryPoint: this.entryPoint, bindless: true } );
@@ -79,10 +80,21 @@ export class PostPassBase {
 		this.renderer = renderer; this.device = renderer.device;
 		if ( ! this._registered ) {
 
+			const targetRef = options.before || 'CompositePass';
+			if ( ! this._explicitDependencies ) {
+
+				const passes = renderer.renderGraph.passes;
+				const targetIndex = passes.findIndex( ( entry ) => entry.id === targetRef || entry.name === targetRef );
+				const previous = targetIndex > 0 ? passes[ targetIndex - 1 ] : null;
+				if ( previous && previous.id !== 'OpaqueForwardPass' && previous.id !== this.id &&
+					! this.dependencies.includes( previous.id ) ) this.dependencies.push( previous.id );
+
+			}
+
 			const declaration = { id: this.id, name: this.name, pass: this, dependencies: this.dependencies };
 			try {
 
-				renderer.renderGraph.insertPassBefore( options.before || 'CompositePass', declaration );
+				renderer.renderGraph.insertPassBefore( targetRef, declaration );
 
 			} catch ( error ) {
 

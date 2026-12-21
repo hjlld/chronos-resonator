@@ -43,16 +43,17 @@ export class BloomPass {
   radius: number;
   /**
    * Creates the native wrapper and prepares its resource bindings.
-   * @param {{ id?: string; name?: string; enabled?: boolean; threshold?: number; strength?: number; radius?: number }} [options] - Native tuning and limit overrides applied to the call.
+   * @param {{ id?: string; name?: string; enabled?: boolean; threshold?: number; strength?: number; radius?: number; dependencies?: string[] }} [options] - Native tuning and limit overrides applied to the call.
    */
   constructor(options?: { id?: string; name?: string; enabled?: boolean;
-    threshold?: number; strength?: number; radius?: number });
+    threshold?: number; strength?: number; radius?: number; dependencies?: string[] });
   /**
    * Attaches this stage to the render pipeline.
    * @param {NativeRenderer} renderer - Casimir renderer associated with the operation.
+   * @param {{ before?: string }} [options] - Optional insertion target for sequential post chaining.
    * @returns {this} Returns this instance for method chaining.
    */
-  attach(renderer: NativeRenderer): this;
+  attach(renderer: NativeRenderer, options?: { before?: string }): this;
   /**
    * Compiles the shader and pipeline resources required by BloomPass.
    * @param {NativeGpuDevice} device - Native Casimir GPU device that owns and executes the resource.

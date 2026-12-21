@@ -22,6 +22,7 @@ export class BloomPass {
 		this.threshold = Number( options.threshold ?? 1 ); this.strength = Number( options.strength ?? 0.35 );
 		this.radius = Number( options.radius ?? 1 ); this.enabled = options.enabled !== false;
 		this.needsGBuffer = false; this.dependencies = [ 'TransparentForwardPass' ];
+		this._explicitDependencies = Array.isArray( options.dependencies ) && options.dependencies.length > 0;
 		this.device = null; this.renderer = null; this.pool = null; this._pipelines = null;
 		this._output = null; this._resources = null; this._registered = false; this._disposed = false;
 		this.frame = 0;
@@ -30,19 +31,31 @@ export class BloomPass {
 	/**
 		* Registers the bloom chain with a render graph.
 		* @param {Parameters<import('@casimir-gpu/three/addons/passes/BloomPass').BloomPass["attach"]>[0]} renderer - NativeRenderer instance.
+		* @param {Parameters<import('@casimir-gpu/three/addons/passes/BloomPass').BloomPass["attach"]>[1]} [options] - Optional insertion target for sequential post chaining.
 		* @returns {this} This pass.
 		* @throws {TypeError} When the renderer has no graph.
 		*/
-	attach( renderer ) {
+	attach( renderer, options = {} ) {
 
 		if ( ! renderer?.renderGraph ) throw new TypeError( 'attach requires a NativeRenderer' );
 		this.renderer = renderer; this.device = renderer.device;
 		if ( ! this._registered ) {
 
+			const targetRef = options.before || 'CompositePass';
+			if ( ! this._explicitDependencies ) {
+
+				const passes = renderer.renderGraph.passes;
+				const targetIndex = passes.findIndex( ( entry ) => entry.id === targetRef || entry.name === targetRef );
+				const previous = targetIndex > 0 ? passes[ targetIndex - 1 ] : null;
+				if ( previous && previous.id !== 'OpaqueForwardPass' && previous.id !== this.id &&
+					! this.dependencies.includes( previous.id ) ) this.dependencies.push( previous.id );
+
+			}
+
 			const declaration = { id: this.id, name: this.name, pass: this, dependencies: this.dependencies };
 			try {
 
-				renderer.renderGraph.insertPassBefore( 'CompositePass', declaration );
+				renderer.renderGraph.insertPassBefore( targetRef, declaration );
 
 			} catch ( error ) {
 

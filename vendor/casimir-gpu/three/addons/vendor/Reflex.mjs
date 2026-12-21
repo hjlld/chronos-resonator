@@ -10,7 +10,7 @@ export class Reflex {
 
 		this.type = 'Reflex'; this.id = options.id || 'Reflex'; this.name = options.name || this.id;
 		this.mode = options.mode || 'off'; this.renderer = null; this.enabled = options.enabled !== false;
-		this.needsGBuffer = false;
+		this.needsGBuffer = false; this.dependencies = options.dependencies || [ 'TransparentForwardPass' ];
 
 	}
 	/**
@@ -52,12 +52,13 @@ export class Reflex {
 		try {
 
 			renderer.renderGraph.insertPassBefore( 'CompositePass', { id: this.id, name: this.name,
-				pass: this, dependencies: [ 'TransparentForwardPass' ] } );
+				pass: this, dependencies: this.dependencies } );
 
 		} catch ( error ) {
 
 			if ( ! String( error?.message ).includes( 'Unknown RenderGraph pass' ) ) throw error;
-			renderer.renderGraph.addPass( { id: this.id, name: this.name, pass: this } );
+			renderer.renderGraph.addPass( { id: this.id, name: this.name, pass: this,
+				dependencies: this.dependencies } );
 
 		}
 
