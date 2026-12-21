@@ -101,6 +101,7 @@
     .range-val { text-align: right; color: var(--cyan); }
     .locked { color: var(--danger); font-size: 9px; margin-left: 5px; }
     .ok { color: var(--green); }
+    .badge.warning { color: var(--amber); border-color: #ffb65f80; background: #ffb65f14; }
     .notice { margin: 0 0 16px; padding: 9px 11px; border: 1px solid #ffb65f4d; color: #ffd9a8;
       background: #ffb65f0c; }
 
@@ -228,7 +229,7 @@
           <section class="category-panel" data-panel="atmosphere" hidden>
             <div class="setting"><div class="setting-title">Scene Lighting Mood</div><select id="mood-select"><option value="twilight">Twilight Balance</option><option value="forge">Molten Forge</option><option value="cherenkov">Cherenkov Cyan</option></select></div>
             <div class="setting"><div class="setting-title">3D Volumetric Light Shafts<small>Approved multi-level atmosphere remains unchanged.</small></div><button id="volumetric-toggle" class="control-btn" type="button">On</button></div>
-            <div class="setting"><div class="setting-title">Volumetric Shaft Density</div><div class="range-wrap"><input id="shaft-density" type="range" min=".10" max=".80" step=".01" value=".40" /><output id="shaft-density-val" class="range-val">.40</output></div></div>
+            <div class="setting"><div class="setting-title">Volumetric Shaft Density</div><div class="range-wrap"><input id="shaft-density" type="range" min=".10" max=".80" step=".01" value=".48" /><output id="shaft-density-val" class="range-val">.48</output></div></div>
             <div class="setting"><div class="setting-title">Floating Tyndall Dust &amp; Embers<small>Post-upscaler, native 4K HDR, depth occluded.</small></div><button id="dust-toggle" class="control-btn" type="button">On</button></div>
             <div class="setting"><div class="setting-title">Basalt Floor Wetness / Polish</div><div class="range-wrap"><input id="wetness" type="range" min=".05" max=".45" step=".01" value=".15" /><output id="wetness-val" class="range-val">.15</output></div></div>
             <div class="setting"><div class="setting-title">Thin-Film Interference (nm)</div><div class="range-wrap"><input id="film-thickness" type="range" min="380" max="680" step="5" value="520" /><output id="film-val" class="range-val">520</output></div></div>

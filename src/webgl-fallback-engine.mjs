@@ -1131,6 +1131,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		setUpscaler: () => 'native',
 		setFrameGeneration: () => false,
 		toggleReflex: () => false,
+		setReflexMode: () => 'off',
 		toggleDustParticles( force ) {
 
 			roomDust.mesh.visible = typeof force === 'boolean' ? force : ! roomDust.mesh.visible;

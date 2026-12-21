@@ -157,7 +157,7 @@ function bindGameUi( engine ) {
 		setButton( bloom, state.bloomEnabled );
 		setButton( dof, state.dofEnabled );
 		setButton( motion, state.motionBlurEnabled );
-		shaft.value = Number( state.shaftDensity ?? 0.40 ).toFixed( 2 );
+		shaft.value = Number( state.shaftDensity ?? 0.48 ).toFixed( 2 );
 		$('shaft-density-val').textContent = Number( shaft.value ).toFixed( 2 );
 		wetness.value = Number( state.floorWetness ?? 0.15 ).toFixed( 2 );
 		$('wetness-val').textContent = Number( wetness.value ).toFixed( 2 );
@@ -194,7 +194,7 @@ function bindGameUi( engine ) {
 		engine.setFrameGeneration?.( targetFg );
 		if ( caps.reflex && typeof engine.setReflexMode === 'function' ) engine.setReflexMode( 'boost' );
 		engine.toggleVolumetric?.( true );
-		engine.setShaftDensity?.( name === 'performance' ? 0.25 : 0.40 );
+		engine.setShaftDensity?.( name === 'performance' ? 0.25 : 0.48 );
 		engine.toggleDustParticles?.( true );
 		engine.toggleBloom?.( true );
 		engine.setToneMappingMode?.( 'aces' );
@@ -421,11 +421,16 @@ function bindGameUi( engine ) {
 		const telemetry = engine.getTelemetry();
 		const outputFps = Number( telemetry.outputFps || telemetry.fps || 0 );
 		const renderFps = Number( telemetry.renderFps || telemetry.fps || 0 );
-		const fgActive = telemetry.frameGenMode && telemetry.frameGenMode !== 'off';
+		const fgRequested = telemetry.frameGenMode && telemetry.frameGenMode !== 'off';
+		const fgEvaluated = telemetry.fsr3FgEvaluated === true || telemetry.dlssgEvaluated === true;
 		$('perf-output').textContent = outputFps > 0 ? `${outputFps.toFixed( 1 )} FPS` : '-- FPS';
 		$('perf-render').textContent = `Base ${renderFps > 0 ? renderFps.toFixed( 1 ) : '--'} FPS`;
-		$('perf-fg').hidden = ! fgActive;
-		$('perf-fg').textContent = telemetry.frameGenMode === 'dlssg' ? 'DLSS FG' : 'FG 2x';
+		$('perf-fg').hidden = ! fgRequested;
+		$('perf-fg').textContent = fgEvaluated
+			? ( telemetry.frameGenMode === 'dlssg' ? 'DLSS FG' : 'FG 2x' )
+			: 'FG INACTIVE';
+		$('perf-fg').classList.toggle( 'ok', fgEvaluated );
+		$('perf-fg').classList.toggle( 'warning', fgRequested && ! fgEvaluated );
 		$('perf-mode').textContent = ( telemetry.frameGenMode || 'off' ).toUpperCase();
 		$('perf-time').textContent = `${Number( telemetry.cpuMs || 0 ).toFixed( 1 )} / ` +
 			`${telemetry.gpuMs > 0 ? Number( telemetry.gpuMs ).toFixed( 1 ) : '--'} ms`;
