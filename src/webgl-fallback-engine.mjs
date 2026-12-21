@@ -1011,6 +1011,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 			fsr3: false,
 			fsr3FrameGen: false,
 			dlssFrameGen: false,
+			frameGenPresentationSupported: false,
 			reflex: false,
 			nativePhysics: false,
 			physicsThreads: 1,

@@ -62,6 +62,24 @@ export class FrameGeneration {
   constructor(options?: FrameGenerationOptions);
   /** Lists frame-generation modes supported by an adapter. */
   static supportedModes(device: NativeGpuDevice): FrameGenerationMode[];
+  /**
+   * Detects hardware support together with compatible host presentation.
+   * @param device - Native graphics device.
+   * @param client - Public SDK client with host telemetry.
+   * @returns Per-backend and aggregate presentation availability.
+   */
+  static getAvailability(device: NativeGpuDevice, client?: FrameGenerationHostClient): {
+    fsr31: boolean;
+    dlssg: boolean;
+    presentationSupported: boolean;
+  };
+  /**
+   * Reports whether the active canvas can present generated frames.
+   * @param device - Native graphics device.
+   * @param client - Public SDK client with host telemetry.
+   * @returns True for a compatible host swap-chain presentation path.
+   */
+  static isPresentationSupported(device: NativeGpuDevice, client?: FrameGenerationHostClient): boolean;
   /** Binds a renderer and optional public SDK client. */
   attach(renderer: NativeRenderer | null, client?: FrameGenerationHostClient): this;
   /** Applies a validated host frame-generation mode. */

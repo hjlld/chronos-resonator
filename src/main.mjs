@@ -116,10 +116,13 @@ function bindGameUi( engine ) {
 		optionText( upscaler, 'dlss-performance', 'DLSS Performance' );
 	}
 	optionText( frameGen, 'fsr31', caps.fsr3FrameGen
-		? 'FSR 3.1 Frame Gen' : 'FSR 3.1 Frame Gen — Requires Casimir D3D12' );
+		? ( caps.frameGenPresentationSupported ? 'FSR 3.1 Frame Gen'
+			: 'FSR 3.1 Frame Gen — Requires WebGPU SwapChain' )
+		: 'FSR 3.1 Frame Gen — Requires Casimir D3D12' );
 	optionText( frameGen, 'dlssg', caps.dlssFrameGen
 		? 'DLSS Frame Gen' : 'DLSS Frame Gen — Requires RTX 40+' );
-	frameGen.querySelector( '[value="fsr31"]' ).disabled = caps.fsr3FrameGen !== true;
+	frameGen.querySelector( '[value="fsr31"]' ).disabled =
+		caps.fsr3FrameGen !== true || caps.frameGenPresentationSupported !== true;
 	frameGen.querySelector( '[value="dlssg"]' ).disabled = caps.dlssFrameGen !== true;
 	reflex.disabled = caps.reflex !== true;
 	if ( ! caps.reflex ) optionText( reflex, 'boost', 'On + Boost — Requires NVIDIA' );
@@ -128,9 +131,11 @@ function bindGameUi( engine ) {
 	rr.disabled = caps.dlssRr !== true;
 	dof.disabled = ! caps.isNative;
 	motion.disabled = ! caps.isNative;
-	$('fg-status').textContent = caps.fsr3FrameGen
+	$('fg-status').textContent = caps.fsr3FrameGen && caps.frameGenPresentationSupported
 		? 'AMD FidelityFX optical flow + interpolation on GPU.'
-		: 'Requires Casimir D3D12 with FidelityFX Frame Generation.';
+		: ( caps.fsr3FrameGen
+			? 'SwapChain FG requires WebGPU DComp presentation (Native D3D11 canvas interop active).'
+			: 'Requires Casimir D3D12 with FidelityFX Frame Generation.' );
 	$('rr-status').textContent = caps.dlssRr
 		? 'Available with DLSS and active ray tracing.'
 		: 'Requires an NVIDIA RTX adapter with Streamline.';
@@ -190,7 +195,9 @@ function bindGameUi( engine ) {
 			? ( name === 'performance' ? 'dlss-performance' : 'dlss-quality' )
 			: ( name === 'performance' || raster ? 'fsr3-quality' : ( caps.fsr3 ? 'fsr3-quality' : 'native' ) );
 		engine.setUpscaler?.( targetUpscaler );
-		const targetFg = caps.fsr3FrameGen ? 'fsr31' : ( caps.dlssFrameGen ? 'dlssg' : 'off' );
+		const targetFg = caps.frameGenPresentationSupported
+			? ( caps.fsr3FrameGen ? 'fsr31' : ( caps.dlssFrameGen ? 'dlssg' : 'off' ) )
+			: 'off';
 		engine.setFrameGeneration?.( targetFg );
 		if ( caps.reflex && typeof engine.setReflexMode === 'function' ) engine.setReflexMode( 'boost' );
 		engine.toggleVolumetric?.( true );

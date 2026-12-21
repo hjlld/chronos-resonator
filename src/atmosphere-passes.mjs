@@ -109,10 +109,11 @@ const POST_UPSCALER_DUST_HLSL = `
  * before Bloom. It refuses foreground pixels using a conservative sampled
  * G-buffer depth footprint and keeps every mote at a 2.6-4.8 px 4K diameter.
  */
-export class ChronosAtmosphericDustPass extends PostPassBase {
+class LegacyChronosAtmosphericDustPass extends PostPassBase {
 
 	constructor( options = {} ) {
 
+		this.THREE = options.THREE;
 		super( { ...options, needsGBuffer: true }, 'ChronosAtmosphericDustPass',
 			POST_UPSCALER_DUST_HLSL );
 		this.timeSeconds = Number( options.timeSeconds || 0 );
@@ -143,6 +144,225 @@ function d3d12ViewProjection( THREE, camera, target ) {
 
 	}
 	return target.multiply( camera.matrixWorldInverse );
+
+}
+
+const PROJECTED_DUST_VERTEX_HLSL = `
+	cbuffer DustParams : register( b0 ) {
+		float4x4 viewProj;
+		float4 cameraPos;
+		float4 outputSize;
+		uint depthIndex;
+		float reserved0;
+		float reserved1;
+		float reserved2;
+	};
+	struct DIn {
+		float4 center : POSITION;
+		float4 color : COLOR;
+		float2 uv : TEXCOORD0;
+	};
+	struct DOut {
+		float4 position : SV_POSITION;
+		float4 color : COLOR;
+		float2 uv : TEXCOORD0;
+		float particleRevZ : TEXCOORD1;
+		float fade : TEXCOORD2;
+	};
+	DOut VSMain( DIn input ) {
+		DOut output = (DOut)0;
+		float4 clip = mul( viewProj, float4( input.center.xyz, 1.0 ) );
+		if ( clip.w <= 0.25 ) {
+			output.position = float4( 0.0, 0.0, -2.0, 1.0 );
+			return output;
+		}
+		float2 corner = input.uv * 2.0 - 1.0;
+		float pixelScale = max( outputSize.y / 2160.0, 0.5 );
+		float radiusPx = clamp( 250.0 / max( clip.w, 0.25 ), 1.30, 2.40 ) * pixelScale;
+		clip.xy += corner * radiusPx * 2.0 / outputSize.xy * clip.w;
+		output.position = clip;
+		output.color = input.color;
+		output.uv = input.uv;
+		output.particleRevZ = saturate( clip.z / clip.w );
+		float cameraDistance = length( input.center.xyz - cameraPos.xyz );
+		output.fade = saturate( ( cameraDistance - 1.20 ) / 0.60 );
+		return output;
+	}
+`;
+
+const PROJECTED_DUST_PIXEL_HLSL = `
+	cbuffer DustParams : register( b0 ) {
+		float4x4 viewProj;
+		float4 cameraPos;
+		float4 outputSize;
+		uint depthIndex;
+		float reserved0;
+		float reserved1;
+		float reserved2;
+	};
+	struct PIn {
+		float4 position : SV_POSITION;
+		float4 color : COLOR;
+		float2 uv : TEXCOORD0;
+		float particleRevZ : TEXCOORD1;
+		float fade : TEXCOORD2;
+	};
+	float4 PSMain( PIn input ) : SV_TARGET {
+		float2 uv = input.position.xy / outputSize.xy;
+		Texture2D<float> sceneDepth = ResourceDescriptorHeap[NonUniformResourceIndex(depthIndex)];
+		uint width, height;
+		sceneDepth.GetDimensions(width, height);
+		int2 dp = int2(floor(uv * float2(width, height)));
+		int2 hi = int2(width - 1, height - 1);
+		float farSceneRevZ = min(
+			min(sceneDepth.Load(int3(clamp(dp, int2(0,0), hi), 0)),
+				sceneDepth.Load(int3(clamp(dp + int2(1,0), int2(0,0), hi), 0))),
+			min(sceneDepth.Load(int3(clamp(dp + int2(0,1), int2(0,0), hi), 0)),
+				sceneDepth.Load(int3(clamp(dp + int2(1,1), int2(0,0), hi), 0))));
+		float visibility = smoothstep(farSceneRevZ - 0.0008, farSceneRevZ + 0.0002,
+			input.particleRevZ);
+		float2 q = input.uv * 2.0 - 1.0;
+		float core = exp(-dot(q, q) * 3.4);
+		float halo = exp(-dot(q, q) * 1.15);
+		float airy = core * 0.84 + halo * 0.16;
+		return float4(max(input.color.rgb * airy * visibility * input.fade, 0.0), 1.0);
+	}
+`;
+
+/** Adds the computed 3D particles onto the post-upscaler 4K HDR target. */
+export class ChronosAtmosphericDustPass {
+
+	constructor( options = {} ) {
+
+		this.THREE = options.THREE;
+		this.id = options.id || 'ChronosAtmosphericDustPass';
+		this.name = this.id;
+		this.type = 'ChronosAtmosphericDustPass';
+		this.enabled = options.enabled !== false;
+		this.needsGBuffer = true;
+		this.dependencies = options.dependencies || [];
+		this.particles = options.particles;
+		this.renderer = null;
+		this.device = null;
+		this.frame = 0;
+		this._registered = false;
+		this._viewProjection = new this.THREE.Matrix4();
+		this.material = new this.THREE.HLSLMaterial( {
+			name: 'ChronosProjectedDustHLSL',
+			vertexSource: PROJECTED_DUST_VERTEX_HLSL,
+			pixelSource: PROJECTED_DUST_PIXEL_HLSL,
+			transparent: true,
+			depthTest: false,
+			depthWrite: false,
+			side: 2,
+			blending: BlendMode.ADDITIVE,
+			inputStreams: [
+				{ semanticName: 'POSITION', semanticIndex: 0, format: VertexFormat.FLOAT4,
+					inputSlot: 0, alignedByteOffset: 0, stride: 16, stepRate: 0 },
+				{ semanticName: 'COLOR', semanticIndex: 0, format: VertexFormat.FLOAT4,
+					inputSlot: 1, alignedByteOffset: 0, stride: 16, stepRate: 0 },
+				{ semanticName: 'TEXCOORD', semanticIndex: 0, format: VertexFormat.FLOAT2,
+					inputSlot: 2, alignedByteOffset: 0, stride: 8, stepRate: 0 },
+			],
+			uniforms: {
+				viewProj: new this.THREE.Matrix4(),
+				cameraPos: [ 0, 0, 0, 1 ],
+				outputSize: [ 3840, 2160, 0, 0 ],
+				depthIndex: 0,
+				reserved0: 0,
+				reserved1: 0,
+				reserved2: 0,
+			},
+		} );
+
+	}
+
+	attach( renderer, options = {} ) {
+
+		this.renderer = renderer;
+		this.device = renderer.device;
+		if ( ! this._registered ) {
+
+			const target = options.before || 'BloomPass';
+			const passes = renderer.renderGraph.passes;
+			const index = passes.findIndex( ( pass ) => pass.id === target );
+			const previous = index > 0 ? passes[ index - 1 ] : null;
+			if ( previous && ! this.dependencies.includes( previous.id ) ) this.dependencies.push( previous.id );
+			renderer.renderGraph.insertPassBefore( target, {
+				id: this.id, name: this.name, pass: this, dependencies: this.dependencies,
+			} );
+			this._registered = true;
+
+		}
+		return this;
+
+	}
+
+	async compile( device, renderer ) {
+
+		this.device = device;
+		this.renderer = renderer || this.renderer;
+		if ( this.particles?.mesh ) this.renderer?.cache?.getGeometry?.( this.particles.mesh );
+		await this.material.compile( device, this.renderer?.cache || null );
+
+	}
+
+	record( encoder, context ) {
+
+		if ( ! this.enabled || ! this.particles?.mesh ) return;
+		const state = context.renderState;
+		const target = state?.colorTarget;
+		const renderer = context.renderer || this.renderer;
+		const g = context.gBuffer || state?.gBuffer;
+		if ( ! target || ! g?.depth?.handle ) throw new Error( 'ChronosAtmosphericDustPass requires output color and gBuffer.depth' );
+		const width = target.width || renderer.viewport.width;
+		const height = target.height || renderer.viewport.height;
+		d3d12ViewProjection( this.THREE, context.camera, this._viewProjection );
+		const position = context.camera.getWorldPosition( new this.THREE.Vector3() );
+		this.material.setUniform( 'viewProj', this._viewProjection.elements );
+		this.material.setUniform( 'cameraPos', [ position.x, position.y, position.z, 1 ] );
+		this.material.setUniform( 'outputSize', [ width, height, 0, 0 ] );
+		this.material.setUniform( 'depthIndex', this.device.getDescriptorIndex( g.depth, 'srv' ) );
+		this.material.syncUniforms( this.device, renderer.cache );
+		const geometry = renderer.cache.getGeometry( this.particles.mesh );
+		const streams = this.material._compiled.inputStreams;
+		const vertexBuffers = streams.map( ( stream ) => {
+
+			const name = stream.semanticName === 'POSITION' ? 'position'
+				: ( stream.semanticName === 'COLOR' ? 'color' : 'uv' );
+			const view = geometry.attributes.get( name );
+			return { buffer: view.resource, offset: view.offset || 0, stride: view.stride };
+
+		} );
+		encoder.beginRenderPass( { colors: [ { texture: target, loadOp: 'load' } ] } )
+			.setViewportScissor( { x: 0, y: 0, width, height } )
+			.drawIndexed( {
+				pipeline: this.material._compiled.pipeline,
+				vertexBuffers,
+				indexBuffer: geometry.index.resource,
+				indexFormat: geometry.index.format,
+				indexCount: geometry.index.count,
+				cbvHandles: [ this.material._uniformBuffer ],
+			} )
+			.endRenderPass();
+		this.frame ++;
+
+	}
+
+	setEnabled( enabled ) {
+
+		this.enabled = enabled !== false;
+		return this;
+
+	}
+
+	dispose() {
+
+		this.material?.dispose();
+		if ( this._registered ) this.renderer?.renderGraph?.removePass( this.id );
+		this._registered = false;
+
+	}
 
 }
 
@@ -636,9 +856,9 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	};
 	[unroll]
 	for ( uint vertex = 0u; vertex < 6u; vertex ++ ) {
-		float2 c = corner[vertex];
-		float3 world = center + (cameraRight.xyz * c.x + cameraUp.xyz * c.y) * size;
-		positions[base + vertex] = float4(world, 1.0);
+		// Keep the true world-space center. The post-upscaler vertex shader
+		// expands camera-facing corners in clamped output-pixel units.
+		positions[base + vertex] = float4(center, 1.0);
 		colors[base + vertex] = tint;
 	}
 }
@@ -714,6 +934,9 @@ export function createChronosAtmosphericParticles( THREE, device, options = {} )
 	geometry.setAttribute( 'position', positionBuffer.asBufferAttribute( 4, 0, 16 ) );
 	geometry.setAttribute( 'color', colorBuffer.asBufferAttribute( 4, 0, 16 ) );
 	geometry.setAttribute( 'uv', new THREE.BufferAttribute( uvs, 2 ) );
+	const indices = new Uint32Array( vertexCount );
+	for ( let index = 0; index < vertexCount; index ++ ) indices[ index ] = index;
+	geometry.setIndex( new THREE.BufferAttribute( indices, 1 ) );
 	const vertexSource = `
 		cbuffer ParticleDraw : register( b0 ) { float4x4 viewProj; };
 		struct VIn {

@@ -702,8 +702,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		client: sdkClient,
 		autoReflex: true,
 	} ).attach( renderer, sdkClient );
-	const initialFrameGen = fsrFrameGenSupported ? 'fsr31'
-		: ( dlssFrameGenSupported ? 'dlssg' : 'off' );
+	const frameGenPresentationSupported = FrameGeneration.isPresentationSupported( device, sdkClient );
+	const initialFrameGen = frameGenPresentationSupported
+		? ( fsrFrameGenSupported ? 'fsr31' : ( dlssFrameGenSupported ? 'dlssg' : 'off' ) )
+		: 'off';
 	if ( initialFrameGen !== 'off' ) frameGeneration.setMode( initialFrameGen, { reflex: 'boost' } );
 
 	// 9. Upstream HDR Bloom, DoF, Motion Blur, ACES Tone Mapping & reflected-vector HLSL Post
@@ -716,6 +718,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const atmosphericDustPass = new ChronosAtmosphericDustPass( {
 		id: 'ChronosAtmosphericDustPass',
 		enabled: true,
+		THREE,
+		particles: atmosphericParticles,
 	} );
 	const dofPass = new DepthOfFieldPass( {
 		id: 'OpticsDepthOfField',
@@ -1136,6 +1140,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			reflex: reflexSupported,
 			fsr3FrameGen: fsrFrameGenSupported,
 			dlssFrameGen: dlssFrameGenSupported,
+			frameGenPresentationSupported,
 			nativePhysics: physicsFactory.isNative === true,
 			physicsThreads: Number( physicsCaps.maxThreads ?? 1 ),
 			totalTriangles,
@@ -1370,6 +1375,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 			const next = typeof force === 'boolean' ? force : ! atmosphericDustPass.enabled;
 			atmosphericDustPass.setEnabled( next );
+			atmosphericParticles.computePass.enabled = next;
 			return atmosphericDustPass.enabled;
 
 		},

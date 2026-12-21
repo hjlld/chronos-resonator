@@ -43,6 +43,38 @@ export class FrameGeneration {
 	}
 
 	/**
+	 * Detects whether the active presentation path can deliver generated visuals.
+	 * @param {import('@casimir-gpu/gpu').NativeGpuDevice} device - Native graphics device.
+	 * @param {FrameGenerationClient} [client] - Public SDK client with host telemetry.
+	 * @returns {{ fsr31: boolean, dlssg: boolean }} Hardware and presentation availability.
+	 */
+	static getAvailability( device, client = null ) {
+
+		const features = device?.getAdapterInfo?.()?.features || {};
+		const stats = client?.telemetry?.getStats?.() || {};
+		const presentationSupported = Number( stats.isWebGPU || 0 ) === 1 &&
+			String( stats.fallbackReason || '' ) !== 'fg_disabled_canvas_level';
+		return {
+			fsr31: features.fsr3FrameGen === true && presentationSupported,
+			dlssg: features.dlssFrameGen === true && presentationSupported,
+			presentationSupported,
+		};
+
+	}
+
+	/**
+	 * Reports whether the active canvas can present hardware frame generation.
+	 * @param {import('@casimir-gpu/gpu').NativeGpuDevice} device - Native graphics device.
+	 * @param {FrameGenerationClient} [client] - Public SDK client with host telemetry.
+	 * @returns {boolean} True only when the host uses a compatible swap-chain presentation path.
+	 */
+	static isPresentationSupported( device, client = null ) {
+
+		return FrameGeneration.getAvailability( device, client ).presentationSupported;
+
+	}
+
+	/**
 	 * Binds the controller to a renderer and public SDK client.
 	 * @param {import('@casimir-gpu/three').NativeRenderer|null} renderer - Active native renderer.
 	 * @param {FrameGenerationClient} [client] - Public SDK client.
