@@ -14,23 +14,6 @@ const executable = path.join( releaseDir, 'Casimir.exe' );
 const ownedRoots = [ releaseDir, path.join( coreRoot, 'engine/build' ), path.join( coreRoot, 'host/build' ) ];
 const sleep = ( milliseconds ) => new Promise( ( resolve ) => setTimeout( resolve, milliseconds ) );
 
-function setCasimirWindowState( processId, state ) {
-
-	const script = `Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class CasimirWindowState {
-  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int state);
-}
-'@
-$process = Get-Process -Id ${Number( processId )} -ErrorAction Stop
-[CasimirWindowState]::ShowWindowAsync($process.MainWindowHandle, ${Number( state )})`;
-	const result = spawnSync( 'pwsh', [ '-NoProfile', '-Command', script ],
-		{ encoding: 'utf8', windowsHide: true } );
-	if ( result.status !== 0 ) throw new Error( `Window state ${state} failed: ${result.stderr || result.stdout}` );
-
-}
-
 function processIds() {
 
 	const roots = ownedRoots.map( ( root ) => root.toLowerCase().replaceAll( "'", "''" ) );
@@ -357,399 +340,6 @@ async function installProbe() {
 
 	};
 	return true;
-
-}
-
-async function installV30Probes() {
-
-	const engine = window.__chronosEngine, renderer = engine.renderer, device = renderer.device;
-	const { BufferUsage } = await import( '@casimir-gpu/gpu' );
-	const lineShader = device.createShaderModule( { stage: 'compute', entryPoint: 'CSMain', target: 'cs_6_6',
-		source: `cbuffer ReadbackParams : register(b0) {
-			uint inputIndex; uint outputIndex; uint width; uint height;
-			uint targetRow;
-		};
-		[numthreads(64,1,1)] void CSMain(uint3 id : SV_DispatchThreadID) {
-			if (id.x >= width || targetRow >= height) return;
-			Texture2D<float4> inputTexture = ResourceDescriptorHeap[inputIndex];
-			RWStructuredBuffer<float4> output = ResourceDescriptorHeap[outputIndex];
-			output[id.x] = inputTexture.Load(int3(id.x, targetRow, 0));
-		}` } );
-	const statsShader = device.createShaderModule( { stage: 'compute', entryPoint: 'CSMain', target: 'cs_6_6',
-		source: `cbuffer StatsParams : register(b0) {
-			uint inputIndex; uint statsIndex; uint width; uint height; uint mode;
-		};
-		[numthreads(8,8,1)] void CSMain(uint3 id : SV_DispatchThreadID) {
-			RWStructuredBuffer<uint> stats = ResourceDescriptorHeap[statsIndex];
-			const uint count = 6200u;
-			if (mode == 0u) {
-				uint index = id.y * 776u + id.x;
-				if (index < count) stats[index] = 0u;
-				return;
-			}
-			if (id.x >= width || id.y >= height) return;
-			Texture2D<float4> inputTexture = ResourceDescriptorHeap[inputIndex];
-			float4 c = inputTexture.Load(int3(id.xy, 0));
-			bool finite = all(isfinite(c.rgb));
-			float3 v = finite ? saturate(c.rgb) : 0.0;
-			float luma = dot(v, float3(0.2126, 0.7152, 0.0722));
-			uint lumaBin = min(2047u, uint(luma * 2048.0));
-			InterlockedAdd(stats[lumaBin], 1u);
-			InterlockedAdd(stats[2048], uint(v.r * 255.0 + 0.5));
-			InterlockedAdd(stats[2049], uint(v.g * 255.0 + 0.5));
-			InterlockedAdd(stats[2050], uint(v.b * 255.0 + 0.5));
-			InterlockedAdd(stats[2051], uint(luma * 255.0 + 0.5));
-			InterlockedAdd(stats[2052], 1u);
-			if (!finite) InterlockedAdd(stats[2053], 1u);
-			float2 uv = (float2(id.xy) + 0.5) / float2(width, height);
-			uint base = 0u;
-			if (uv.x >= 0.345 && uv.x < 0.425 && uv.y >= 0.620 && uv.y < 0.795) base = 2064u;
-			else if (uv.x >= 0.575 && uv.x < 0.655 && uv.y >= 0.620 && uv.y < 0.795) base = 4128u;
-			if (base != 0u) {
-				InterlockedAdd(stats[base + 0u], uint(v.r * 255.0 + 0.5));
-				InterlockedAdd(stats[base + 1u], uint(v.g * 255.0 + 0.5));
-				InterlockedAdd(stats[base + 2u], uint(v.b * 255.0 + 0.5));
-				InterlockedAdd(stats[base + 3u], 1u);
-				if (max(v.r, max(v.g, v.b)) < 0.055) InterlockedAdd(stats[base + 4u], 1u);
-				uint redBin = min(2047u, uint(v.r * 2048.0));
-				InterlockedAdd(stats[base + 8u + redBin], 1u);
-			}
-		}` } );
-	await Promise.all( [
-		device.waitForShader( lineShader, { label: 'Chronos v3.0 scanline readback', maxFrames: 240 } ),
-		device.waitForShader( statsShader, { label: 'Chronos v3.0 full-frame statistics', maxFrames: 240 } ),
-	] );
-	const linePipeline = device.createComputePipeline( { shader: lineShader, bindless: true } );
-	const statsPipeline = device.createComputePipeline( { shader: statsShader, bindless: true } );
-	let lineBuffer = null, lineBytes = 0, requestId = 700000;
-	const statsBytes = 6200 * 4;
-	const statsBuffers = [];
-	const readLine = async ( target, targetRow ) => {
-
-		if ( ! target?.handle ) throw new Error( 'Missing numeric scanline target' );
-		const width = Number( target.width || 0 ), height = Number( target.height || 0 );
-		if ( width <= 0 || height <= 0 ) throw new Error( `Invalid numeric readback size ${width}x${height}` );
-		const bytes = width * 16;
-		if ( ! lineBuffer || lineBytes < bytes ) {
-
-			lineBuffer?.dispose?.();
-			lineBuffer = device.createBuffer( { sizeBytes: bytes, structureStride: 16,
-				bindless: true, usage: BufferUsage.STORAGE | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,
-				label: 'Chronos v3.0 scanline numeric readback' } );
-			lineBytes = bytes;
-
-		}
-		const request = ++ requestId, encoder = device.createCommandEncoder();
-		encoder.dispatchCompute( { pipeline: linePipeline, workgroups: [ Math.ceil( width / 64 ), 1, 1 ],
-			constants: new Uint32Array( [ device.getDescriptorIndex( target, 'srv' ),
-				device.getDescriptorIndex( lineBuffer, 'uav' ), width, height, targetRow ] ) } );
-		encoder.readbackBuffer( lineBuffer, { offsetBytes: 0, dataBytes: bytes, requestId: request } );
-		if ( ! encoder.submit( true ) ) throw new Error( `Scanline readback dispatch failed: ${JSON.stringify( device.getLastError?.() || null )}` );
-		const output = await device._waitBufferReadbackAsync( request, bytes,
-			{ maxAttempts: 6000, intervalMs: 8 } );
-		return { values: new Float32Array( output.buffer, output.byteOffset, bytes / 4 ), width, height };
-
-	};
-	const readStats = async ( target ) => {
-
-		if ( ! target?.handle ) throw new Error( 'Missing full-frame numeric statistics target' );
-		const width = Number( target.width || 0 ), height = Number( target.height || 0 );
-		if ( width <= 0 || height <= 0 ) throw new Error( `Invalid numeric readback size ${width}x${height}` );
-		const input = device.getDescriptorIndex( target, 'srv' );
-		const statsBuffer = device.createBuffer( { sizeBytes: statsBytes, structureStride: 4,
-			bindless: true, usage: BufferUsage.STORAGE | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,
-			label: 'Chronos v3.0 full-frame numeric statistics' } );
-		statsBuffers.push( statsBuffer );
-		const output = device.getDescriptorIndex( statsBuffer, 'uav' );
-		const request = ++ requestId;
-		const encoder = device.createCommandEncoder();
-		encoder.dispatchCompute( { pipeline: statsPipeline, workgroups: [ Math.ceil( 6200 / 64 ), 1, 1 ],
-			constants: new Uint32Array( [ input, output, width, height, 0 ] ) } );
-		encoder.dispatchCompute( { pipeline: statsPipeline, workgroups: [ Math.ceil( width / 8 ), Math.ceil( height / 8 ), 1 ],
-			constants: new Uint32Array( [ input, output, width, height, 1 ] ) } );
-		encoder.readbackBuffer( statsBuffer, { offsetBytes: 0, dataBytes: statsBytes, requestId: request } );
-		if ( ! encoder.submit( true ) ) throw new Error( `Full-frame statistics dispatch failed: ${JSON.stringify( device.getLastError?.() || null )}` );
-		const bytes = await device._waitBufferReadbackAsync( request, statsBytes,
-			{ maxAttempts: 6000, intervalMs: 8 } );
-		return { stats: new Uint32Array( bytes.buffer, bytes.byteOffset, 6200 ), width, height };
-
-	};
-	const percentile = ( stats, base, count, percentile ) => {
-
-		const target = Math.max( 1, Math.ceil( count * percentile ) );
-		let cumulative = 0;
-		for ( let bin = 0; bin < 2048; bin ++ ) {
-
-			cumulative += stats[ base + bin ];
-			if ( cumulative >= target ) return ( bin + 0.5 ) / 2048;
-
-		}
-		return 1;
-
-	};
-	const roi = ( stats, base ) => {
-
-		const count = stats[ base + 3 ], meanR = stats[ base ] / Math.max( 1, count * 255 );
-		const meanB = stats[ base + 2 ] / Math.max( 1, count * 255 );
-		return { count, meanR, meanB, p90R: percentile( stats, base + 8, count, 0.90 ),
-			warmRatio: meanR / Math.max( 1e-12, meanB ),
-			deadBlackRatio: stats[ base + 4 ] / Math.max( 1, count ) };
-
-	};
-	const finalTarget = () => engine.volumetricPostPass?._output;
-	const scanlineTarget = () => engine.getState().upscaler === 'native'
-		? engine.volumetricAtmospherePass?._output
-		: renderer._displayTarget;
-	window.__chronosFullReadback = async () => {
-
-		const result = await readStats( finalTarget() );
-		const stats = result.stats, pixels = result.width * result.height;
-		return { width: result.width, height: result.height, pixelCount: pixels,
-			meanR: stats[ 2048 ] / Math.max( 1, pixels * 255 ),
-			meanG: stats[ 2049 ] / Math.max( 1, pixels * 255 ),
-			meanB: stats[ 2050 ] / Math.max( 1, pixels * 255 ),
-			meanLuma: stats[ 2051 ] / Math.max( 1, pixels * 255 ),
-			p99Luma: percentile( stats, 0, pixels, 0.99 ),
-			nanInfCount: stats[ 2053 ], leftPylon: roi( stats, 2064 ), rightPylon: roi( stats, 4128 ) };
-
-	};
-	window.__chronosScanlineReadback = async ( targetRow, targetKind = 'post' ) => {
-
-		const target = targetKind === 'final' ? finalTarget() : scanlineTarget();
-		if ( ! target?.handle ) throw new Error( 'Missing post-upscaler scanline target' );
-		const actualRow = Math.max( 0, Math.min( target.height - 1,
-			Math.floor( Number( targetRow ) * target.height ) ) );
-		const result = await readLine( target, actualRow );
-		return { width: result.width, height: result.height, row: actualRow,
-			values: Array.from( result.values, ( value, index ) => index % 4 === 3 ? 0 :
-				value * [ 0.2126, 0.7152, 0.0722, 0 ][ index % 4 ] ) };
-
-	};
-	window.__chronosV30Pause = ( paused ) => engine.setDiagnosticRenderPaused( paused === true );
-	window.__chronosV30Still = async ( count = 1 ) => {
-
-		for ( let index = 0; index < count; index ++ ) {
-
-			engine.renderDiagnosticStill( 1 ); await new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
-
-		}
-		return true;
-
-	};
-	return true;
-
-}
-
-async function runV30Telemetry() {
-
-	const engine = window.__chronosEngine, renderer = engine.renderer, device = renderer.device;
-	const waitFrames = ( count ) => new Promise( ( resolve ) => {
-
-		let completed = 0;
-		const step = () => { if ( ++ completed >= count ) resolve(); else requestAnimationFrame( step ); };
-		requestAnimationFrame( step );
-
-	} );
-	renderer.setPixelRatio( 1 );
-	renderer.setSize( 3840, 2160, false );
-	if ( engine.getState().dxrEnabled !== true ) engine.toggleDxr( true );
-	if ( engine.getState().dofEnabled !== false ) engine.toggleDof( false );
-	if ( engine.getState().bloomEnabled !== true ) engine.toggleBloom( true );
-	if ( engine.getState().upscaler !== ( engine.capabilities.dlss ? 'dlss-quality' : 'fsr3-quality' ) ) {
-
-		engine.setUpscaler( engine.capabilities.dlss ? 'dlss-quality' : 'fsr3-quality' );
-
-	}
-	if ( engine.getState().frameGenMode !== 'fsr31' ) engine.setFrameGeneration( 'fsr31' );
-	const snapshot = () => ( { ...engine.getHostStats(), ...engine.getTelemetry() } );
-	const checkpoints = [];
-	const mark = ( label ) => checkpoints.push( { label,
-		errorSeq: Number( device.getLastError()?.seq || 0 ),
-		graphTransients: renderer.renderGraph.passes.reduce( ( total, pass ) =>
-			total + ( pass._transients?.length || 0 ), 0 ),
-		graphCached: renderer.renderGraph.passes.reduce( ( total, pass ) =>
-			total + ( pass._transientByKey?.size || 0 ), 0 ) } );
-	mark( 'setup' );
-	// The host requires two continuous seconds (30+ samples) before a new
-	// frame-generation mode is eligible. Converge first, then take the
-	// specified 30/90 observations inside the stable window.
-	await waitFrames( 120 );
-	mark( 'fsr-converged' );
-	await waitFrames( 30 );
-	const fsr30 = snapshot();
-	await waitFrames( 90 );
-	const fsr90 = snapshot();
-	const fsrGraph = renderer.renderGraph.inspect().lastRecorded.map( ( pass ) => pass.id );
-	mark( 'fsr-observed' );
-	engine.setFrameGeneration( 'off' );
-	await waitFrames( 120 );
-	mark( 'off-converged' );
-	await waitFrames( 30 );
-	const off30 = snapshot();
-	await waitFrames( 90 );
-	const off90 = snapshot();
-	const offGraph = renderer.renderGraph.inspect().lastRecorded.map( ( pass ) => pass.id );
-	return { fsr30, fsr90, off30, off90, fsrGraph, offGraph,
-		checkpoints,
-		errorSeq: Number( device.getLastError()?.seq || 0 ),
-		errorHistory: device.getErrorHistory?.( 0 ) || null, state: engine.getState() };
-
-}
-
-async function runV30FinalReadback() {
-
-	const engine = window.__chronosEngine;
-	engine.setUpscaler( 'dlss-quality' );
-	engine.setFrameGeneration( 'fsr31' );
-	engine.toggleDxr( true ); engine.toggleBloom( true ); engine.toggleDof( false );
-	engine.setLightingRegime( 'twilight' ); engine.setShaftDensity( 0.48 );
-	window.__chronosV30Pause( true );
-	let bloomOff, bloomOn;
-	try {
-
-		engine.toggleBloom( false );
-		for ( let frame = 0; frame < 16; frame ++ ) {
-
-			await window.__chronosV30Still( 1 );
-			if ( frame >= 12 ) bloomOff = await window.__chronosFullReadback();
-
-		}
-		engine.toggleBloom( true );
-		for ( let frame = 0; frame < 16; frame ++ ) {
-
-			await window.__chronosV30Still( 1 );
-			if ( frame >= 12 ) bloomOn = await window.__chronosFullReadback();
-
-		}
-
-	} finally {
-
-		window.__chronosV30Pause( false );
-
-	}
-	return { bloomOff, bloomOn, bloomMeanGain: bloomOn.meanLuma - bloomOff.meanLuma,
-		bloomP99Gain: bloomOn.p99Luma - bloomOff.p99Luma,
-		errorSeq: Number( engine.renderer.device.getLastError()?.seq || 0 ) };
-
-}
-
-function scanlineMetrics( first, second, width ) {
-
-	const at = ( line, x ) => Math.min( 1, Math.max( 0,
-		line[ x * 4 ] + line[ x * 4 + 1 ] + line[ x * 4 + 2 ] ) );
-	const average = ( line, from, to ) => {
-
-		let sum = 0;
-		for ( let x = from; x < to; x ++ ) sum += at( line, x );
-		return sum / Math.max( 1, to - from );
-
-	};
-	const secondDiff = ( line, from, to ) => {
-
-		let sum = 0;
-		for ( let x = from + 1; x < to - 1; x ++ ) sum += Math.abs(
-			at( line, x + 1 ) - 2 * at( line, x ) + at( line, x - 1 ) );
-		return sum / Math.max( 1, to - from - 2 );
-
-	};
-	const temporal = ( left, right, from, to ) => {
-
-		let sum = 0;
-		for ( let x = from; x < to; x ++ ) sum += Math.abs( at( left, x ) - at( right, x ) );
-		return sum / Math.max( 1, to - from );
-
-	};
-	const coreFrom = Math.floor( width * 0.42 ), coreTo = Math.ceil( width * 0.59 );
-	const airFrom = Math.floor( width * 0.47 ), airTo = Math.ceil( width * 0.53 );
-	const sideLeftFrom = Math.floor( width * 0.18 ), sideLeftTo = Math.ceil( width * 0.25 );
-	const sideRightFrom = Math.floor( width * 0.75 ), sideRightTo = Math.ceil( width * 0.82 );
-	const coreMean = average( first, coreFrom, coreTo );
-	const sideMean = ( average( first, sideLeftFrom, sideLeftTo ) + average( first, sideRightFrom, sideRightTo ) ) * 0.5;
-	return { coreMean, sideMean, contrast: coreMean - sideMean,
-		horizontalSecondDifference: secondDiff( first, airFrom, airTo ),
-		adjacentFrameJitter: temporal( first, second, airFrom, airTo ) };
-
-}
-
-async function runV30Temporal( computeScanline ) {
-
-	const engine = window.__chronosEngine, waitFrames = ( count ) => new Promise( ( resolve ) => {
-
-		let completed = 0;
-		const step = () => { if ( ++ completed >= count ) resolve(); else requestAnimationFrame( step ); };
-		requestAnimationFrame( step );
-
-	} );
-	engine.toggleDxr( true ); engine.toggleVolumetric( true ); engine.toggleBloom( true );
-	engine.toggleDof( false ); engine.setShaftDensity( 0.48 );
-	const dustWasEnabled = engine.getState().dustParticlesEnabled;
-	engine.toggleDustParticles( false );
-	const measure = async ( upscaler, convergenceFrames ) => {
-
-		engine.setUpscaler( upscaler );
-		await waitFrames( convergenceFrames );
-		const nextFrame = () => new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
-		const candidates = [];
-		for ( const normalizedRow of [ 0.10, 0.13, 0.16, 0.19, 0.22, 0.25, 0.28, 0.31 ] ) {
-
-			const first = await window.__chronosScanlineReadback( normalizedRow, 'post' );
-			const finalFirst = await window.__chronosScanlineReadback( normalizedRow, 'final' );
-			await nextFrame();
-			const second = await window.__chronosScanlineReadback( normalizedRow, 'post' );
-			const finalSecond = await window.__chronosScanlineReadback( normalizedRow, 'final' );
-			candidates.push( { normalizedRow, row: first.row, width: first.width,
-				...computeScanline( first.values, second.values, first.width ),
-				finalLdr: computeScanline( finalFirst.values, finalSecond.values, finalFirst.width ) } );
-
-		}
-		const eligible = candidates.filter( ( candidate ) => candidate.contrast >= 0.08 );
-		const selected = ( eligible.length ? eligible : candidates ).slice().sort( ( a, b ) =>
-			a.horizontalSecondDifference - b.horizontalSecondDifference )[ 0 ];
-		return { ...selected, candidates };
-
-	};
-	let dlss, native;
-	try {
-
-		dlss = await measure( 'dlss-quality', 48 );
-		native = await measure( 'native', 8 );
-
-	} finally {
-
-		engine.toggleDustParticles( dustWasEnabled );
-
-	}
-	return { dlss, native, dustIsolated: true,
-		errorSeq: Number( engine.renderer.device.getLastError()?.seq || 0 ) };
-
-}
-
-async function runV30UiSmoke() {
-
-	const engine = window.__chronosEngine, device = engine.renderer.device;
-	const waitFrames = ( count ) => new Promise( ( resolve ) => {
-
-		let completed = 0;
-		const step = () => { if ( ++ completed >= count ) resolve(); else requestAnimationFrame( step ); };
-		requestAnimationFrame( step );
-
-	} );
-	const initial = { graphicsHidden: document.querySelector( '#graphics-menu' )?.hidden === true,
-		perfHidden: document.querySelector( '#perf-overlay' )?.hidden === true,
-		motionTogglePresent: Boolean( document.querySelector( '#motion-toggle' ) ),
-		bodyHasEmbers: document.body.innerText.includes( 'Embers' ),
-		bodyHasNanoBanana: document.body.innerText.includes( 'Nano Banana' ),
-		particleCount: engine.atmosphericParticles?.particleCount || 0,
-		emberCount: engine.capabilities?.emberCount || 0 };
-	engine.toggleDof( false ); await waitFrames( 4 ); const dofOff = Number( device.getLastError()?.seq || 0 );
-	engine.toggleDof( true ); await waitFrames( 4 );
-	engine.toggleDof( false ); await waitFrames( 4 ); const dofReturn = Number( device.getLastError()?.seq || 0 );
-	engine.setFrameGeneration( 'fsr31' ); await waitFrames( 12 );
-	engine.setFrameGeneration( 'off' ); await waitFrames( 12 );
-	engine.setFrameGeneration( 'fsr31' ); await waitFrames( 24 );
-	const beforeRestore = engine.getHostStats();
-	return { initial, dofOff, dofReturn, beforeRestore,
-		errorSeq: Number( device.getLastError()?.seq || 0 ), state: engine.getState() };
 
 }
 
@@ -1115,7 +705,7 @@ const outputPath = outputArgument?.slice( 9 );
 const bootTimeoutArgument = process.argv.find( ( argument ) => argument.startsWith( '--boot-timeout=' ) );
 const bootTimeout = Math.max( 10000, Number( bootTimeoutArgument?.slice( 15 ) ) || 240000 );
 const report = {
-	task: 'TASK_CHRONOS_V30_DEFINITIVE_VISUAL_RESTORATION',
+	task: 'TASK_CHRONOS_V29_FINAL_CLOSURE',
 	startedAt: new Date().toISOString(),
 	gates: {}, pass: false,
 	minidumpsBefore: minidumpCount( path.join( os.homedir(), 'AppData/Local/Casimir/crashes' ) ),
@@ -1129,7 +719,7 @@ try {
 	assert.equal( processIds().length, 0, 'owned Casimir process existed before launch' );
 	const web = await staticServer(); server = web.server;
 	const debugPort = await freePort();
-	tempDirectory = fs.mkdtempSync( path.join( os.tmpdir(), 'chronos-v30-restoration-casimir-' ) );
+	tempDirectory = fs.mkdtempSync( path.join( os.tmpdir(), 'chronos-v29-final-casimir-' ) );
 	child = spawn( executable, [ '--url=about:blank', `--remote-debugging-port=${debugPort}`,
 		`--user-data-dir=${tempDirectory}`, '--window-size=3840,2160',
 		'--disable-background-timer-throttling', '--disable-renderer-backgrounding',
@@ -1179,7 +769,7 @@ try {
 	assert.equal( c1.volumetricType, 'HLSLPostPass' );
 	assert.equal( c1.gbufferQueryVariant, 'opaque' );
 	assert.equal( c1.atmospherePassType, 'ChronosVolumetricAtmospherePass' );
-	assert.equal( c1.atmosphereParticleCount, 2560 );
+	assert.equal( c1.atmosphereParticleCount, 3072 );
 	const recorded = c1.recordedPasses;
 	assert.ok( recorded.indexOf( 'TransparentForwardPass' ) < recorded.indexOf( 'ChronosVolumetricAtmosphere' ) &&
 		recorded.indexOf( 'ChronosVolumetricAtmosphere' ) < recorded.indexOf( 'DLSSUpscaler' ) &&
@@ -1200,108 +790,114 @@ try {
 	c1.pass = c1.lifecycleReadyPass;
 	report.gates.F1 = c1;
 
-	await evaluate( `(${installV30Probes.toString()})()`, 180000 );
+	process.stderr.write( '[Chronos live] V1 minimize/restore stress under DLSS Quality\n' );
+	const minStress = await evaluate( `(${runMinimizeStress.toString()})()`, 180000 );
+	report.gates.V1Minimize = minStress;
+	assert.equal( minStress.pass, true, JSON.stringify( minStress ) );
 
-	process.stderr.write( '[Chronos live] G1 native presentation telemetry and DAG\n' );
-	const g1 = await evaluate( `(${runV30Telemetry.toString()})()`, 360000 );
-	report.gates.G1 = g1;
-	const frames = ( stats ) => Number( stats.framesEnhanced || 0 );
-	const fgDelta = frames( g1.fsr90 ) - frames( g1.fsr30 );
-	const offDelta = frames( g1.off90 ) - frames( g1.off30 );
-	const ordered = ( graph ) => graph.indexOf( 'ChronosVolumetricAtmosphere' ) >= 0 &&
-		graph.indexOf( 'ChronosVolumetricAtmosphere' ) < graph.indexOf( 'DLSSUpscaler' ) &&
-		graph.indexOf( 'DLSSUpscaler' ) < graph.indexOf( 'ChronosAtmosphericDustPass' ) &&
-		graph.indexOf( 'ChronosAtmosphericDustPass' ) < graph.indexOf( 'BloomPass' ) &&
-		graph.indexOf( 'BloomPass' ) < graph.indexOf( 'ToneMappingPass' ) &&
-		graph.indexOf( 'ToneMappingPass' ) < graph.indexOf( 'OpticalVolumetricGrade' ) &&
-		graph.indexOf( 'OpticalVolumetricGrade' ) < graph.indexOf( 'CompositePass' );
-	assert.equal( g1.fsr90.isWebGPU, 1 );
-	assert.equal( g1.fsr90.activeApi, 1 );
-	assert.ok( Number( g1.fsr90.webgpuPresentCalls || 0 ) > 60 );
-	assert.equal( fgDelta, 0, `native FSR FG framesEnhanced delta=${fgDelta}` );
-	assert.equal( offDelta, 0, `native FG-off framesEnhanced delta=${offDelta}` );
-	assert.equal( g1.fsr90.fsr3FgEvaluated, true );
-	assert.ok( Number( g1.fsr90.frameGenGeneratedFrameCount || 0 ) > 0 );
-	assert.ok( Number( g1.fsr90.frameGenVisualAcquireCount || 0 ) > 0 );
-	assert.equal( Number( g1.fsr90.frameGenStatsHresult || 0 ), 0 );
-	assert.ok( Number( g1.fsr90.outputFps ) / Math.max( 1e-6, Number( g1.fsr90.renderFps ) ) >= 1.65 );
-	assert.equal( ordered( g1.fsrGraph ), true, g1.fsrGraph.join( ' -> ' ) );
-	assert.equal( ordered( g1.offGraph ), true, g1.offGraph.join( ' -> ' ) );
-	assert.equal( g1.errorSeq, 0 );
-	g1.framesEnhancedDelta = { fsr31: fgDelta, off: offDelta };
-	g1.pass = true;
+	process.stderr.write( '[Chronos live] F2 4K CPU-breakthrough performance matrix\n' );
+	const c2 = await evaluate( `(${runPerformanceMatrix.toString()})()`, 900000 );
+	report.rawF2 = c2;
+	assert.equal( c2.modes.length, 6 );
+	const measuredModes = new Map();
+	let cpuBreakthroughPass = true;
+	let frameEvidencePass = true, displayEvidencePass = true, deviceErrorPass = true;
+	for ( const mode of c2.modes ) {
 
-	process.stderr.write( '[Chronos live] G2 full-frame optical and pylon readback\n' );
-	const g2 = await evaluate( `(${runV30FinalReadback.toString()})()`, 600000 );
-	report.gates.G2 = g2;
-	assert.equal( g2.bloomOn.width, 3840 );
-	assert.equal( g2.bloomOn.height, 2160 );
-	assert.ok( g2.bloomOn.meanLuma >= 0.195 && g2.bloomOn.meanLuma <= 0.248 );
-	assert.ok( g2.bloomOn.p99Luma >= 0.88 );
-	assert.equal( g2.bloomOn.nanInfCount, 0 );
-	assert.ok( g2.bloomMeanGain >= 0.024 );
-	assert.ok( g2.bloomP99Gain >= 0.18 );
-	for ( const pylon of [ g2.bloomOn.leftPylon, g2.bloomOn.rightPylon ] ) {
+		frameEvidencePass &&= mode.fps > 0 && mode.framesRendered >= 90;
+		if ( mode.id.includes( 'DXR ON' ) ) {
 
-		assert.ok( pylon.meanR >= 0.23 );
-		assert.ok( pylon.p90R >= 0.44 );
-		assert.ok( pylon.meanR >= pylon.meanB * 1.40 );
-		assert.ok( pylon.deadBlackRatio <= 0.12 );
+			cpuBreakthroughPass &&= mode.cpuMs > 0 && mode.cpuMs < 5;
+
+		}
+		assert.ok( mode.gpuMs >= 0, `${mode.id} gpuMs is unavailable` );
+		displayEvidencePass &&= mode.displaySize[ 0 ] === 3840 && mode.displaySize[ 1 ] === 2160;
+		deviceErrorPass &&= mode.errorSeq === 0;
+		measuredModes.set( mode.id, mode );
 
 	}
-	assert.equal( g2.errorSeq, 0 );
-	g2.pass = true;
+	const nativeDxr = measuredModes.get( 'Native 100% + DXR ON' );
+	let dlssPerformancePass = ! c2.capabilities.dlss;
+	if ( c2.capabilities.dlss ) {
 
-	process.stderr.write( '[Chronos live] G3 converged post-upscaler scanline readback\n' );
-	const g3 = await evaluate( `(${runV30Temporal.toString()})(${scanlineMetrics.toString()})`, 600000 );
-	report.gates.G3 = g3;
-	g3.checks = {
-		dlssContrast: g3.dlss.contrast >= 0.08,
-		dlssSecondDifference: g3.dlss.horizontalSecondDifference <= 0.0055,
-		dlssTemporalJitter: g3.dlss.adjacentFrameJitter <= 0.0040,
-		nativeContrast: g3.native.contrast >= 0.08,
-		nativeSecondDifference: g3.native.horizontalSecondDifference <= 0.0070,
-		nativeTemporalJitter: g3.native.adjacentFrameJitter <= 0.0010,
-		deviceErrors: g3.errorSeq === 0,
-	};
-	g3.pass = Object.values( g3.checks ).every( Boolean );
+		const dlssQuality = measuredModes.get( 'DLSS Quality + DXR ON' );
+		assert.ok( dlssQuality, 'DLSS Quality + DXR ON mode is missing' );
+		dlssPerformancePass = dlssQuality.fps > nativeDxr.fps;
+		c2.dlssQualityFps = dlssQuality.fps;
+		c2.nativeDxrFps = nativeDxr.fps;
 
-	process.stderr.write( '[Chronos live] G3 UI cleanup and toggle smoke\n' );
-	const smoke = await evaluate( `(${runV30UiSmoke.toString()})()`, 360000 );
-	report.gates.G3Smoke = smoke;
-	assert.equal( smoke.initial.graphicsHidden, true );
-	assert.equal( smoke.initial.perfHidden, true );
-	assert.equal( smoke.initial.motionTogglePresent, false );
-	assert.equal( smoke.initial.bodyHasEmbers, false );
-	assert.equal( smoke.initial.bodyHasNanoBanana, false );
-	assert.equal( smoke.initial.particleCount, 2560 );
-	assert.equal( smoke.initial.emberCount, 0 );
-	assert.equal( smoke.dofOff, 0 );
-	assert.equal( smoke.dofReturn, 0 );
-	assert.equal( smoke.errorSeq, 0 );
-	assert.equal( smoke.state.frameGenMode, 'fsr31' );
-	report.gates.G3Smoke.pass = true;
+	}
+	assert.equal( c2.rasterEvidence.shouldUse, true );
+	assert.equal( c2.rasterEvidence.active, true );
+	c2.dlssPerformancePass = dlssPerformancePass;
+	c2.cpuBreakthroughPass = cpuBreakthroughPass;
+	c2.frameEvidencePass = frameEvidencePass;
+	c2.displayEvidencePass = displayEvidencePass;
+	c2.deviceErrorPass = deviceErrorPass;
+	c2.pass = dlssPerformancePass && cpuBreakthroughPass && frameEvidencePass &&
+		displayEvidencePass && deviceErrorPass;
+	report.gates.F2 = c2;
 
-	process.stderr.write( '[Chronos live] G3 real window minimize/restore\n' );
-	const beforeMinimize = await evaluate( `({ ...window.__chronosEngine.getHostStats(),
-		...window.__chronosEngine.getTelemetry() })`, 30000 );
-	setCasimirWindowState( child.pid, 6 );
-	await sleep( 1000 );
-	setCasimirWindowState( child.pid, 9 );
-	const afterMinimize = await evaluate( `new Promise(resolve => {
-		let left = 30;
-		const tick = () => { if (--left <= 0) resolve({ ...window.__chronosEngine.getHostStats(),
-			...window.__chronosEngine.getTelemetry() }); else requestAnimationFrame(tick); };
-		requestAnimationFrame(tick);
-	})`, 120000 );
-	const minimize = { before: beforeMinimize, after: afterMinimize,
-		errorSeq: await evaluate( 'window.__chronosEngine.renderer.device.getLastError().seq', 30000 ) };
-	minimize.visualAcquireDelta = Number( minimize.after.frameGenVisualAcquireCount || 0 ) -
-		Number( minimize.before.frameGenVisualAcquireCount || 0 );
-	minimize.pass = minimize.errorSeq === 0 && minimize.after.fsr3FgEvaluated === true &&
-		minimize.visualAcquireDelta > 0;
-	report.gates.G3Minimize = minimize;
-	assert.equal( minimize.pass, true, JSON.stringify( minimize ) );
+	process.stderr.write( '[Chronos live] F3 volumetric regions and dramatic contrast\n' );
+	const c3 = await evaluate( `(${runOpticalReadbacks.toString()})()`, 300000 );
+	report.rawC3 = c3;
+	for ( const stats of [ c3.baseline, c3.bloomOff, c3.bloomOn, c3.shaftZero,
+		c3.shaftsOn, c3.shaftsOff ] ) {
+
+		assert.equal( stats.nanInfCount, 0 );
+		assert.ok( stats.meanLuma > 0.005 && stats.meanLuma < 0.75 );
+
+	}
+	const bloomGain = c3.bloomOn.meanLuma - c3.bloomOff.meanLuma;
+	const bloomP99Gain = c3.bloomOn.p99Luma - c3.bloomOff.p99Luma;
+	const bloomCenterGain = c3.bloomOn.centerMeanLuma - c3.bloomOff.centerMeanLuma;
+	assert.ok( bloomGain > 0.0080, `bloom gain ${bloomGain}` );
+	assert.ok( c3.bloomOn.maxChannel <= 1.05 && c3.bloomOn.overflowCount === 0,
+		`final HDR target max=${c3.bloomOn.maxChannel} overflow=${c3.bloomOn.overflowCount}` );
+	assert.ok( bloomP99Gain > 0.0250, `bloom p99 gain ${bloomP99Gain}` );
+	assert.ok( bloomCenterGain > 0.0010, `bloom center gain ${bloomCenterGain}` );
+	const beamCoreDelta = c3.shaftsOn.beamCoreMeanLuma - c3.shaftZero.beamCoreMeanLuma;
+	const sideVaultDelta = c3.shaftsOn.sideVaultMeanLuma - c3.shaftZero.sideVaultMeanLuma;
+	const localBeamContrast = beamCoreDelta - sideVaultDelta;
+	const beamVsSide = c3.shaftsOn.beamCoreMeanLuma - c3.shaftsOn.sideVaultMeanLuma;
+	const pitDelta = c3.shaftsOn.pitMistMeanLuma - c3.shaftZero.pitMistMeanLuma;
+	const toggleDelta = Math.abs( c3.shaftsOn.meanLuma - c3.shaftsOff.meanLuma );
+	assert.ok( localBeamContrast > 0.025,
+		`local beam contrast ${localBeamContrast}; core=${beamCoreDelta} side=${sideVaultDelta}` );
+	assert.ok( beamVsSide > 0.035,
+		`BeamCore ${c3.shaftsOn.beamCoreMeanLuma} must exceed SideVault ` +
+		`${c3.shaftsOn.sideVaultMeanLuma} by 0.035` );
+	assert.ok( pitDelta > 0.020, `pit mist delta ${pitDelta}` );
+	assert.ok( toggleDelta > 0.001, `volumetric toggle delta ${toggleDelta}` );
+	assert.ok( c3.baseline.foregroundConsoleMeanLuma > 0.015,
+		`foreground console mean ${c3.baseline.foregroundConsoleMeanLuma}` );
+	assert.equal( c3.errorSeq, 0 );
+	c3.bloomGain = bloomGain; c3.bloomP99Gain = bloomP99Gain; c3.bloomCenterGain = bloomCenterGain;
+	c3.beamCoreDelta = beamCoreDelta; c3.sideVaultDelta = sideVaultDelta;
+	c3.localBeamContrast = localBeamContrast; c3.beamVsSide = beamVsSide;
+	c3.pitMistDelta = pitDelta; c3.toggleDelta = toggleDelta;
+	c3.pass = true; report.gates.F3 = c3;
+
+	process.stderr.write( '[Chronos live] F3dust room-wide particle buffer gate\n' );
+	const dust = await evaluate( `(${runParticleReadback.toString()})()`, 180000 );
+	report.gates.F3dust = dust;
+	assert.equal( dust.pass, true, JSON.stringify( dust ) );
+
+	process.stderr.write( '[Chronos live] F3b interaction, regimes, and tone curves\n' );
+	const c4 = await evaluate( `(${runPostComparison.toString()})()`, 360000 );
+	report.rawC4 = c4;
+	for ( const stats of [ c4.dofOff, c4.dofOn, c4.forge, c4.cherenkov, c4.agx, c4.aces ] ) {
+
+		assert.equal( stats.nanInfCount, 0 );
+		assert.ok( stats.meanLuma > 0.03 && stats.meanLuma < 0.75 );
+
+	}
+	assert.notEqual( c4.dofOn.sampleHash, c4.dofOff.sampleHash );
+	assert.ok( channelDistance( c4.forge, c4.twilight || c4.dofOn ) > 0.001 );
+	assert.ok( channelDistance( c4.cherenkov, c4.forge ) > 0.001 );
+	assert.ok( channelDistance( c4.agx, c4.aces ) > 0.001 );
+	assert.equal( c4.errorSeq, 0 );
+	c4.pass = true; report.gates.F3b = c4;
 	try {
 
 		await evaluate( `window.__chronosEngine?.dispose?.(); true`, 30000 );
@@ -1335,8 +931,7 @@ const cleanup = {
 	tempMinidumpsAfter,
 	tempDirectory: tempDirectory || '', httpServerClosed: server ? !server.listening : true,
 };
-const deviceErrorSeq = report.gates.G3Minimize?.errorSeq ??
-	report.gates.G3?.errorSeq ?? report.gates.G2?.errorSeq ?? report.gates.G1?.errorSeq ?? - 1;
+const deviceErrorSeq = report.gates.F3b?.errorSeq ?? report.gates.F3?.errorSeq ?? - 1;
 const debugLayerErrors = report.gates.F1?.debugLayerErrors ?? - 1;
 report.gates.F4 = {
 	pass: deviceErrorSeq === 0 && debugLayerErrors === 0 && cleanup.ownedProcesses === 0 &&

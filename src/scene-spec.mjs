@@ -196,21 +196,6 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		emissiveIntensity: 0.46,
 	} );
 
-	const pylonWarmFrame = new THREE.MeshStandardMaterial( {
-		name: 'PylonWarmTitaniumFramePBR',
-		color: 0xd6a57a,
-		map: textures.titaniumAlbedo,
-		normalMap: textures.titaniumNormal,
-		normalScale: v2( 0.78, 0.78 ),
-		roughnessMap: textures.titaniumRoughness,
-		metalnessMap: textures.titaniumMetalness,
-		roughness: 0.28,
-		metalness: 0.86,
-		emissive: 0x7a2608,
-		emissiveMap: textures.titaniumAlbedo,
-		emissiveIntensity: 0.42,
-	} );
-
 	const cryoSteel = new THREE.MeshStandardMaterial( {
 		name: 'FrostedCryoSteelPBR',
 		color: 0xdce6f0,
@@ -385,7 +370,6 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		forgedBrass,
 		copperCoil,
 		pylonEmitterNozzle,
-		pylonWarmFrame,
 		cryoSteel,
 		yellowCrane,
 		telemetryScreen,
@@ -425,10 +409,6 @@ export function bindChronosAssemblies( assemblies, palette ) {
 		if ( name.includes( 'CopperCoilDrum' ) ) return palette.copperCoil;
 		if ( name.includes( 'PylonLaserEmitterNozzle' ) ||
 			name.includes( 'PylonBrassFlanges' ) ) return palette.pylonEmitterNozzle;
-		if ( name.includes( 'PylonAnchorPedestal' ) ||
-			name.includes( 'PylonArticulatedArm' ) ||
-			name.includes( 'PylonShoulderKnuckle' ) ||
-			name.includes( 'PylonHydraulicPiston' ) ) return palette.pylonWarmFrame;
 		if ( name.includes( 'CryoDewarTank' ) || name.includes( 'CryoRearAccumulator' ) ||
 			name.includes( 'CryoWallHeaderMain' ) ||
 			( name.includes( 'CryoBraidedFloorHose_' ) && Number( name.split( '_' ).pop() ) <= 8 ) ) {
@@ -483,7 +463,7 @@ export function bindChronosAssemblies( assemblies, palette ) {
 		if ( name.includes( 'SkylightDaylightDiffuser' ) ) return palette.skylightDiffuser;
 		if ( name.includes( 'OperatorChairSeat' ) ) return palette.darkUpholstery;
 		if ( name.includes( 'CalibrationMirrorChrome' ) || name.includes( 'InnerAstrolabeChrome' ) ||
-			name.includes( 'OperatorChairStarBase' ) ||
+			name.includes( 'PylonHydraulicPiston' ) || name.includes( 'OperatorChairStarBase' ) ||
 			name.includes( 'OpticalLouverArrays' ) ) {
 
 			return palette.mirrorChrome;

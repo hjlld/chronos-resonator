@@ -718,7 +718,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const bloomPass = new BloomPass( {
 		id: 'BloomPass',
 		threshold: 0.88,
-		strength: 0.65,
+		strength: 0.48,
 		radius: 1.15,
 	} );
 	const atmosphericDustPass = new ChronosAtmosphericDustPass( {
@@ -1266,11 +1266,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 				interpolatedFramesPresented: Number( hostStats.frameGenGeneratedFrameCount || 0 ),
 				dustParticlesEnabled: atmosphericDustPass.enabled,
 			};
-
-		},
-		getHostStats() {
-
-			return sdkClient.telemetry.getStats?.() || {};
 
 		},
 		setPointerNdc( x, y ) {
