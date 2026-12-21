@@ -1556,7 +1556,7 @@ export interface NativeGpuDevice {
    * @param {CanvasTarget | null} canvas - Canvas that receives the native device output.
    * @returns {boolean} Returns true when the native operation accepts the request.
    */
-  bindCanvas(canvas: CanvasTarget | null): boolean;
+  bindCanvas(canvas: CanvasTarget | null, options?: { alpha?: boolean }): boolean;
   /**
    * Advances native canvas composition by one frame.
    * @returns {boolean} Returns true when the native operation accepts the request.
@@ -2816,5 +2816,5 @@ export const NativeGpuDevice: { readonly prototype: NativeGpuDevice };
  * Creates a native GPU device or a safe fallback facade when native execution is unavailable.
  */
 
-export function requestNativeDevice(options?: { canvas?: CanvasTarget | null }): NativeGpuDevice;
+export function requestNativeDevice(options?: { canvas?: CanvasTarget | null, alpha?: boolean }): NativeGpuDevice;
 export default requestNativeDevice;

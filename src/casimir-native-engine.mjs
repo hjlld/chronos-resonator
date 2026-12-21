@@ -702,11 +702,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		client: sdkClient,
 		autoReflex: true,
 	} ).attach( renderer, sdkClient );
-	const frameGenPresentationSupported = FrameGeneration.isPresentationSupported( device, sdkClient );
-	const initialFrameGen = frameGenPresentationSupported
-		? ( fsrFrameGenSupported ? 'fsr31' : ( dlssFrameGenSupported ? 'dlssg' : 'off' ) )
-		: 'off';
-	if ( initialFrameGen !== 'off' ) frameGeneration.setMode( initialFrameGen, { reflex: 'boost' } );
+	let frameGenPresentationSupported = false;
 
 	// 9. Upstream HDR Bloom, DoF, Motion Blur, ACES Tone Mapping & reflected-vector HLSL Post
 	const bloomPass = new BloomPass( {
@@ -773,7 +769,14 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	report( 0.96, 'Finalizing Direct3D 12 RenderGraph & 294-mesh BLAS/TLAS structures...' );
 	await renderer.ready( scene );
+	renderer.render( scene, camera, 0 );
+	device.pumpFrame?.();
 	sdkClient.bindRenderer( renderer );
+	frameGenPresentationSupported = FrameGeneration.isPresentationSupported( device, sdkClient );
+	const initialFrameGen = frameGenPresentationSupported
+		? ( fsrFrameGenSupported ? 'fsr31' : ( dlssFrameGenSupported ? 'dlssg' : 'off' ) )
+		: 'off';
+	if ( initialFrameGen !== 'off' ) frameGeneration.setMode( initialFrameGen, { reflex: 'boost' } );
 
 	// 10. Hardware DXR GpuRaycaster
 	let raycaster = null;
@@ -1251,10 +1254,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 				contacts: contactCount,
 				frameGenMode: frameGeneration.mode,
 				frameGenActive: frameGeneration.mode !== 'off',
-				fsr3FgEvaluated: vendor.fsr3FgEvaluated === true ||
-					frameGenStats.fsr3FgEvaluated,
-				dlssgEvaluated: vendor.dlssgEvaluated === true ||
-					frameGenStats.dlssgEvaluated,
+				fsr3FgEvaluated: frameGenStats.fsr3FgEvaluated === true,
+				dlssgEvaluated: frameGenStats.dlssgEvaluated === true,
 				dlssEvaluated: vendor.dlssSrEvaluated === true,
 				fsr3Evaluated: vendor.fsr3Evaluated === true,
 				reflexEvaluated: Number( vendor.reflexMode || 0 ) > 0,

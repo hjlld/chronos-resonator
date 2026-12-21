@@ -128,7 +128,8 @@ export class PostPassBase {
 		if ( this._output && this._width === width && this._height === height ) return this._output;
 		if ( this._output?.handle ) this.device.destroy( this._output );
 		this._output = this.device.createTexture( { width, height, format: 'rgba16float',
-			usage: TextureUsage.STORAGE | TextureUsage.SAMPLED, bindless: true, label: `${this.name} output` } );
+			usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.STORAGE | TextureUsage.SAMPLED,
+			bindless: true, label: `${this.name} output` } );
 		if ( ! this._output?.handle ) throw new Error( `${this.name} failed to allocate its output` );
 		this._width = width; this._height = height; return this._output;
 

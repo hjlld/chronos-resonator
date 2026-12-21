@@ -30,8 +30,9 @@ export class NativeRenderer {
 	constructor( options = {} ) {
 
 		this.domElement = options.canvas ?? null;
-		this.device = options.device ?? requestNativeDevice( { canvas: this.domElement } );
-		if ( options.device && this.domElement ) this.device.bindCanvas?.( this.domElement );
+		const canvasOptions = { alpha: options.alpha === true };
+		this.device = options.device ?? requestNativeDevice( { canvas: this.domElement, ...canvasOptions } );
+		if ( options.device && this.domElement ) this.device.bindCanvas?.( this.domElement, canvasOptions );
 		this.isNative = this.device?.isNative === true;
 		this.backend = this.device?.backend ?? 'unsupported';
 		this.pixelRatio = Math.max( Number( options.pixelRatio ) || 1, 0.01 );

@@ -7,27 +7,37 @@ import {
 	macroPrelude, packUniforms, selectMaterialCBuffer, waitNextFrame, waitShaderDiagnostic,
 } from './UniformPacker.mjs';
 
-function reflectedCBufferSize( reflection, preferred ) {
+function mergeStageReflections( vertex, fragment, preferred ) {
 
-	const cbuffer = selectMaterialCBuffer( reflection, preferred );
-	if ( ! cbuffer ) return - 1;
-	const reflectedBytes = Number( cbuffer.sizeBytes ) || 0;
-	const variableBytes = ( cbuffer.vars || [] ).reduce( ( total, variable ) =>
-		Math.max( total, Number( variable.startOffset ) + Number( variable.sizeBytes ) ), 0 );
-	return Math.max( reflectedBytes, variableBytes );
+	const vertexCBuffer = selectMaterialCBuffer( vertex, preferred );
+	const fragmentCBuffer = selectMaterialCBuffer( fragment, preferred );
+	const template = fragmentCBuffer || vertexCBuffer;
+	if ( ! template ) return vertex?.cbuffers?.length ? vertex : fragment;
 
-}
+	const variables = new Map();
+	for ( const variable of [ ...( vertexCBuffer?.vars || [] ), ...( fragmentCBuffer?.vars || [] ) ] ) {
 
-function selectStageReflection( vertex, fragment, preferred ) {
+		const current = variables.get( variable.name );
+		if ( ! current || Number( variable.sizeBytes ) > Number( current.sizeBytes ) ) variables.set( variable.name, variable );
 
-	const vertexBytes = reflectedCBufferSize( vertex, preferred );
-	const fragmentBytes = reflectedCBufferSize( fragment, preferred );
-	if ( vertexBytes < 0 ) return fragment;
-	if ( fragmentBytes < 0 ) return vertex;
-	const vertexVariables = selectMaterialCBuffer( vertex, preferred )?.vars?.length || 0;
-	const fragmentVariables = selectMaterialCBuffer( fragment, preferred )?.vars?.length || 0;
-	return fragmentBytes > vertexBytes || fragmentBytes === vertexBytes && fragmentVariables > vertexVariables
-		? fragment : vertex;
+	}
+
+	const vars = [ ...variables.values() ].sort( ( a, b ) =>
+		Number( a.startOffset ) - Number( b.startOffset ) );
+	const variableEnd = vars.reduce( ( maximum, variable ) => Math.max( maximum,
+		Number( variable.startOffset ) + Number( variable.sizeBytes ) ), 0 );
+	const merged = {
+		...template,
+		sizeBytes: Math.max( Number( vertexCBuffer?.sizeBytes ) || 0,
+			Number( fragmentCBuffer?.sizeBytes ) || 0, variableEnd ),
+		vars,
+	};
+	const source = fragment ? fragment : vertex;
+	const cbuffers = [ ...( source?.cbuffers || [] ) ];
+	const index = cbuffers.findIndex( ( cbuffer ) => cbuffer.name === template.name );
+	if ( index >= 0 ) cbuffers[ index ] = merged;
+	else cbuffers.push( merged );
+	return { ...source, cbuffers };
 
 }
 
@@ -148,7 +158,7 @@ export class HLSLMaterial extends Material {
 		await waitShaderDiagnostic( device, fragmentShader, 'HLSLMaterial fragment' );
 		const vertexReflection = device.getShaderReflection( vertexShader );
 		const fragmentReflection = device.getShaderReflection( fragmentShader );
-		const reflection = selectStageReflection( vertexReflection, fragmentReflection, this.cbufferName );
+		const reflection = mergeStageReflections( vertexReflection, fragmentReflection, this.cbufferName );
 		const reflectedInputs = Array.isArray( vertexReflection?.inputs ) && vertexReflection.inputs.length
 			? vertexReflection.inputs : null;
 		const matchedInputStreams = reflectedInputs

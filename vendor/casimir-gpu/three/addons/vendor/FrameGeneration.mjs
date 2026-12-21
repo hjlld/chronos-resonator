@@ -52,7 +52,10 @@ export class FrameGeneration {
 
 		const features = device?.getAdapterInfo?.()?.features || {};
 		const stats = client?.telemetry?.getStats?.() || {};
-		const presentationSupported = Number( stats.isWebGPU || 0 ) === 1 &&
+		const beforeFirstPresent = device?.isNative === true &&
+			Number( stats.framesObserved || 0 ) === 0 &&
+			typeof navigator !== 'undefined' && !! navigator.gpu;
+		const presentationSupported = ( beforeFirstPresent || Number( stats.isWebGPU || 0 ) === 1 ) &&
 			String( stats.fallbackReason || '' ) !== 'fg_disabled_canvas_level';
 		return {
 			fsr31: features.fsr3FrameGen === true && presentationSupported,
@@ -150,12 +153,15 @@ export class FrameGeneration {
 	getStats() {
 
 		const stats = this.client?.telemetry?.getStats?.() || {};
+		const realGpuFrames = Number( stats.frameGenGeneratedFrameCount || 0 ) > 0 &&
+			Number( stats.frameGenStatsHresult || 0 ) === 0;
+		const presented = Number( stats.frameGenVisualAcquireCount || 0 ) > 0 && realGpuFrames;
 		const active = this.mode !== 'off';
 		return {
 			mode: this.mode,
-			active: active && stats.frameGenVisualAcquireCount > 0,
-			fsr3FgEvaluated: this.mode === 'fsr31' && stats.frameGenVisualAcquireCount > 0,
-			dlssgEvaluated: this.mode === 'dlssg' && stats.frameGenVisualAcquireCount > 0,
+			active: active && presented,
+			fsr3FgEvaluated: this.mode === 'fsr31' && presented,
+			dlssgEvaluated: this.mode === 'dlssg' && presented,
 			renderFps: Number( stats.frameGenInputFps || stats.inputFps || 0 ),
 			outputFps: Number( stats.outputFps || 0 ),
 			interpolatedFramesPresented: Number( stats.frameGenGeneratedFrameCount || 0 ),

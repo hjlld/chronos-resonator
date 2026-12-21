@@ -95,6 +95,8 @@ export function requestNativeDevice( options = {} ) {
 	let configuredWidth = 0;
 	let configuredHeight = 0;
 	let configuredRecord = null;
+	let configuredAlpha = false;
+	let canvasAlpha = options.alpha === true;
 
 	const resetConfiguration = () => {
 
@@ -103,6 +105,7 @@ export function requestNativeDevice( options = {} ) {
 		configuredWidth = 0;
 		configuredHeight = 0;
 		configuredRecord = null;
+		configuredAlpha = false;
 
 	};
 
@@ -114,13 +117,13 @@ export function requestNativeDevice( options = {} ) {
 		if ( width <= 0 || height <= 0 ) return false;
 		if ( configuredCanvas === canvas && configuredContext === gpuCtx &&
 			configuredRecord === record && configuredWidth === width &&
-			configuredHeight === height ) return true;
+			configuredHeight === height && configuredAlpha === canvasAlpha ) return true;
 		const usage = ( globalThis.GPUTextureUsage?.RENDER_ATTACHMENT ?? 0x10 ) |
 			( globalThis.GPUTextureUsage?.COPY_DST ?? 0x02 );
 		gpuCtx.configure( {
 			device: record.device,
 			format: record.format,
-			alphaMode: 'premultiplied',
+			alphaMode: canvasAlpha ? 'premultiplied' : 'opaque',
 			usage,
 		} );
 		configuredCanvas = canvas;
@@ -128,6 +131,7 @@ export function requestNativeDevice( options = {} ) {
 		configuredWidth = width;
 		configuredHeight = height;
 		configuredRecord = record;
+		configuredAlpha = canvasAlpha;
 		return true;
 
 	};
@@ -173,11 +177,12 @@ export function requestNativeDevice( options = {} ) {
 
 	};
 
-	const bindCanvas = ( canvas ) => {
+	const bindCanvas = ( canvas, bindOptions = {} ) => {
 
 		if ( ! canvas || typeof canvas.getContext !== 'function' ) return false;
 		const gpuCtx = canvas.getContext( 'webgpu' );
 		boundCanvas = canvas; boundGpuCtx = gpuCtx;
+		canvasAlpha = bindOptions?.alpha === true;
 		resetConfiguration();
 		destroyAuxiliaryCanvas();
 		device.setTargetCanvasSize?.( Math.max( 1, canvas.width || 1 ), Math.max( 1, canvas.height || 1 ) );
@@ -213,10 +218,11 @@ export function requestNativeDevice( options = {} ) {
 		const encoder = sharedWebGpuRecord.device.createCommandEncoder();
 		const pass = encoder.beginRenderPass( { colorAttachments: [ {
 			view: texture.createView(),
-			clearValue: { r: 0, g: 0, b: 0, a: 0 },
-			loadOp: 'clear',
+			loadOp: 'load',
 			storeOp: 'store',
 		} ] } );
+		pass.setViewport( 0, 0, 1, 1, 0, 1 );
+		pass.setScissorRect( 0, 0, 1, 1 );
 		pass.end();
 		sharedWebGpuRecord.device.queue.submit( [ encoder.finish() ] );
 		return true;
@@ -277,7 +283,7 @@ export function requestNativeDevice( options = {} ) {
 	installResourceBindings( device, context );
 	installDeviceBindings( device, context );
 	Object.setPrototypeOf( device, NativeGpuDevice.prototype );
-	if ( options.canvas ) device.bindCanvas( options.canvas );
+	if ( options.canvas ) device.bindCanvas( options.canvas, { alpha: options.alpha === true } );
 	return device;
 
 }
