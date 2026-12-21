@@ -373,6 +373,7 @@ function bindGameUi( engine ) {
 	canvas.addEventListener( 'pointermove', ( event ) => {
 
 		const rect = canvas.getBoundingClientRect();
+		if ( ! rect.width || ! rect.height ) return;
 		engine.setPointerNdc( ( ( event.clientX - rect.left ) / rect.width ) * 2 - 1,
 			1 - ( ( event.clientY - rect.top ) / rect.height ) * 2 );
 		if ( Math.hypot( event.clientX - downX, event.clientY - downY ) > 6 ) moved = true;
@@ -381,8 +382,11 @@ function bindGameUi( engine ) {
 	canvas.addEventListener( 'pointerdown', ( event ) => {
 
 		downX = event.clientX; downY = event.clientY; moved = false;
+		engine.setPointerDragging?.( true );
 
 	} );
+	window.addEventListener( 'pointerup', () => engine.setPointerDragging?.( false ) );
+	window.addEventListener( 'pointercancel', () => engine.setPointerDragging?.( false ) );
 	canvas.addEventListener( 'pointerup', ( event ) => {
 
 		if ( event.button === 0 && ! moved && menu.hidden ) engine.fireAtPointer();

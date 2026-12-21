@@ -527,6 +527,9 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	syncSize();
 
+	// Keep the reticle visible during startup compilation so its geometry and
+	// material pipelines are cached before pointer picking can activate it.
+	reticleMesh.visible = true;
 	try {
 
 		await renderer.ready( scene );
@@ -551,6 +554,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		throw compileErr;
 
 	}
+	reticleMesh.visible = false;
 
 	await new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
 
@@ -786,16 +790,18 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		renderer.updateRayTracingScene( scene );
 		raycaster = new THREE.GpuRaycaster();
+		if ( typeof raycaster._compile === 'function' ) await raycaster._compile( device );
 
 	}
 
 	const pointerNdc = { x: 0, y: 0, active: false };
 	let lastPickHit = null;
 	let pickInFlight = false;
+	let pointerDragging = false;
 
 	const queueGpuPick = () => {
 
-		if ( ! raycaster || ! pointerNdc.active || pickInFlight ) return;
+		if ( ! raycaster || ! pointerNdc.active || pointerDragging || pickInFlight ) return;
 		pickInFlight = true;
 		raycaster.setFromCamera( pointerNdc, camera );
 		raycaster.intersectSceneAsync( renderer, scene ).then( ( hit ) => {
@@ -937,35 +943,32 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const tick = () => {
 
 		if ( ! running ) return;
-		if ( diagnosticRenderPaused ) {
+		try {
 
 			frameId = requestAnimationFrame( tick );
-			return;
+			if ( diagnosticRenderPaused ) return;
+			const hidden = document.hidden || canvas.width < 2 || canvas.height < 2;
+			if ( hidden ) {
 
-		}
-		const hidden = document.hidden || canvas.width < 2 || canvas.height < 2;
-		if ( hidden ) {
+				_wasHidden = true;
+				prevClock = performance.now();
+				return;
 
-			_wasHidden = true;
-			prevClock = performance.now();
-			frameId = requestAnimationFrame( tick );
-			return;
+			}
+			if ( _wasHidden ) {
 
-		}
-		if ( _wasHidden ) {
+				_wasHidden = false;
+				syncSize();
+				dxrHybridPass?.resetHistory();
+				prevClock = performance.now();
 
-			_wasHidden = false;
-			syncSize();
-			dxrHybridPass?.resetHistory();
-			prevClock = performance.now();
+			}
+			const now = performance.now();
+			const dt = Math.min( Math.max( ( now - prevClock ) * 0.001, 1 / 240 ), 1 / 24 );
+			const elapsed = ( now - startClock ) * 0.001;
+			prevClock = now;
 
-		}
-		const now = performance.now();
-		const dt = Math.min( Math.max( ( now - prevClock ) * 0.001, 1 / 240 ), 1 / 24 );
-		const elapsed = ( now - startClock ) * 0.001;
-		prevClock = now;
-
-		const cpuStart = performance.now();
+			const cpuStart = performance.now();
 
 		if ( targetCamPos && targetCamLook ) {
 
@@ -1087,7 +1090,11 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		}
 
-		frameId = requestAnimationFrame( tick );
+		} catch ( err ) {
+
+			console.error( '[Chronos tick]', err );
+
+		}
 
 	};
 
@@ -1273,6 +1280,11 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			pointerNdc.x = x;
 			pointerNdc.y = y;
 			pointerNdc.active = true;
+
+		},
+		setPointerDragging( dragging ) {
+
+			pointerDragging = dragging === true;
 
 		},
 		fireAtPointer() {

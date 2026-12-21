@@ -1112,6 +1112,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 		},
 		setRenderMode: () => 'hybrid',
+		setPointerDragging: () => {},
 		toggleDxr: () => false,
 		toggleGi: () => false,
 		toggleDlssRr: () => false,

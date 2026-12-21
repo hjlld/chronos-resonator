@@ -271,10 +271,10 @@ export class ChronosAtmosphericDustPass {
 
 }
 
-const VOLUMETRIC_ATMOSPHERE_HLSL = `
+const VOLUMETRIC_INTEGRATE_HLSL = `
 cbuffer AtmosphereParams : register( b0 ) {
 	uint4 u0; // inputSrv, outputUav, depthSrv, tlasSrv
-	uint4 u1; // width, height, frameIndex, flags (bit0 = DXR, bit1 = temporal AA)
+	uint4 u1; // halfWidth, halfHeight, frameIndex, flags (bit0 = DXR)
 	float4 cameraPosAndTime;
 	float4 sunDirAndDensity;
 	float4 invCol0;
@@ -342,13 +342,15 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( depth >= 0.99999 ) rayDelta = normalize( rayDelta + float3( 0.0, 1.0e-5, 0.0 ) ) * 32.0;
 	float rayLength = min( max( length( rayDelta ), 0.05 ), 30.0 );
 	float3 rayDir = normalize( rayDelta );
-	bool temporalUpscalerActive = ( u1.w & 2u ) != 0u;
-	uint phaseIdx = temporalUpscalerActive ? ( u1.z % 16u ) : 0u;
-	float noise = frac( 52.9829189 * frac( dot( float2( id.xy ) +
-		float( phaseIdx ) * float2( 5.588238, 3.381966 ),
-		float2( 0.06711056, 0.00583715 ) ) ) );
-	uint stepCount = temporalUpscalerActive ? 16u : 48u;
-	float stepLength = rayLength / float( stepCount );
+	uint h = ( id.x * 1664525u + 1013904223u ) ^ ( id.y * 22695477u + 1u );
+	h ^= h >> 16u;
+	h *= 2246822519u;
+	h ^= h >> 13u;
+	h *= 3266489917u;
+	h ^= h >> 16u;
+	float noise = float( h & 0xffffu ) / 65536.0;
+	const uint STEP_COUNT = 64u;
+	float stepLength = rayLength / 64.0;
 	float startDistance = noise * stepLength;
 	float3 inScatter = 0.0;
 	float transmittance = 1.0;
@@ -358,7 +360,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
 
 	[loop]
-	for ( uint index = 0u; index < stepCount; index ++ ) {
+	for ( uint index = 0u; index < STEP_COUNT; index ++ ) {
 		float distanceAlongRay = startDistance + ( float( index ) + 0.5 ) * stepLength;
 		float3 p = cameraPos + rayDir * distanceAlongRay;
 		float shaftSigma = 0.0;
@@ -434,7 +436,171 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		transmittance *= exp( - sigma * 0.22 * densityControl * stepLength );
 	}
 
-	float3 color = sourceColor.rgb * transmittance + inScatter;
+	if ( any( isnan( inScatter ) ) || any( isinf( inScatter ) ) ) inScatter = 0.0;
+	if ( isnan( transmittance ) || isinf( transmittance ) ) transmittance = 1.0;
+	output[ id.xy ] = float4( max( inScatter, 0.0 ), saturate( transmittance ) );
+}
+`;
+
+const VOLUMETRIC_BLUR_HLSL = `
+cbuffer BlurParams : register( b0 ) {
+	uint4 u0; // sourceSrv, destinationUav, depthSrv, unused
+	uint4 u1; // halfWidth, halfHeight, directionX, directionY
+	float4 cameraPos;
+	float4 invCol0;
+	float4 invCol1;
+	float4 invCol2;
+	float4 invCol3;
+};
+
+float3 ReconstructWorld( float depth, float2 uv ) {
+	float2 ndc = float2( uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0 );
+	float4 w = invCol0 * ndc.x + invCol1 * ndc.y + invCol2 * depth + invCol3;
+	return w.xyz / max( abs( w.w ), 1.0e-6 );
+}
+
+float RayDistance( float depth, float2 uv ) {
+	float3 surface = ReconstructWorld( depth, uv );
+	float3 rayDelta = surface - cameraPos.xyz;
+	if ( depth >= 0.99999 ) {
+		rayDelta = normalize( rayDelta + float3( 0.0, 1.0e-5, 0.0 ) ) * 32.0;
+	}
+	return min( max( length( rayDelta ), 0.05 ), 30.0 );
+}
+
+[numthreads( 8, 8, 1 )]
+void CSMain( uint3 id : SV_DispatchThreadID ) {
+	if ( id.x >= u1.x || id.y >= u1.y ) return;
+	Texture2D<float4> source = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.x ) ];
+	RWTexture2D<float4> destination = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
+	Texture2D<float> depthTexture = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
+	uint depthW = 0u, depthH = 0u;
+	depthTexture.GetDimensions( depthW, depthH );
+	float2 halfSize = float2( u1.x, u1.y );
+	float2 centerUv = ( float2( id.xy ) + 0.5 ) / halfSize;
+	int2 centerDepthPx = clamp( int2( centerUv * float2( depthW, depthH ) ),
+		int2( 0, 0 ), int2( int( depthW ) - 1, int( depthH ) - 1 ) );
+	float centerDepth = depthTexture.Load( int3( centerDepthPx, 0 ) );
+	float centerDist = RayDistance( centerDepth, centerUv );
+	int2 blurDir = int2( int( u1.z ), int( u1.w ) );
+	float3 weightedScatter = 0.0;
+	float weightedTransmittance = 0.0;
+	float totalWeight = 0.0;
+	[unroll]
+	for ( int k = -4; k <= 4; k ++ ) {
+		int2 samplePx = clamp( int2( id.xy ) + blurDir * k,
+			int2( 0, 0 ), int2( int( u1.x ) - 1, int( u1.y ) - 1 ) );
+		float2 sampleUv = ( float2( samplePx ) + 0.5 ) / halfSize;
+		int2 depthPx = clamp( int2( sampleUv * float2( depthW, depthH ) ),
+			int2( 0, 0 ), int2( int( depthW ) - 1, int( depthH ) - 1 ) );
+		float sampleDepth = depthTexture.Load( int3( depthPx, 0 ) );
+		float sampleDist = RayDistance( sampleDepth, sampleUv );
+		float relDiff = abs( sampleDist - centerDist ) / max( centerDist, 0.8 );
+		float wSpatial = exp( -float( k * k ) / ( 2.0 * 2.2 * 2.2 ) );
+		float wDepth = exp( -( relDiff * relDiff ) / ( 0.06 * 0.06 ) );
+		float w = wSpatial * wDepth;
+		float4 value = source.Load( int3( samplePx, 0 ) );
+		weightedScatter += value.rgb * w;
+		weightedTransmittance += value.a * w;
+		totalWeight += w;
+	}
+	float invWeight = 1.0 / max( totalWeight, 1.0e-6 );
+	float3 scatter = weightedScatter * invWeight;
+	float transmittance = saturate( weightedTransmittance * invWeight );
+	if ( any( isnan( scatter ) ) || any( isinf( scatter ) ) ) scatter = 0.0;
+	if ( isnan( transmittance ) || isinf( transmittance ) ) transmittance = 1.0;
+	destination[ id.xy ] = float4( max( scatter, 0.0 ), transmittance );
+}
+`;
+
+const VOLUMETRIC_UPSAMPLE_HLSL = `
+cbuffer UpsampleParams : register( b0 ) {
+	uint4 u0; // sourceColorSrv, filteredSrv, outputUav, depthSrv
+	uint4 u1; // width, height, halfWidth, halfHeight
+	float4 cameraPos;
+	float4 invCol0;
+	float4 invCol1;
+	float4 invCol2;
+	float4 invCol3;
+};
+
+float3 ReconstructWorld( float depth, float2 uv ) {
+	float2 ndc = float2( uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0 );
+	float4 w = invCol0 * ndc.x + invCol1 * ndc.y + invCol2 * depth + invCol3;
+	return w.xyz / max( abs( w.w ), 1.0e-6 );
+}
+
+float RayDistance( float depth, float2 uv ) {
+	float3 surface = ReconstructWorld( depth, uv );
+	float3 rayDelta = surface - cameraPos.xyz;
+	if ( depth >= 0.99999 ) {
+		rayDelta = normalize( rayDelta + float3( 0.0, 1.0e-5, 0.0 ) ) * 32.0;
+	}
+	return min( max( length( rayDelta ), 0.05 ), 30.0 );
+}
+
+[numthreads( 8, 8, 1 )]
+void CSMain( uint3 id : SV_DispatchThreadID ) {
+	if ( id.x >= u1.x || id.y >= u1.y ) return;
+	Texture2D<float4> source = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.x ) ];
+	Texture2D<float4> filtered = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
+	RWTexture2D<float4> output = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
+	Texture2D<float> depthTexture = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
+	float4 sourceColor = source.Load( int3( id.xy, 0 ) );
+	if ( any( isnan( sourceColor ) ) || any( isinf( sourceColor ) ) ) sourceColor = 0.0;
+	float2 uv = ( float2( id.xy ) + 0.5 ) / float2( u1.x, u1.y );
+	uint depthW = 0u, depthH = 0u;
+	depthTexture.GetDimensions( depthW, depthH );
+	int2 depthPx = clamp( int2( uv * float2( depthW, depthH ) ),
+		int2( 0, 0 ), int2( int( depthW ) - 1, int( depthH ) - 1 ) );
+	float centerDepth = depthTexture.Load( int3( depthPx, 0 ) );
+	float centerDist = RayDistance( centerDepth, uv );
+	float2 hCoord = uv * float2( u1.z, u1.w ) - 0.5;
+	int2 base = int2( floor( hCoord ) );
+	float2 f = saturate( hCoord - float2( base ) );
+	float2 offsets[ 4 ] = {
+		float2( 0.0, 0.0 ), float2( 1.0, 0.0 ),
+		float2( 0.0, 1.0 ), float2( 1.0, 1.0 )
+	};
+	float bilinearWeights[ 4 ] = {
+		( 1.0 - f.x ) * ( 1.0 - f.y ), f.x * ( 1.0 - f.y ),
+		( 1.0 - f.x ) * f.y, f.x * f.y
+	};
+	float3 bilateralScatter = 0.0;
+	float bilateralTransmittance = 0.0;
+	float bilateralWeight = 0.0;
+	float3 bilinearScatter = 0.0;
+	float bilinearTransmittance = 0.0;
+	[unroll]
+	for ( uint i = 0u; i < 4u; i ++ ) {
+		int2 samplePx = clamp( base + int2( offsets[ i ] ),
+			int2( 0, 0 ), int2( int( u1.z ) - 1, int( u1.w ) - 1 ) );
+		float2 sampleUv = ( float2( samplePx ) + 0.5 ) / float2( u1.z, u1.w );
+		int2 sampleDepthPx = clamp( int2( sampleUv * float2( depthW, depthH ) ),
+			int2( 0, 0 ), int2( int( depthW ) - 1, int( depthH ) - 1 ) );
+		float sampleDepth = depthTexture.Load( int3( sampleDepthPx, 0 ) );
+		float sampleDist = RayDistance( sampleDepth, sampleUv );
+		float relDiff = abs( sampleDist - centerDist ) / max( centerDist, 0.8 );
+		float wDepth = exp( -( relDiff * relDiff ) / ( 0.05 * 0.05 ) );
+		float wBilinear = bilinearWeights[ i ];
+		float w = wBilinear * wDepth;
+		float4 value = filtered.Load( int3( samplePx, 0 ) );
+		bilateralScatter += value.rgb * w;
+		bilateralTransmittance += value.a * w;
+		bilateralWeight += w;
+		bilinearScatter += value.rgb * wBilinear;
+		bilinearTransmittance += value.a * wBilinear;
+	}
+	float3 filteredScatter = bilateralScatter;
+	float filteredTransmittance = bilateralTransmittance;
+	if ( bilateralWeight < 1.0e-5 ) {
+		filteredScatter = bilinearScatter;
+		filteredTransmittance = bilinearTransmittance;
+	} else {
+		filteredScatter /= bilateralWeight;
+		filteredTransmittance /= bilateralWeight;
+	}
+	float3 color = sourceColor.rgb * filteredTransmittance + filteredScatter;
 	if ( any( isnan( color ) ) || any( isinf( color ) ) ) color = sourceColor.rgb;
 	output[ id.xy ] = float4( max( color, 0.0 ), sourceColor.a );
 }
@@ -460,9 +626,15 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 		_registered: false,
 		_disposed: false,
 		_compute: null,
+		_blurCompute: null,
+		_upsampleCompute: null,
+		_halfPing: null,
+		_halfPong: null,
 		_output: null,
 		_width: 0,
 		_height: 0,
+		_halfW: 0,
+		_halfH: 0,
 		_frame: 0,
 		_vp: new THREE.Matrix4(),
 
@@ -486,16 +658,30 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 		async compile( device, renderer = null ) {
 
-			if ( this._compute && this.device === device ) return;
+			if ( this._compute && this._blurCompute && this._upsampleCompute && this.device === device ) return;
 			this.device = device;
 			this.renderer = renderer || this.renderer;
 			this._compute = new THREE.ComputePass( {
-				name: 'ChronosVolumetricAtmosphereCompute',
-				hlslSource: VOLUMETRIC_ATMOSPHERE_HLSL,
+				name: 'ChronosVolumetricIntegrateHalfCompute',
+				hlslSource: VOLUMETRIC_INTEGRATE_HLSL,
+				entryPoint: 'CSMain',
+				bindless: true,
+			} );
+			this._blurCompute = new THREE.ComputePass( {
+				name: 'ChronosVolumetricBlurCompute',
+				hlslSource: VOLUMETRIC_BLUR_HLSL,
+				entryPoint: 'CSMain',
+				bindless: true,
+			} );
+			this._upsampleCompute = new THREE.ComputePass( {
+				name: 'ChronosVolumetricUpsampleCompositeCompute',
+				hlslSource: VOLUMETRIC_UPSAMPLE_HLSL,
 				entryPoint: 'CSMain',
 				bindless: true,
 			} );
 			await this._compute.compile( device );
+			await this._blurCompute.compile( device );
+			await this._upsampleCompute.compile( device );
 
 		},
 
@@ -509,8 +695,31 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 		_ensureOutput( width, height ) {
 
-			if ( this._output?.handle && this._width === width && this._height === height ) return;
-			if ( this._output?.handle ) this.device.destroy( this._output );
+			const halfW = Math.max( 1, ( width + 1 ) >> 1 );
+			const halfH = Math.max( 1, ( height + 1 ) >> 1 );
+			if ( this._output?.handle && this._halfPing?.handle && this._halfPong?.handle &&
+				this._width === width && this._height === height ) return;
+			for ( const texture of [ this._output, this._halfPing, this._halfPong ] ) {
+
+				if ( texture?.handle ) this.device.destroy( texture );
+
+			}
+			this._halfPing = this.device.createTexture( {
+				width: halfW,
+				height: halfH,
+				format: GpuTextureFormat.RGBA16_FLOAT,
+				usage: TextureUsage.STORAGE | TextureUsage.SAMPLED,
+				bindless: true,
+				label: 'ChronosVolumetricHalfPing',
+			} );
+			this._halfPong = this.device.createTexture( {
+				width: halfW,
+				height: halfH,
+				format: GpuTextureFormat.RGBA16_FLOAT,
+				usage: TextureUsage.STORAGE | TextureUsage.SAMPLED,
+				bindless: true,
+				label: 'ChronosVolumetricHalfPong',
+			} );
 			this._output = this.device.createTexture( {
 				width,
 				height,
@@ -521,12 +730,15 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			} );
 			this._width = width;
 			this._height = height;
+			this._halfW = halfW;
+			this._halfH = halfH;
 
 		},
 
 		record( encoder, context ) {
 
-			if ( ! this.enabled || ! this.needsGBuffer || ! this._compute ) return;
+			if ( ! this.enabled || ! this.needsGBuffer ||
+				! this._compute || ! this._blurCompute || ! this._upsampleCompute ) return;
 			const renderer = context.renderer || this.renderer;
 			const state = context.renderState;
 			const target = state?.colorTarget;
@@ -549,8 +761,8 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 			}
 
-			const constants = new Uint32Array( 40 );
-			const floats = new Float32Array( constants.buffer );
+			const integrateConstants = new Uint32Array( 40 );
+			const integrateFloats = new Float32Array( integrateConstants.buffer );
 			const world = camera?.matrixWorld?.elements;
 			const cameraPos = world
 				? [ world[ 12 ], world[ 13 ], world[ 14 ] ]
@@ -558,7 +770,7 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			const sunLength = Math.hypot( ...this.sunDir ) || 1;
 			if ( camera ) d3d12ViewProjection( THREE, camera, this._vp ).invert();
 			const invVp = camera ? this._vp.elements : renderer.gBufferPipeline?._viewProjectionInverse;
-			if ( invVp ) floats.set( invVp, 16 );
+			if ( invVp ) integrateFloats.set( invVp, 16 );
 			const forge = this.regime === 'forge';
 			const cherenkov = this.regime === 'cherenkov';
 			const sunTint = forge ? [ 1.0, 0.82, 0.58 ] :
@@ -567,37 +779,95 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			const contextTime = Number( this.elapsed ?? context.time ?? context.elapsed ??
 				renderer._currentFrame?.time ?? 0 );
 
-			constants[ 0 ] = device.getDescriptorIndex( target, 'srv' ) >>> 0;
-			constants[ 1 ] = device.getDescriptorIndex( this._output, 'uav' ) >>> 0;
-			constants[ 2 ] = device.getDescriptorIndex( gBuffer.depth, 'srv' ) >>> 0;
-			constants[ 3 ] = tlasSrv;
-			constants[ 4 ] = width >>> 0;
-			constants[ 5 ] = height >>> 0;
-			constants[ 6 ] = this._frame >>> 0;
-			constants[ 7 ] = ( this.dxrEnabled && tlasSrv !== 0 ? 1 : 0 ) |
-				( this.temporalActive ? 2 : 0 );
-			floats[ 8 ] = cameraPos[ 0 ];
-			floats[ 9 ] = cameraPos[ 1 ];
-			floats[ 10 ] = cameraPos[ 2 ];
-			floats[ 11 ] = Number.isFinite( contextTime ) ? contextTime : 0;
-			floats[ 12 ] = this.sunDir[ 0 ] / sunLength;
-			floats[ 13 ] = this.sunDir[ 1 ] / sunLength;
-			floats[ 14 ] = this.sunDir[ 2 ] / sunLength;
-			floats[ 15 ] = this.shaftDensity;
-			floats[ 32 ] = sunTint[ 0 ];
-			floats[ 33 ] = sunTint[ 1 ];
-			floats[ 34 ] = sunTint[ 2 ];
-			floats[ 35 ] = 0.62;
-			floats[ 36 ] = pitTint[ 0 ];
-			floats[ 37 ] = pitTint[ 1 ];
-			floats[ 38 ] = pitTint[ 2 ];
-			floats[ 39 ] = forge ? 1 : 0;
+			const depthSrv = device.getDescriptorIndex( gBuffer.depth, 'srv' ) >>> 0;
+			const halfPingSrv = device.getDescriptorIndex( this._halfPing, 'srv' ) >>> 0;
+			const halfPingUav = device.getDescriptorIndex( this._halfPing, 'uav' ) >>> 0;
+			const halfPongSrv = device.getDescriptorIndex( this._halfPong, 'srv' ) >>> 0;
+			const halfPongUav = device.getDescriptorIndex( this._halfPong, 'uav' ) >>> 0;
+			const makeFilterConstants = ( directionX, directionY ) => {
 
-			const workgroups = [ Math.ceil( width / 8 ), Math.ceil( height / 8 ), 1 ];
+				const values = new Uint32Array( 28 );
+				const bits = new Float32Array( values.buffer );
+				values[ 4 ] = this._halfW >>> 0;
+				values[ 5 ] = this._halfH >>> 0;
+				values[ 6 ] = directionX >>> 0;
+				values[ 7 ] = directionY >>> 0;
+				if ( invVp ) bits.set( invVp, 12 );
+				bits[ 8 ] = cameraPos[ 0 ];
+				bits[ 9 ] = cameraPos[ 1 ];
+				bits[ 10 ] = cameraPos[ 2 ];
+				return { values, bits };
+
+			};
+
+			integrateConstants[ 0 ] = device.getDescriptorIndex( target, 'srv' ) >>> 0;
+			integrateConstants[ 1 ] = halfPingUav;
+			integrateConstants[ 2 ] = depthSrv;
+			integrateConstants[ 3 ] = tlasSrv;
+			integrateConstants[ 4 ] = this._halfW >>> 0;
+			integrateConstants[ 5 ] = this._halfH >>> 0;
+			integrateConstants[ 6 ] = this._frame >>> 0;
+			integrateConstants[ 7 ] = this.dxrEnabled && tlasSrv !== 0 ? 1 : 0;
+			integrateFloats[ 8 ] = cameraPos[ 0 ];
+			integrateFloats[ 9 ] = cameraPos[ 1 ];
+			integrateFloats[ 10 ] = cameraPos[ 2 ];
+			integrateFloats[ 11 ] = Number.isFinite( contextTime ) ? contextTime : 0;
+			integrateFloats[ 12 ] = this.sunDir[ 0 ] / sunLength;
+			integrateFloats[ 13 ] = this.sunDir[ 1 ] / sunLength;
+			integrateFloats[ 14 ] = this.sunDir[ 2 ] / sunLength;
+			integrateFloats[ 15 ] = this.shaftDensity;
+			integrateFloats[ 32 ] = sunTint[ 0 ];
+			integrateFloats[ 33 ] = sunTint[ 1 ];
+			integrateFloats[ 34 ] = sunTint[ 2 ];
+			integrateFloats[ 35 ] = 0.62;
+			integrateFloats[ 36 ] = pitTint[ 0 ];
+			integrateFloats[ 37 ] = pitTint[ 1 ];
+			integrateFloats[ 38 ] = pitTint[ 2 ];
+			integrateFloats[ 39 ] = forge ? 1 : 0;
+
+			const halfWorkgroups = [ Math.ceil( this._halfW / 8 ), Math.ceil( this._halfH / 8 ), 1 ];
 			this._compute.record( encoder, {
-				workgroups,
-				constants,
+				workgroups: halfWorkgroups,
+				constants: integrateConstants,
 			} );
+
+			const horizontal = makeFilterConstants( 1, 0 );
+			horizontal.values[ 0 ] = halfPingSrv;
+			horizontal.values[ 1 ] = halfPongUav;
+			horizontal.values[ 2 ] = depthSrv;
+			this._blurCompute.record( encoder, {
+				workgroups: halfWorkgroups,
+				constants: horizontal.values,
+			} );
+
+			const vertical = makeFilterConstants( 0, 1 );
+			vertical.values[ 0 ] = halfPongSrv;
+			vertical.values[ 1 ] = halfPingUav;
+			vertical.values[ 2 ] = depthSrv;
+			this._blurCompute.record( encoder, {
+				workgroups: halfWorkgroups,
+				constants: vertical.values,
+			} );
+
+			const upsampleConstants = new Uint32Array( 28 );
+			const upsampleFloats = new Float32Array( upsampleConstants.buffer );
+			upsampleConstants[ 0 ] = device.getDescriptorIndex( target, 'srv' ) >>> 0;
+			upsampleConstants[ 1 ] = halfPingSrv;
+			upsampleConstants[ 2 ] = device.getDescriptorIndex( this._output, 'uav' ) >>> 0;
+			upsampleConstants[ 3 ] = depthSrv;
+			upsampleConstants[ 4 ] = width >>> 0;
+			upsampleConstants[ 5 ] = height >>> 0;
+			upsampleConstants[ 6 ] = this._halfW >>> 0;
+			upsampleConstants[ 7 ] = this._halfH >>> 0;
+			upsampleFloats[ 8 ] = cameraPos[ 0 ];
+			upsampleFloats[ 9 ] = cameraPos[ 1 ];
+			upsampleFloats[ 10 ] = cameraPos[ 2 ];
+			if ( invVp ) upsampleFloats.set( invVp, 12 );
+			this._upsampleCompute.record( encoder, {
+				workgroups: [ Math.ceil( width / 8 ), Math.ceil( height / 8 ), 1 ],
+				constants: upsampleConstants,
+			} );
+
 			state.colorTarget = this._output;
 			this._frame ++;
 
@@ -608,9 +878,19 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			if ( this._disposed ) return;
 			this._disposed = true;
 			this._compute?.dispose?.();
-			if ( this._output?.handle ) this.device?.destroy?.( this._output );
+			this._blurCompute?.dispose?.();
+			this._upsampleCompute?.dispose?.();
+			for ( const texture of [ this._output, this._halfPing, this._halfPong ] ) {
+
+				if ( texture?.handle ) this.device?.destroy?.( texture );
+
+			}
 			this._output = null;
+			this._halfPing = null;
+			this._halfPong = null;
 			this._compute = null;
+			this._blurCompute = null;
+			this._upsampleCompute = null;
 			if ( this._registered ) {
 
 				try {

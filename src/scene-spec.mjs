@@ -154,6 +154,21 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		metalness: 0.86,
 	} );
 
+	const pylonFrameTitanium = new THREE.MeshStandardMaterial( {
+		name: 'PylonFrameTitaniumPBR',
+		color: 0xd8dee6,
+		map: textures.titaniumAlbedo,
+		normalMap: textures.titaniumNormal,
+		normalScale: v2( 0.78, 0.78 ),
+		roughnessMap: textures.titaniumRoughness,
+		metalnessMap: textures.titaniumMetalness,
+		roughness: 0.25,
+		metalness: 0.86,
+		emissive: 0x3a1606,
+		emissiveMap: textures.titaniumAlbedo,
+		emissiveIntensity: 0.16,
+	} );
+
 	const forgedBrass = new THREE.MeshStandardMaterial( {
 		name: 'ForgedBrassPBR',
 		color: 0xf4cf8e,
@@ -367,6 +382,7 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		basaltFloor,
 		concreteVault,
 		brushedTitanium,
+		pylonFrameTitanium,
 		forgedBrass,
 		copperCoil,
 		pylonEmitterNozzle,
@@ -406,6 +422,13 @@ export function bindChronosAssemblies( assemblies, palette ) {
 	const matchMaterial = ( name ) => {
 
 		if ( name.includes( 'BasaltInspectionFloor' ) ) return palette.basaltFloor;
+		if ( name.includes( 'PylonAnchorPedestal' ) ||
+			name.includes( 'PylonArticulatedArm' ) ||
+			name.includes( 'PylonShoulderKnuckle' ) ) {
+
+			return palette.pylonFrameTitanium;
+
+		}
 		if ( name.includes( 'CopperCoilDrum' ) ) return palette.copperCoil;
 		if ( name.includes( 'PylonLaserEmitterNozzle' ) ||
 			name.includes( 'PylonBrassFlanges' ) ) return palette.pylonEmitterNozzle;
