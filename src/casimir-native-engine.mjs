@@ -34,7 +34,7 @@ import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { FrameGeneration } from '@casimir-gpu/three/addons/vendor/FrameGeneration.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=3.0.10';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.11';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -43,18 +43,18 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=3.0.10';
+} from './scene-spec.mjs?v=3.0.11';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=3.0.10';
+} from './custom-gpu-passes.mjs?v=3.0.11';
 import {
 	ChronosAtmosphericDustPass,
 	createChronosAtmosphericParticles,
 	createChronosVolumetricAtmospherePass,
-} from './atmosphere-passes.mjs?v=3.0.10';
+} from './atmosphere-passes.mjs?v=3.0.11';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
@@ -884,9 +884,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		? ( fsrFrameGenSupported ? 'fsr31' : ( dlssFrameGenSupported ? 'dlssg' : 'off' ) )
 		: 'off';
 	if ( initialFrameGen !== 'off' ) frameGeneration.setMode( initialFrameGen, { reflex: 'boost' } );
-	await new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
-	device.reconfigureCanvas?.();
-	renderer.render( scene, camera, 0 );
 	createPhysicsWorld();
 	let physicsRecoveryAttempted = false;
 
@@ -1235,6 +1232,15 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	return {
 		tier,
+		refreshPresentationSurface() {
+
+			if ( disposed || ! device?.isNative ) return false;
+			syncSize();
+			const reconfigured = device.reconfigureCanvas?.() === true;
+			if ( reconfigured ) renderer.render( scene, camera, 0 );
+			return reconfigured;
+
+		},
 		get renderer() { return renderer; },
 		get scene() { return scene; },
 		get bloomPass() { return bloomPass; },

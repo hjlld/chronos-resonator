@@ -202,6 +202,7 @@ export function requestNativeDevice( options = {} ) {
 	const reconfigureCanvas = () => {
 
 		if ( ! isNative || ! boundCanvas || ! boundGpuCtx || ! sharedWebGpuRecord ) return false;
+		try { boundGpuCtx.unconfigure?.(); } catch {}
 		resetConfiguration();
 		return configureCanvas( boundCanvas, boundGpuCtx, sharedWebGpuRecord );
 
