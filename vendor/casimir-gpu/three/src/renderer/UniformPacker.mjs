@@ -4,6 +4,7 @@ import { CBufferPacker } from '@casimir-gpu/gpu';
 export function waitNextFrame( device ) {
 
 	if ( Number( device?._presentGeneration || 0 ) === 0 ) device?.pumpFrame?.();
+	else device?.pumpNativeQueue?.();
 	return new Promise( ( resolve ) => typeof requestAnimationFrame === 'function'
 		? requestAnimationFrame( () => resolve() ) : setTimeout( resolve, 0 ) );
 

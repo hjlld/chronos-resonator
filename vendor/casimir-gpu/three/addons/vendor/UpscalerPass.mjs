@@ -75,19 +75,26 @@ export class UpscalerPass {
 	/**
 		* Registers the pass with a renderer and applies its resolution scale.
 		* @param {import('@casimir-gpu/three').NativeRenderer} renderer - NativeRenderer instance.
+		* @param {{ before?: string }} [options] - Insertion target within the render graph.
 		* @returns {this} This pass.
 		* @throws {TypeError} When the renderer is invalid.
 		* @throws {Error} When the required adapter feature is unavailable.
 		*/
-	attach( renderer ) {
+	attach( renderer, options = {} ) {
 
 		if ( ! renderer?.renderGraph || ! renderer.device ) throw new TypeError( 'attach requires a NativeRenderer' );
 		if ( this.renderer && this.renderer !== renderer ) this._restore();
 		this.renderer = renderer;
 		if ( ! this._registered ) {
 
+			const targetRef = options?.before || 'CompositePass';
+			const allPasses = renderer.renderGraph.passes || [];
+			const targetIndex = allPasses.findIndex( ( entry ) =>
+				entry.id === targetRef || entry.name === targetRef );
+			const upstreamPasses = targetIndex >= 0
+				? allPasses.slice( 0, targetIndex ) : allPasses;
 			const dependencies = new Set( this.dependencies );
-			for ( const declaration of renderer.renderGraph.passes || [] ) {
+			for ( const declaration of upstreamPasses ) {
 
 				const pass = declaration.pass;
 				if ( pass === this || declaration.id === this.id ) continue;
@@ -104,7 +111,7 @@ export class UpscalerPass {
 			this.dependencies = [ ...dependencies ];
 			try {
 
-				renderer.renderGraph.insertPassBefore( 'CompositePass', { id: this.id, name: this.name,
+				renderer.renderGraph.insertPassBefore( targetRef, { id: this.id, name: this.name,
 					pass: this, dependencies: this.dependencies } );
 
 			} catch ( error ) {

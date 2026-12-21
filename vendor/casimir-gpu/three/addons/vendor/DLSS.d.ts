@@ -151,7 +151,7 @@ export class DLSS {
    * @param {NativeRenderer} renderer - Casimir renderer associated with the operation.
    * @returns {this} Returns this instance for method chaining.
    */
-  attach(renderer: NativeRenderer): this;
+  attach(renderer: NativeRenderer, options?: { before?: string }): this;
   /**
    * Sets the enabled represented by this DLSS.
    * @param {boolean} enabled - Whether the feature is active.

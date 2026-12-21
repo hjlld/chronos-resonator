@@ -1558,6 +1558,13 @@ export interface NativeGpuDevice {
    */
   bindCanvas(canvas: CanvasTarget | null, options?: { alpha?: boolean }): boolean;
   /**
+   * Reconfigures the bound WebGPU canvas context so Chromium refreshes its
+   * SwapBuffer SharedImagePool after compositor layer attachment or
+   * presentation mode changes.
+   * @returns {boolean} Returns true when the bound canvas was reconfigured.
+   */
+  reconfigureCanvas(): boolean;
+  /**
    * Advances native GPU work without acquiring a WebGPU canvas texture.
    * @returns {boolean} Returns true when the native queue accepts the pump request.
    */

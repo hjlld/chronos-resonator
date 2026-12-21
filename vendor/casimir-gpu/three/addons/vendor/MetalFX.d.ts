@@ -51,7 +51,7 @@ export class MetalFX {
    * @param {NativeRenderer} renderer - Casimir renderer associated with the operation.
    * @returns {this} Returns this instance for method chaining.
    */
-  attach(renderer: NativeRenderer): this;
+  attach(renderer: NativeRenderer, options?: { before?: string }): this;
   /**
    * Compiles the shader and pipeline resources required by MetalFX.
    * @param {NativeGpuDevice} [device] - Native Casimir GPU device that owns and executes the resource.

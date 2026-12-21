@@ -199,6 +199,13 @@ export function requestNativeDevice( options = {} ) {
 		return !! gpuCtx;
 
 	};
+	const reconfigureCanvas = () => {
+
+		if ( ! isNative || ! boundCanvas || ! boundGpuCtx || ! sharedWebGpuRecord ) return false;
+		resetConfiguration();
+		return configureCanvas( boundCanvas, boundGpuCtx, sharedWebGpuRecord );
+
+	};
 
 	const pumpWebGpuCanvas = ( canvas, gpuCtx ) => {
 
@@ -285,6 +292,7 @@ export function requestNativeDevice( options = {} ) {
 		CANVAS_COLOR: raw ? raw.CANVAS_COLOR : CANVAS_COLOR_FALLBACK,
 		CANVAS_DEPTH: raw ? raw.CANVAS_DEPTH : CANVAS_DEPTH_FALLBACK,
 		bindCanvas,
+		reconfigureCanvas,
 		pumpNativeQueue,
 		pumpFrame,
 		whenCanvasReady,

@@ -65,7 +65,14 @@ export class DLSS extends UpscalerPass {
 		let providerResolved = false;
 		for ( let frame = 0; frame < maxFrames; frame ++ ) {
 
-			device.pumpFrame?.();
+			const executed = Number( device.getAdapterInfo?.()?.framesExecuted || 0 );
+			if ( executed === 0 || ( frame % 16 ) === 0 ) {
+				device.pumpFrame?.();
+			} else if ( typeof device.pumpNativeQueue === 'function' ) {
+				device.pumpNativeQueue();
+			} else {
+				device.pumpFrame?.();
+			}
 			device._casimirVendorWarmupFrames = frame + 1;
 			if ( intervalMs > 0 ) await new Promise( ( resolve ) => setTimeout( resolve, intervalMs ) );
 			const info = device.getAdapterInfo?.() || {};

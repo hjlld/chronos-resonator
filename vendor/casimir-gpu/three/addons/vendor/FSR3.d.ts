@@ -122,7 +122,7 @@ export class FSR3 {
    * @param {NativeRenderer} renderer - Casimir renderer associated with the operation.
    * @returns {this} Returns this instance for method chaining.
    */
-  attach(renderer: NativeRenderer): this;
+  attach(renderer: NativeRenderer, options?: { before?: string }): this;
   /**
    * Sets the enabled represented by this FSR3.
    * @param {boolean} enabled - Whether the feature is active.

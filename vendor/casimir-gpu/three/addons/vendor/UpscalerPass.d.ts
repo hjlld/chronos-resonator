@@ -1,4 +1,5 @@
 import type { AdapterInfo, NativeGpuDevice, VendorAdapterInfo } from '@casimir-gpu/gpu';
+import type { NativeRenderer } from '@casimir-gpu/three';
 
 /** Supported temporal reconstruction mode names. */
 export type UpscalerMode = 'dlaa' | 'quality' | 'balanced' | 'performance' | 'native-aa';
@@ -59,4 +60,11 @@ export declare class UpscalerPass {
  * @param {UpscalerPassOptions} [options] - Native tuning and limit overrides applied to the call.
  */
 constructor(options?: UpscalerPassOptions, type?: string);
+/**
+ * Registers the upscaler with the renderer at the requested insertion target.
+ * @param {NativeRenderer} renderer - Native renderer that owns the render graph.
+ * @param {{ before?: string }} [options] - Insertion target within the render graph.
+ * @returns {this} This pass.
+ */
+attach(renderer: NativeRenderer, options?: { before?: string }): this;
 }

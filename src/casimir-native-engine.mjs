@@ -34,7 +34,7 @@ import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { FrameGeneration } from '@casimir-gpu/three/addons/vendor/FrameGeneration.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=3.0.9';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.10';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -43,18 +43,18 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=3.0.9';
+} from './scene-spec.mjs?v=3.0.10';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=3.0.9';
+} from './custom-gpu-passes.mjs?v=3.0.10';
 import {
 	ChronosAtmosphericDustPass,
 	createChronosAtmosphericParticles,
 	createChronosVolumetricAtmospherePass,
-} from './atmosphere-passes.mjs?v=3.0.9';
+} from './atmosphere-passes.mjs?v=3.0.10';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
@@ -859,6 +859,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		if ( typeof raycaster._compile === 'function' ) await raycaster._compile( device );
 
 	}
+	reticleMesh.position.set( 0, - 1000, 0 );
+	reticleMesh.visible = true;
 	await renderer.ready( scene );
 	if ( ! dlssSupported && DLSS.isSupported( device ) ) {
 
@@ -871,6 +873,9 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	}
 	if ( dxrSupported ) renderer.updateRayTracingScene( scene );
+	reticleMesh.visible = false;
+	reticleMesh.position.set( 0, 0, 0 );
+	if ( dxrSupported ) renderer.updateRayTracingScene( scene );
 	renderer.render( scene, camera, 0 );
 	device.pumpFrame?.();
 	sdkClient.bindRenderer( renderer );
@@ -879,6 +884,9 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		? ( fsrFrameGenSupported ? 'fsr31' : ( dlssFrameGenSupported ? 'dlssg' : 'off' ) )
 		: 'off';
 	if ( initialFrameGen !== 'off' ) frameGeneration.setMode( initialFrameGen, { reflex: 'boost' } );
+	await new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
+	device.reconfigureCanvas?.();
+	renderer.render( scene, camera, 0 );
 	createPhysicsWorld();
 	let physicsRecoveryAttempted = false;
 
