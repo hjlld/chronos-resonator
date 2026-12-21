@@ -11,7 +11,9 @@ export const POST_PRELUDE = `
 #define OutputTexture ResolvedOutputTexture
 #define ScreenSize ResolvedScreenSize
 #define PostPixel(p) min((p), ResolvedScreenSize - 1u)
-#define PostLoad(p) ResolvedInputTexture.Load(int3(clamp((p), int2(0, 0), int2(ResolvedScreenSize) - 1), 0))
+float3 SanitizeHdr3(float3 c) { return float3(isfinite(c.r) ? clamp(c.r, 0.0f, 65504.0f) : 0.0f, isfinite(c.g) ? clamp(c.g, 0.0f, 65504.0f) : 0.0f, isfinite(c.b) ? clamp(c.b, 0.0f, 65504.0f) : 0.0f); }
+float4 SanitizeHdr4(float4 s) { return float4(SanitizeHdr3(s.rgb), isfinite(s.a) ? clamp(s.a, 0.0f, 1.0f) : 1.0f); }
+#define PostLoad(p) SanitizeHdr4(ResolvedInputTexture.Load(int3(clamp((p), int2(0, 0), int2(ResolvedScreenSize) - 1), 0)))
 SamplerState CasimirLinearClampSampler : register(s1);
 float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float IgnNoise(float2 pixel) {

@@ -58,7 +58,7 @@ export class DLSS extends UpscalerPass {
 
 		}
 
-		const maxFrames = Math.max( 1, Math.min( 260, Math.floor( Number( options.maxFrames ?? 260 ) || 260 ) ) );
+		const maxFrames = Math.max( 1, Math.min( 600, Math.floor( Number( options.maxFrames ?? 600 ) || 600 ) ) );
 		const intervalMs = Math.max( 0, Number( options.intervalMs ?? 20 ) || 0 );
 		const hardDllError = /no streamline|streamline.*(dll|missing|unavailable)|sl[._-]?dll|dlss.*not found/i;
 		device._casimirVendorWarmupFrames = 0;

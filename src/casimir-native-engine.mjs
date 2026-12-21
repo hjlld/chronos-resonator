@@ -191,6 +191,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	controls.dampingFactor = 0.06;
 	controls.minDistance = 2.4;
 	controls.maxDistance = 20.5;
+	controls.minPolarAngle = 0.08;
 	controls.maxPolarAngle = Math.PI * 0.565;
 	controls.autoRotate = false;
 	controls.autoRotateSpeed = 0.25;
@@ -607,6 +608,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	reticleMesh.visible = false;
 
 	await new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
+	await DLSS.whenReady( device, { maxFrames: 600, intervalMs: 20 } );
 
 	// 6. Inspect Adapter Capabilities: Tier 2 (Casimir Base) vs Tier 3 (Casimir + NVIDIA Streamline)
 	const adapterInfo = device.getAdapterInfo?.() || {};
@@ -615,8 +617,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const isNvidiaAdapter = Number( adapterInfo.vendorId ) === 0x10de ||
 		/nvidia|geforce|rtx|quadro/i.test( String( adapterInfo.deviceName || '' ) );
 	volumetricAtmospherePass.dxrEnabled = dxrSupported;
-	const dlssSupported = DLSS.isSupported( device );
-	const dlssRrSupported = DLSS.isRayReconstructionSupported( device );
+	let dlssSupported = DLSS.isSupported( device );
+	let dlssRrSupported = DLSS.isRayReconstructionSupported( device );
 	const fsr3Supported = FSR3.isSupported( device );
 	const reflexSupported = Reflex.isSupported( device );
 	const fsrFrameGenSupported = features.fsr3FrameGen === true;
@@ -698,7 +700,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	} );
 	taaPass.attach( renderer );
 
-	const dlssPass = dlssSupported
+	let dlssPass = dlssSupported
 		? new DLSS( { id: 'DLSSUpscaler', mode: 'quality', rayReconstruction: false, enabled: false } ).attach( renderer )
 		: null;
 	const fsrPass = fsr3Supported
@@ -858,6 +860,16 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	}
 	await renderer.ready( scene );
+	if ( ! dlssSupported && DLSS.isSupported( device ) ) {
+
+		dlssSupported = true;
+		dlssRrSupported = DLSS.isRayReconstructionSupported( device );
+		dlssPass = new DLSS( { id: 'VendorUpscalerDLSS', mode: 'quality', rayReconstruction: false } )
+			.attach( renderer, { before: 'BloomPass' } );
+		await renderer.ready( scene );
+		setUpscaler( 'dlss-quality' );
+
+	}
 	if ( dxrSupported ) renderer.updateRayTracingScene( scene );
 	renderer.render( scene, camera, 0 );
 	device.pumpFrame?.();

@@ -163,8 +163,7 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   float softKnee = max(asfloat(gParams[4].y), 1.0e-5f);
   for (int i=0;i<13;i++) {
     int2 p = clamp(q + o[i], int2(0, 0), int2(inW, inH) - 1);
-    float3 c = ResolvedInputTexture.Load(int3(p, 0)).rgb;
-    c = all(isfinite(c)) ? max(c, 0.0f) : float3(0.0f, 0.0f, 0.0f);
+    float3 c = SanitizeHdr3(ResolvedInputTexture.Load(int3(p, 0)).rgb);
     float weight = i == 0 ? 1.0f : 0.25f;
     if (threshold > 0.0f) {
       float peak = max(c.r, max(c.g, c.b));
@@ -177,7 +176,7 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
     }
     sum += c * weight;
   }
-  OutputTexture[id.xy] = float4(sum / 4.0, 1.0);
+  OutputTexture[id.xy] = float4(SanitizeHdr3(sum / 4.0f), 1.0f);
 }`;
 
 /**
@@ -196,12 +195,12 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   int2 direction = int2(round(float2(asfloat(gParams[4].x), asfloat(gParams[4].y))));
   int2 p = clamp(int2(id.xy), int2(0, 0), int2(inW, inH) - 1);
   int2 lo = int2(0, 0), hi = int2(inW, inH) - 1;
-  float3 c = ResolvedInputTexture.Load(int3(p, 0)).rgb * 6.0f;
-  c += ResolvedInputTexture.Load(int3(clamp(p + direction, lo, hi), 0)).rgb * 4.0f;
-  c += ResolvedInputTexture.Load(int3(clamp(p - direction, lo, hi), 0)).rgb * 4.0f;
-  c += ResolvedInputTexture.Load(int3(clamp(p + direction * 2, lo, hi), 0)).rgb;
-  c += ResolvedInputTexture.Load(int3(clamp(p - direction * 2, lo, hi), 0)).rgb;
-  OutputTexture[id.xy] = float4(c / 16.0f, 1.0f);
+  float3 c = SanitizeHdr3(ResolvedInputTexture.Load(int3(p, 0)).rgb) * 6.0f;
+  c += SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(p + direction, lo, hi), 0)).rgb) * 4.0f;
+  c += SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(p - direction, lo, hi), 0)).rgb) * 4.0f;
+  c += SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(p + direction * 2, lo, hi), 0)).rgb);
+  c += SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(p - direction * 2, lo, hi), 0)).rgb);
+  OutputTexture[id.xy] = float4(SanitizeHdr3(c / 16.0f), 1.0f);
 }`;
 
 /**
@@ -221,7 +220,7 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
     float2(ScreenSize)), int2(0,0), int2(gParams[2].z, gParams[2].w)-1);
   int2 stepRadius = int2(round(radius), round(radius));
   int2 lowerMax = int2(gParams[2].z, gParams[2].w) - 1;
-  #define LoadLower(offset) ResolvedInputTexture.Load(int3(clamp(q + (offset), int2(0,0), lowerMax),0)).rgb
+  #define LoadLower(offset) SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(q + (offset), int2(0,0), lowerMax),0)).rgb)
   float3 c = LoadLower(int2(0,0)) * 4.0;
   c += LoadLower(int2(-stepRadius.x,0)) * 2.0;
   c += LoadLower(int2(stepRadius.x,0)) * 2.0;
@@ -232,10 +231,10 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   c += LoadLower(int2(-stepRadius.x,stepRadius.y));
   c += LoadLower(int2(stepRadius.x,stepRadius.y));
   #undef LoadLower
-  float3 previousHighResMip = AccumTexture.Load(int3(id.xy,0)).rgb;
+  float3 previousHighResMip = SanitizeHdr3(AccumTexture.Load(int3(id.xy,0)).rgb);
   float3 tentUpsampled = c / 16.0;
-  OutputTexture[id.xy] = float4(previousHighResMip +
-    tentUpsampled * max(asfloat(gParams[4].y), 0.0), 1.0);
+  OutputTexture[id.xy] = float4(SanitizeHdr3(previousHighResMip +
+    tentUpsampled * max(asfloat(gParams[4].y), 0.0)), 1.0);
 }`;
 
 /**
@@ -250,10 +249,11 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   RWTexture2D<float4> ResolvedOutputTexture = ResourceDescriptorHeap[gParams[0].y];
   Texture2D<float4> EffectTexture = ResourceDescriptorHeap[gParams[1].z];
   if (any(id.xy >= ScreenSize)) return;
-  float3 source = PostLoad(int2(id.xy)).rgb;
+  float3 source = SanitizeHdr3(PostLoad(int2(id.xy)).rgb);
   float2 uv = (float2(id.xy) + 0.5) / float2(ScreenSize);
-  float3 glow = EffectTexture.SampleLevel(CasimirLinearClampSampler, uv, 0).rgb;
-  OutputTexture[id.xy] = float4(source + glow * max(asfloat(gParams[4].x),0.0), 1.0);
+  float3 glow = SanitizeHdr3(EffectTexture.SampleLevel(CasimirLinearClampSampler, uv, 0).rgb);
+  OutputTexture[id.xy] = float4(SanitizeHdr3(source +
+    glow * max(asfloat(gParams[4].x),0.0)), 1.0);
 }`;
 
 /**
@@ -385,6 +385,7 @@ float3 MapReinhard(float3 x) { return x/(1.0+x); }
   float3 c=max(PostLoad(int2(id.xy)).rgb,0.0);
   float exposure=asfloat(gParams[4].x);
   if(gParams[2].x!=0u)exposure=max(ExposureBuffer[0],1.0e-5);
+  if(!isfinite(exposure)||exposure<=0.0f)exposure=1.0f;
   uint mode=gParams[4].y; float3 mapped=c;
   if(mode==0)mapped=MapAces(c*exposure);
   else if(mode==1)mapped=MapAgX(c*exposure);

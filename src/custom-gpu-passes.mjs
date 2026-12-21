@@ -584,8 +584,9 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		color += rtSignal * albedo * ( 1.0f - metal ) * effOcc;
 	}
 
-	if ( any( isnan( color ) ) || any( isinf( color ) ) ) color = base.rgb;
-	outTex[ id.xy ] = float4( max( color, 0.0f ), base.a );
+	float3 finalColor = color;
+	finalColor = float3(isfinite(finalColor.r) ? clamp(finalColor.r, 0.0f, 65504.0f) : 0.0f, isfinite(finalColor.g) ? clamp(finalColor.g, 0.0f, 65504.0f) : 0.0f, isfinite(finalColor.b) ? clamp(finalColor.b, 0.0f, 65504.0f) : 0.0f);
+	outTex[ id.xy ] = float4( finalColor, base.a );
 }
 `;
 

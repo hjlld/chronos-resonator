@@ -3,6 +3,7 @@ import { MathUtils, Quaternion, Spherical, Vector3 } from '../../src/math.mjs';
 
 const TWO_PI = Math.PI * 2;
 const EPSILON = 1e-6;
+const POLAR_EPSILON = 1e-4;
 
 function finite( value, fallback ) {
 
@@ -333,7 +334,9 @@ export class OrbitControls extends EventDispatcher {
 		const beforeTarget = this.target.clone();
 		this._spherical.theta += this._sphericalDelta.theta;
 		this._spherical.phi += this._sphericalDelta.phi;
-		this._spherical.phi = MathUtils.clamp( this._spherical.phi, this.minPolarAngle, this.maxPolarAngle );
+		const minPhi = Math.max( POLAR_EPSILON, finite( this.minPolarAngle, POLAR_EPSILON ) );
+		const maxPhi = Math.min( Math.PI - POLAR_EPSILON, finite( this.maxPolarAngle, Math.PI - POLAR_EPSILON ) );
+		this._spherical.phi = MathUtils.clamp( this._spherical.phi, minPhi, Math.max( minPhi, maxPhi ) );
 		this._spherical.theta = MathUtils.clamp(
 			this._spherical.theta, this.minAzimuthAngle, this.maxAzimuthAngle,
 		);

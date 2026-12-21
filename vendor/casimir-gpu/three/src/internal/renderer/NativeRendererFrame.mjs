@@ -136,10 +136,33 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		const width = Number( renderer.renderWidth ) || renderer.gBuffer.depth.width;
 		const height = Number( renderer.renderHeight ) || renderer.gBuffer.depth.height;
 		const position = camera.matrixWorld.elements.slice( 12, 15 );
+		const forward = [
+			- camera.matrixWorld.elements[ 8 ],
+			- camera.matrixWorld.elements[ 9 ],
+			- camera.matrixWorld.elements[ 10 ],
+		];
+		const forwardLength = Math.hypot( forward[ 0 ], forward[ 1 ], forward[ 2 ] );
+		if ( forwardLength > 1e-6 ) {
+
+			forward[ 0 ] /= forwardLength;
+			forward[ 1 ] /= forwardLength;
+			forward[ 2 ] /= forwardLength;
+
+		} else {
+
+			forward[ 0 ] = 0;
+			forward[ 1 ] = 0;
+			forward[ 2 ] = - 1;
+
+		}
 		const previousPosition = renderer._previousCamera?.position;
-		const cameraCut = previousPosition &&
+		const prevFwd = renderer._previousCamera?.forward;
+		const angleCut = Array.isArray( prevFwd ) &&
+			( forward[ 0 ] * prevFwd[ 0 ] + forward[ 1 ] * prevFwd[ 1 ] +
+				forward[ 2 ] * prevFwd[ 2 ] ) < 0.35;
+		const cameraCut = ( previousPosition &&
 			Math.hypot( position[ 0 ] - previousPosition.x, position[ 1 ] - previousPosition.y,
-				position[ 2 ] - previousPosition.z ) > 10;
+				position[ 2 ] - previousPosition.z ) > 10 ) || angleCut;
 		const reset = renderer.info.render.frame === 0 || cameraCut ||
 			renderer._frameGenInputWidth !== width || renderer._frameGenInputHeight !== height;
 		renderer._frameGenInputWidth = width; renderer._frameGenInputHeight = height;
@@ -156,7 +179,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 			cameraFar: Number( camera.far ),
 			cameraFovVertical: Number( camera.fov ) * Math.PI / 180,
 			reset,
-			depthInverted: true,
+			depthInverted: false,
 			viewMatrix: camera.matrixWorldInverse.elements,
 			projectionMatrix: camera.projectionMatrix.elements,
 			cameraPosition: position,
@@ -168,6 +191,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 	renderer._previousCamera = {
 		view: camera.matrixWorldInverse.clone(), projection: camera.projectionMatrix.clone(),
 		position: camera.getWorldPosition( new Vector3() ), time: Number( performance.now?.() ?? Date.now() ),
+		forward,
 	};
 	renderer._previousUnjitteredViewProj = unjitteredViewProj.clone();
 	renderer._currentFrame = null;
