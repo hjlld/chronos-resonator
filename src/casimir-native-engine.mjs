@@ -34,7 +34,7 @@ import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { FrameGeneration } from '@casimir-gpu/three/addons/vendor/FrameGeneration.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=3.0.6';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.7';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -43,18 +43,18 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=3.0.6';
+} from './scene-spec.mjs?v=3.0.7';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=3.0.6';
+} from './custom-gpu-passes.mjs?v=3.0.7';
 import {
 	ChronosAtmosphericDustPass,
 	createChronosAtmosphericParticles,
 	createChronosVolumetricAtmospherePass,
-} from './atmosphere-passes.mjs?v=3.0.6';
+} from './atmosphere-passes.mjs?v=3.0.7';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
@@ -225,12 +225,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.6' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.6' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.6' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.6' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.6' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.6' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.7' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.7' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.7' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.7' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.7' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.7' ),
 	] );
 
 	const assemblies = {
@@ -710,33 +710,59 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	const setUpscaler = ( kind ) => {
 
+		const resolvedKind =
+			kind === 'dlss-quality' && dlssPass ? 'dlss-quality' :
+			( kind === 'dlss-performance' && dlssPass ? 'dlss-performance' :
+			( kind === 'fsr3-quality' && fsrPass ? 'fsr3-quality' :
+			( kind === 'taa' ? 'taa' : 'native' ) ) );
+		const desiredRr = dlssRrEnabled && dlssRrSupported;
+		const alreadyConfigured =
+			( resolvedKind === 'dlss-quality' &&
+				dlssPass?.enabled === true && dlssPass.mode === 'quality' &&
+				Boolean( dlssPass.rayReconstruction ) === Boolean( desiredRr ) ) ||
+			( resolvedKind === 'dlss-performance' &&
+				dlssPass?.enabled === true && dlssPass.mode === 'performance' &&
+				Boolean( dlssPass.rayReconstruction ) === Boolean( desiredRr ) ) ||
+			( resolvedKind === 'fsr3-quality' &&
+				fsrPass?.enabled === true && fsrPass.mode === 'quality' ) ||
+			( resolvedKind === 'taa' && taaPass.enabled === true ) ||
+			( resolvedKind === 'native' &&
+				! dlssPass?.enabled && ! fsrPass?.enabled &&
+				! taaPass.enabled && renderer.renderScale === 1 );
+		if ( resolvedKind === activeUpscalerKind && alreadyConfigured ) {
+
+			volumetricAtmospherePass.temporalActive = activeUpscalerKind !== 'native';
+			return activeUpscalerKind;
+
+		}
+
 		dlssPass?.setEnabled( false );
 		fsrPass?.setEnabled( false );
 		taaPass.setEnabled( false );
 		renderer.setRenderScale( 1 );
 		dxrHybridPass?.resetHistory();
 
-		if ( kind === 'dlss-quality' && dlssPass ) {
+		if ( resolvedKind === 'dlss-quality' && dlssPass ) {
 
 			dlssPass.setMode( 'quality' );
 			dlssPass.setRayReconstruction( dlssRrEnabled && dlssRrSupported );
 			dlssPass.setEnabled( true );
 			activeUpscalerKind = 'dlss-quality';
 
-		} else if ( kind === 'dlss-performance' && dlssPass ) {
+		} else if ( resolvedKind === 'dlss-performance' && dlssPass ) {
 
 			dlssPass.setMode( 'performance' );
 			dlssPass.setRayReconstruction( dlssRrEnabled && dlssRrSupported );
 			dlssPass.setEnabled( true );
 			activeUpscalerKind = 'dlss-performance';
 
-		} else if ( kind === 'fsr3-quality' && fsrPass ) {
+		} else if ( resolvedKind === 'fsr3-quality' && fsrPass ) {
 
 			fsrPass.setMode( 'quality' );
 			fsrPass.setEnabled( true );
 			activeUpscalerKind = 'fsr3-quality';
 
-		} else if ( kind === 'taa' ) {
+		} else if ( resolvedKind === 'taa' ) {
 
 			taaPass.setEnabled( true );
 			taaPass.reset();
@@ -824,7 +850,15 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	volumetricPostPass.attach( renderer );
 
 	report( 0.96, 'Finalizing Direct3D 12 RenderGraph & 294-mesh BLAS/TLAS structures...' );
+	let raycaster = null;
+	if ( dxrSupported ) {
+
+		raycaster = new THREE.GpuRaycaster();
+		if ( typeof raycaster._compile === 'function' ) await raycaster._compile( device );
+
+	}
 	await renderer.ready( scene );
+	if ( dxrSupported ) renderer.updateRayTracingScene( scene );
 	renderer.render( scene, camera, 0 );
 	device.pumpFrame?.();
 	sdkClient.bindRenderer( renderer );
@@ -833,16 +867,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		? ( fsrFrameGenSupported ? 'fsr31' : ( dlssFrameGenSupported ? 'dlssg' : 'off' ) )
 		: 'off';
 	if ( initialFrameGen !== 'off' ) frameGeneration.setMode( initialFrameGen, { reflex: 'boost' } );
-
-	// 10. Hardware DXR GpuRaycaster
-	let raycaster = null;
-	if ( dxrSupported ) {
-
-		renderer.updateRayTracingScene( scene );
-		raycaster = new THREE.GpuRaycaster();
-		if ( typeof raycaster._compile === 'function' ) await raycaster._compile( device );
-
-	}
 	createPhysicsWorld();
 	let physicsRecoveryAttempted = false;
 
@@ -1024,7 +1048,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 			const cpuStart = performance.now();
 
-		if ( physics.world?.invalidated === true && ! physicsRecoveryAttempted ) {
+		if ( physics?.world?.invalidated === true && ! physicsRecoveryAttempted ) {
 
 			physicsRecoveryAttempted = true;
 			for ( const projectile of projectiles.splice( 0 ) ) scene.remove( projectile.object );
@@ -1063,7 +1087,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 			updateGyroscopeKinematics( nodes, elapsed, pulseBoost );
 
-			physics.step( 1 / 60, 1 );
+			physics?.step( 1 / 60, 1 );
 			for ( let i = 0; i < cellEntries.length; i ++ ) {
 
 				cellInstancedMesh.setMatrixAt( i, cellEntries[ i ].object.matrixWorld );
@@ -1219,7 +1243,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			fsr3FrameGen: fsrFrameGenSupported,
 			dlssFrameGen: dlssFrameGenSupported,
 			frameGenPresentationSupported,
-			nativePhysics: physicsFactory.isNative === true,
+			nativePhysics: physicsFactory?.isNative === true,
 			physicsThreads: Number( physicsCaps.maxThreads ?? 1 ),
 			totalTriangles,
 			meshCount,
@@ -1317,7 +1341,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 				outputFps,
 				cpuMs: lastCpuMs,
 				gpuMs: lastGpuMs,
-				simText: `${totalObjs} Objs · ${physics.bodies.length} Jolt · 40 GPU Arcs`,
+				simText: `${totalObjs} Objs · ${physics?.bodies?.length ?? 0} Jolt · 40 GPU Arcs`,
 				sceneStatsText: `${totalObjs} Discrete Objects (${meshCount} glTF + 84 Jolt + 40 Arcs) · ${( totalTriangles / 1000 ).toFixed( 1 )}k Tris`,
 				adapterName: info.deviceName || 'Direct3D 12 SM 6.6 Adapter',
 				resolutionText: `${rSize[ 0 ]}×${rSize[ 1 ]} → ${dSize[ 0 ]}×${dSize[ 1 ]}`,
@@ -1407,10 +1431,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		setUpscaler,
 		setFrameGeneration( mode ) {
 
-			const accepted = frameGeneration.setMode( mode, { reflex: 'boost' } );
+			const normalizedMode = [ 'off', 'fsr31', 'dlssg' ].includes( mode ) ? mode : 'off';
+			if ( normalizedMode === frameGeneration.mode ) return frameGeneration.mode;
+			const accepted = frameGeneration.setMode( normalizedMode, { reflex: 'boost' } );
 			if ( accepted && reflex ) {
 
-				const active = mode !== 'off';
+				const active = normalizedMode !== 'off';
 				reflex.setEnabled( active ).setMode( active ? 'boost' : 'off' );
 
 			}

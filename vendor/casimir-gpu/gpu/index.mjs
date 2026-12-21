@@ -218,13 +218,24 @@ export function requestNativeDevice( options = {} ) {
 		const encoder = sharedWebGpuRecord.device.createCommandEncoder();
 		const pass = encoder.beginRenderPass( { colorAttachments: [ {
 			view: texture.createView(),
-			loadOp: 'load',
+			loadOp: 'clear',
+			clearValue: { r: 0, g: 0, b: 0, a: 1 },
 			storeOp: 'store',
 		} ] } );
-		pass.setViewport( 0, 0, 1, 1, 0, 1 );
-		pass.setScissorRect( 0, 0, 1, 1 );
 		pass.end();
 		sharedWebGpuRecord.device.queue.submit( [ encoder.finish() ] );
+		return true;
+
+	};
+
+	/**
+	 * Advances native GPU work without acquiring a WebGPU canvas texture.
+	 * @returns {boolean} Returns true when the native queue accepts the pump request.
+	 */
+	const pumpNativeQueue = () => {
+
+		if ( device._flushPendingBinaryCommands?.() === false ) return false;
+		if ( typeof raw?.pumpFrame === 'function' ) raw.pumpFrame();
 		return true;
 
 	};
@@ -274,6 +285,7 @@ export function requestNativeDevice( options = {} ) {
 		CANVAS_COLOR: raw ? raw.CANVAS_COLOR : CANVAS_COLOR_FALLBACK,
 		CANVAS_DEPTH: raw ? raw.CANVAS_DEPTH : CANVAS_DEPTH_FALLBACK,
 		bindCanvas,
+		pumpNativeQueue,
 		pumpFrame,
 		whenCanvasReady,
 

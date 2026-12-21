@@ -1558,6 +1558,11 @@ export interface NativeGpuDevice {
    */
   bindCanvas(canvas: CanvasTarget | null, options?: { alpha?: boolean }): boolean;
   /**
+   * Advances native GPU work without acquiring a WebGPU canvas texture.
+   * @returns {boolean} Returns true when the native queue accepts the pump request.
+   */
+  pumpNativeQueue(): boolean;
+  /**
    * Advances native canvas composition by one frame.
    * @returns {boolean} Returns true when the native operation accepts the request.
    */
