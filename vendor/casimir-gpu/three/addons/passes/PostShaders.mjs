@@ -268,7 +268,12 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   RWTexture2D<float4> ResolvedOutputTexture = ResourceDescriptorHeap[gParams[0].y];
   Texture2D<float> SceneDepth = ResourceDescriptorHeap[gParams[1].z];
   if (any(id.xy >= ScreenSize)) return;
-  int2 p = int2(id.xy); float d = SceneDepth.Load(int3(p,0));
+  uint depthW = 0u, depthH = 0u;
+  SceneDepth.GetDimensions(depthW, depthH);
+  int2 p = int2(id.xy);
+  int2 depthCoordP = clamp(int2((float2(p) + 0.5f) * float2(depthW, depthH) /
+    float2(ScreenSize)), int2(0, 0), int2(int(depthW) - 1, int(depthH) - 1));
+  float d = SceneDepth.Load(int3(depthCoordP,0));
   float focus=asfloat(gParams[4].x), focal=asfloat(gParams[4].y);
   float fstop=max(asfloat(gParams[4].z),0.1), maxBlur=max(asfloat(gParams[4].w),0.0);
   float nearP=max(asfloat(gParams[5].x),1.0e-5), farP=max(asfloat(gParams[5].y),nearP+1.0e-5);
@@ -286,7 +291,9 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
     float2 offset=float2(cos(angle),sin(angle))*sampleRadius;
     int2 q=p+int2(round(offset));
     q=clamp(q,int2(0,0),int2(ScreenSize)-1);
-    float qd=SceneDepth.Load(int3(clamp(q,int2(0,0),int2(ScreenSize)-1),0));
+    int2 depthCoordQ = clamp(int2((float2(q) + 0.5f) * float2(depthW, depthH) /
+      float2(ScreenSize)), int2(0, 0), int2(int(depthW) - 1, int(depthH) - 1));
+    float qd=SceneDepth.Load(int3(depthCoordQ,0));
     float qLinearZ=(qd >= 0.999999) ? farP : (nearP * farP) / max(farP - qd * (farP - nearP), 1.0e-5);
     float qSigned=((qLinearZ-focus)/max(qLinearZ,1.0e-3f))*
       ((focal*focal)/max(fstop*max(focus-focal,1.0e-3f),1.0e-5f))*

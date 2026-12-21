@@ -23,7 +23,6 @@ import { PhysicsWorld } from '@casimir-gpu/three/addons/physics/PhysicsWorld.mjs
 
 import { PathTracingPass } from '@casimir-gpu/three/addons/passes/PathTracingPass.mjs';
 import { DepthOfFieldPass } from '@casimir-gpu/three/addons/passes/DepthOfFieldPass.mjs';
-import { MotionBlurPass } from '@casimir-gpu/three/addons/passes/MotionBlurPass.mjs';
 import { ToneMappingPass } from '@casimir-gpu/three/addons/passes/ToneMappingPass.mjs';
 import { TAAPass } from '@casimir-gpu/three/addons/passes/TAAPass.mjs';
 import { BloomPass } from '@casimir-gpu/three/addons/passes/BloomPass.mjs';
@@ -704,7 +703,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	} ).attach( renderer, sdkClient );
 	let frameGenPresentationSupported = false;
 
-	// 9. Upstream HDR Bloom, DoF, Motion Blur, ACES Tone Mapping & reflected-vector HLSL Post
+	// 9. Upstream HDR Bloom, DoF, ACES Tone Mapping & reflected-vector HLSL Post
 	const bloomPass = new BloomPass( {
 		id: 'BloomPass',
 		threshold: 0.88,
@@ -724,13 +723,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		focalLength: 65,
 		fStop: 2.0,
 		maxBlur: 14,
-	} );
-	const motionBlurPass = new MotionBlurPass( {
-		id: 'OpticsMotionBlur',
-		enabled: false,
-		velocityScale: 1.5,
-		maxVelocity: 0.12,
-		sampleCount: 16,
 	} );
 	const toneMapPass = new ToneMappingPass( {
 		id: 'ToneMappingPass',
@@ -763,7 +755,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	// before it, so only physically bright motes contribute to its HDR signal.
 	atmosphericDustPass.attach( renderer, { before: 'BloomPass' } );
 	dofPass.attach( renderer );
-	motionBlurPass.attach( renderer );
 	toneMapPass.attach( renderer );
 	volumetricPostPass.attach( renderer );
 
@@ -938,7 +929,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			return;
 
 		}
-		const hidden = document.hidden || ( canvas.clientWidth || window.innerWidth ) < 64;
+		const hidden = document.hidden || canvas.width < 2 || canvas.height < 2;
 		if ( hidden ) {
 
 			_wasHidden = true;
@@ -1120,7 +1111,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		get bloomPass() { return bloomPass; },
 		get atmosphericDustPass() { return atmosphericDustPass; },
 		get dofPass() { return dofPass; },
-		get motionBlurPass() { return motionBlurPass; },
 		get toneMapPass() { return toneMapPass; },
 		get volumetricPostPass() { return volumetricPostPass; },
 		get volumetricAtmospherePass() { return volumetricAtmospherePass; },
@@ -1167,7 +1157,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 				volumetricEnabled: volumetricPostPass.enabled,
 				bloomEnabled: bloomPass.enabled,
 				dofEnabled: dofPass.enabled,
-				motionBlurEnabled: motionBlurPass.enabled,
 				shaftDensity,
 				floorWetness,
 				filmThickness,
@@ -1402,13 +1391,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			return dofPass.enabled;
 
 		},
-		toggleMotionBlur( force ) {
-
-			const next = typeof force === 'boolean' ? force : ! motionBlurPass.enabled;
-			motionBlurPass.setEnabled( next );
-			return motionBlurPass.enabled;
-
-		},
 		setFilmThickness( nm ) {
 
 			filmThickness = Math.max( 380, Math.min( 680, Number( nm ) || 520 ) );
@@ -1459,7 +1441,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			bloomPass.dispose();
 			atmosphericDustPass.dispose();
 			dofPass.dispose();
-			motionBlurPass.dispose();
 			toneMapPass.dispose();
 			volumetricPostPass.dispose();
 			volumetricAtmospherePass.dispose();

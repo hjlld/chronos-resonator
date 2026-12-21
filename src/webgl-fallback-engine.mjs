@@ -277,7 +277,7 @@ function createWebGLInstancedPlasma( count = 1024 ) {
 
 }
 
-function createWebGLRoomDust( count = 3072 ) {
+function createWebGLRoomDust( count = 2560 ) {
 
 	const positions = new Float32Array( count * 3 );
 	const colors = new Float32Array( count * 3 );
@@ -352,19 +352,6 @@ function createWebGLRoomDust( count = 3072 ) {
 					const b = ( beam * 0.684 + forge * 0.136 + core * 0.62 + lamp * 0.333 + 0.24 ) * scale;
 					const peak = Math.max( r, g, b ), clamp = peak > 1.45 ? 1.45 / peak : 1;
 					colors[ out ] = r * clamp; colors[ out + 1 ] = g * clamp; colors[ out + 2 ] = b * clamp;
-
-				} else {
-
-					const life = ( elapsed / ( 3.2 + sw * 2.6 ) + sw ) % 1;
-					const angle = index * 2.39996 + elapsed * ( 0.34 + sx * 0.22 );
-					const radius = ( 0.14 + life * ( 0.55 + sy * 1.25 ) ) * life;
-					const x = -9.15 + Math.cos( angle ) * radius;
-					const y = 1.55 + life * ( 3.25 + sz * 1.2 );
-					const z = -1.05 + Math.sin( angle ) * radius;
-					positions[ out ] = x; positions[ out + 1 ] = y; positions[ out + 2 ] = z;
-					const cooling = 1 - life, peak = ( 2.5 + 2.5 * cooling ) * ( 1 - life * 0.55 );
-					colors[ out ] = peak; colors[ out + 1 ] = peak * ( 0.88 - life * 0.6 );
-					colors[ out + 2 ] = peak * ( 0.46 - life * 0.45 );
 
 				}
 
@@ -1035,7 +1022,6 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 				volumetricEnabled,
 				bloomEnabled: bloomPass.enabled,
 				dofEnabled: false,
-				motionBlurEnabled: false,
 				autoOrbit: controls.autoRotate,
 			};
 
@@ -1153,7 +1139,6 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 		},
 		toggleDof: () => false,
-		toggleMotionBlur: () => false,
 		setToneMappingMode( mode ) {
 
 			return mode === 'agx' ? 'agx' : 'aces';

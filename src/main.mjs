@@ -95,7 +95,6 @@ function bindGameUi( engine ) {
 	const bloom = $('bloom-toggle');
 	const tone = $('tone-select');
 	const dof = $('dof-toggle');
-	const motion = $('motion-toggle');
 	const autoOrbit = $('auto-orbit');
 	const categoryButtons = [ ...document.querySelectorAll( '[data-category]' ) ];
 	const panels = [ ...document.querySelectorAll( '[data-panel]' ) ];
@@ -130,7 +129,6 @@ function bindGameUi( engine ) {
 	gi.disabled = caps.dxr !== true && ! caps.isNative;
 	rr.disabled = caps.dlssRr !== true;
 	dof.disabled = ! caps.isNative;
-	motion.disabled = ! caps.isNative;
 	$('fg-status').textContent = caps.fsr3FrameGen && caps.frameGenPresentationSupported
 		? 'AMD FidelityFX optical flow + interpolation on GPU.'
 		: ( caps.fsr3FrameGen
@@ -161,7 +159,6 @@ function bindGameUi( engine ) {
 		setButton( dust, state.dustParticlesEnabled !== false );
 		setButton( bloom, state.bloomEnabled );
 		setButton( dof, state.dofEnabled );
-		setButton( motion, state.motionBlurEnabled );
 		shaft.value = Number( state.shaftDensity ?? 0.48 ).toFixed( 2 );
 		$('shaft-density-val').textContent = Number( shaft.value ).toFixed( 2 );
 		wetness.value = Number( state.floorWetness ?? 0.15 ).toFixed( 2 );
@@ -206,7 +203,6 @@ function bindGameUi( engine ) {
 		engine.toggleBloom?.( true );
 		engine.setToneMappingMode?.( 'aces' );
 		engine.toggleDof?.( false );
-		engine.toggleMotionBlur?.( false );
 		if ( mark ) preset.value = name;
 		syncUi();
 
@@ -347,13 +343,6 @@ function bindGameUi( engine ) {
 	dof.addEventListener( 'click', () => {
 
 		engine.toggleDof?.();
-		changed();
-		syncUi();
-
-	} );
-	motion.addEventListener( 'click', () => {
-
-		engine.toggleMotionBlur?.();
 		changed();
 		syncUi();
 
