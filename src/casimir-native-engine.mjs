@@ -34,7 +34,7 @@ import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { FrameGeneration } from '@casimir-gpu/three/addons/vendor/FrameGeneration.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=3.0.7';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.8';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -43,18 +43,18 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=3.0.7';
+} from './scene-spec.mjs?v=3.0.8';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=3.0.7';
+} from './custom-gpu-passes.mjs?v=3.0.8';
 import {
 	ChronosAtmosphericDustPass,
 	createChronosAtmosphericParticles,
 	createChronosVolumetricAtmospherePass,
-} from './atmosphere-passes.mjs?v=3.0.7';
+} from './atmosphere-passes.mjs?v=3.0.8';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
@@ -225,12 +225,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.7' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.8' ),
 	] );
 
 	const assemblies = {

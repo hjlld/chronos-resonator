@@ -12,7 +12,7 @@ import {
 	TextureUsage,
 	VertexFormat,
 } from '@casimir-gpu/gpu';
-import { CORE_CENTER } from './scene-spec.mjs?v=3.0.7';
+import { CORE_CENTER } from './scene-spec.mjs?v=3.0.8';
 
 const _bits = new Float32Array( 1 );
 const _words = new Uint32Array( _bits.buffer );
@@ -353,8 +353,6 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float transmittance = 1.0;
 	float phase = 0.24 + 1.85 * CrepuscularPhase( saturate( dot( -rayDir, sunDir ) ), 0.58 );
 	bool useDxr = ( u1.w & 1u ) != 0u && u0.w != 0u;
-	RaytracingAccelerationStructure tlas =
-		ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
 
 	[loop]
 	for ( uint index = 0u; index < STEP_COUNT; index ++ ) {
@@ -371,6 +369,8 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 				float airNoise = 0.78 + 0.44 * FlowNoise( p * 0.72, time * 0.18 );
 				float visibility = 1.0;
 				if ( useDxr && cone > 0.001 ) {
+					RaytracingAccelerationStructure tlas =
+						ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
 					float maxDistance = max( 0.05, ( 10.75 - p.y ) / max( sunDir.y, 0.25 ) );
 					RayDesc ray = { p + sunDir * 0.015, 0.05, sunDir, maxDistance };
 					RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE> query;

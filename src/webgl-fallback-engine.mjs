@@ -15,7 +15,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=3.0.7';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.8';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -25,7 +25,7 @@ import {
 	createGyroLightningArcs,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=3.0.7';
+} from './scene-spec.mjs?v=3.0.8';
 
 function createWebGLThinFilmShell( waveguideTexture ) {
 
@@ -445,12 +445,12 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.7' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.7' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.8' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.8' ),
 	] );
 
 	const assemblies = {
