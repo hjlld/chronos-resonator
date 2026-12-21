@@ -25,6 +25,7 @@ export const OP = Object.freeze( {
 	SET_REFLEX_MODE: 46,
 	STEP_VIDEO_TEXTURE: 47,
 	COPY_BUFFER_TO_TEXTURE: 48,
+	SET_FRAME_GENERATION_INPUTS: 50,
 } );
 
 export const COMPOSITE_MODES = Object.freeze( { replace: 0, alpha: 1, additive: 2, multiply: 3 } );

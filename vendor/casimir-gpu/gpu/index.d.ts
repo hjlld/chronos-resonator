@@ -37,14 +37,13 @@ export interface CanvasTarget {
    * Returns the context represented by this CanvasTarget.
    * @param {CanvasContextId} contextId - Context kind to create on the canvas.
    * @param {CanvasContextOptions} [options] - Native tuning and limit overrides applied to the call.
-   * @returns {CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | ImageBitmapRenderingContext | WebGLRenderingContext | WebGL2RenderingContext | null} Returns the CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | ImageBitmapRenderingContext | WebGLRenderingContext | WebGL2RenderingContext value, or null when unavailable.
+   * @returns {CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | ImageBitmapRenderingContext | GPUCanvasContext | null} Returns the requested canvas context, or null when unavailable.
    */
   getContext(contextId: CanvasContextId, options?: CanvasContextOptions):
     | CanvasRenderingContext2D
     | OffscreenCanvasRenderingContext2D
     | ImageBitmapRenderingContext
-    | WebGLRenderingContext
-    | WebGL2RenderingContext
+    | WebGpuCanvasContextLike
     | null;
   /**
    * Removes the identified item from this CanvasTarget.
@@ -1216,10 +1215,34 @@ export interface CommandEncoderOptions {
 }
 
 /** Context identifiers accepted by a canvas target. */
-export type CanvasContextId = '2d' | 'bitmaprenderer' | 'webgl' | 'webgl2';
+export type CanvasContextId = '2d' | 'bitmaprenderer' | 'webgpu';
 
 /** Options accepted when requesting a canvas drawing context. */
-export type CanvasContextOptions = CanvasRenderingContext2DSettings | WebGLContextAttributes;
+export type CanvasContextOptions =
+  | CanvasRenderingContext2DSettings
+  | WebGpuCanvasConfigurationLike;
+
+/** Structural WebGPU canvas configuration accepted without requiring DOM WebGPU typings. */
+export interface WebGpuCanvasConfigurationLike {
+  /** Presenter device returned by the host WebGPU adapter. */
+  device: unknown;
+  /** Preferred swap-chain texture format. */
+  format: string;
+  /** Canvas alpha composition mode. */
+  alphaMode?: 'opaque' | 'premultiplied';
+  /** GPUTextureUsage bitmask. */
+  usage?: number;
+}
+
+/** Structural WebGPU canvas context returned by `getContext('webgpu')`. */
+export interface WebGpuCanvasContextLike {
+  /** Configures the Dawn swap chain for the supplied presenter device. */
+  configure(configuration: WebGpuCanvasConfigurationLike): void;
+  /** Releases the current presentation configuration. */
+  unconfigure(): void;
+  /** Acquires the current presentation texture. */
+  getCurrentTexture(): unknown;
+}
 
 /** Structural handle to a WebGPU texture that the native bridge can import. */
 export interface WebGpuTextureLike {
@@ -1539,6 +1562,12 @@ export interface NativeGpuDevice {
    * @returns {boolean} Returns true when the native operation accepts the request.
    */
   pumpFrame(): boolean;
+  /**
+   * Resolves after the page-wide WebGPU presenter device has configured the
+   * active canvas. Resolves to false outside Casimir or when WebGPU is absent.
+   * @returns {Promise<boolean>} Whether the active canvas is ready to present.
+   */
+  whenCanvasReady(): Promise<boolean>;
   /**
    * Waits for asynchronous shader compilation and returns its diagnostic.
    * @param {ResourceRef<ShaderResource>} shader - Native shader GPU resource used by this operation.
@@ -2721,6 +2750,29 @@ export class BinaryCommandEncoder {
    * @returns {this} Returns this instance for method chaining.
    */
   setReflexMode(mode: ReflexModeName | 0 | 1 | 2): this;
+  /**
+   * Publishes native D3D12 depth, motion-vector, and camera guides for
+   * FidelityFX frame generation without requiring a denoiser pass.
+   * @param inputs Render-resolution guides and camera state.
+   * @returns This encoder for chaining.
+   */
+  setFrameGenerationInputs(inputs: {
+    depth: ResourceRef<TextureResource>;
+    motionVectors: ResourceRef<TextureResource>;
+    renderWidth: number;
+    renderHeight: number;
+    jitterX?: number;
+    jitterY?: number;
+    frameTimeDeltaMs?: number;
+    cameraNear?: number;
+    cameraFar?: number;
+    cameraFovVertical?: number;
+    reset?: boolean;
+    depthInverted?: boolean;
+    viewMatrix?: ArrayLike<number>;
+    projectionMatrix?: ArrayLike<number>;
+    cameraPosition?: ArrayLike<number> | { x: number; y: number; z: number };
+  }): this;
   /**
    * Updates video texture on BinaryCommandEncoder.
    * @param {ResourceRef<TextureResource>} texture - Native texture GPU resource used by this operation.

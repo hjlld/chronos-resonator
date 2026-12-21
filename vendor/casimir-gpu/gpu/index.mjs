@@ -33,6 +33,49 @@ export function isNativeGpuSupported() {
 /** Native GPU device with resource, pipeline, command, and synchronization methods installed at runtime. */
 export class NativeGpuDevice {}
 
+let sharedWebGpuPromise = null;
+let sharedWebGpuRecord = null;
+
+/**
+ * Acquires the page-wide WebGPU device used only to drive Dawn's native canvas
+ * presenter. Native Casimir rendering remains on the device exposed by casimir.gpu.
+ * @returns {Promise<{ adapter: object, device: object, format: string } | null>} Shared presenter device.
+ */
+export function ensureSharedWebGpuDevice() {
+
+	if ( sharedWebGpuRecord ) return Promise.resolve( sharedWebGpuRecord );
+	if ( sharedWebGpuPromise ) return sharedWebGpuPromise;
+	const gpu = globalThis.navigator?.gpu;
+	if ( ! gpu || typeof gpu.requestAdapter !== 'function' ) return Promise.resolve( null );
+	sharedWebGpuPromise = Promise.resolve()
+		.then( () => gpu.requestAdapter( { powerPreference: 'high-performance' } ) )
+		.then( async ( adapter ) => {
+
+			if ( ! adapter ) return null;
+			const device = await adapter.requestDevice();
+			const format = gpu.getPreferredCanvasFormat?.() || 'bgra8unorm';
+			const record = { adapter, device, format };
+			sharedWebGpuRecord = record;
+			device.lost?.then?.( () => {
+
+				if ( sharedWebGpuRecord !== record ) return;
+				sharedWebGpuRecord = null;
+				sharedWebGpuPromise = null;
+
+			} ).catch?.( () => {} );
+			return record;
+
+		} )
+		.catch( () => null )
+		.finally( () => {
+
+			if ( ! sharedWebGpuRecord ) sharedWebGpuPromise = null;
+
+		} );
+	return sharedWebGpuPromise;
+
+}
+
 /**
 		* Creates a native GPU device or a safe fallback facade when native execution is unavailable.
 		* @param {Parameters<typeof import('@casimir-gpu/gpu').requestNativeDevice>[0]} [options] - Canvas and device creation options.
@@ -44,27 +87,48 @@ export function requestNativeDevice( options = {} ) {
 	const isNative = !! raw;
 	const fallbackScopes = [];
 	let boundCanvas = null;
-	let boundGl = null;
+	let boundGpuCtx = null;
 	let auxiliaryCanvas = null;
-	let auxiliaryGl = null;
+	let auxiliaryGpuCtx = null;
+	let configuredCanvas = null;
+	let configuredContext = null;
+	let configuredWidth = 0;
+	let configuredHeight = 0;
+	let configuredRecord = null;
 
-	const drainCanvas = ( gl ) => {
+	const resetConfiguration = () => {
 
-		if ( ! gl || gl.isContextLost?.() === true ) return false;
-		try {
+		configuredCanvas = null;
+		configuredContext = null;
+		configuredWidth = 0;
+		configuredHeight = 0;
+		configuredRecord = null;
 
-			gl.enable( gl.SCISSOR_TEST );
-			gl.scissor( 0, 0, 1, 1 );
-			gl.clearColor( 0, 0, 0, 0 );
-			gl.clear( gl.COLOR_BUFFER_BIT );
-			gl.disable( gl.SCISSOR_TEST );
-			return true;
+	};
 
-		} catch {
+	const configureCanvas = ( canvas, gpuCtx, record ) => {
 
-			return false;
-
-		}
+		if ( ! canvas || ! gpuCtx || ! record ) return false;
+		const width = Math.max( 0, Number( canvas.width ) || 0 );
+		const height = Math.max( 0, Number( canvas.height ) || 0 );
+		if ( width <= 0 || height <= 0 ) return false;
+		if ( configuredCanvas === canvas && configuredContext === gpuCtx &&
+			configuredRecord === record && configuredWidth === width &&
+			configuredHeight === height ) return true;
+		const usage = ( globalThis.GPUTextureUsage?.RENDER_ATTACHMENT ?? 0x10 ) |
+			( globalThis.GPUTextureUsage?.COPY_DST ?? 0x02 );
+		gpuCtx.configure( {
+			device: record.device,
+			format: record.format,
+			alphaMode: 'premultiplied',
+			usage,
+		} );
+		configuredCanvas = canvas;
+		configuredContext = gpuCtx;
+		configuredWidth = width;
+		configuredHeight = height;
+		configuredRecord = record;
+		return true;
 
 	};
 
@@ -73,44 +137,89 @@ export function requestNativeDevice( options = {} ) {
 		if ( ! auxiliaryCanvas ) return;
 		try {
 
+			auxiliaryGpuCtx?.unconfigure?.();
+			if ( configuredCanvas === auxiliaryCanvas ) resetConfiguration();
 			auxiliaryCanvas.remove();
 
 		} catch {}
 
-		try {
-
-			auxiliaryGl?.getExtension?.( 'WEBGL_lose_context' )?.loseContext?.();
-
-		} catch {}
-
 		auxiliaryCanvas.width = 0; auxiliaryCanvas.height = 0;
-		auxiliaryCanvas = null; auxiliaryGl = null;
+		auxiliaryCanvas = null; auxiliaryGpuCtx = null;
 
 	};
 
 	const ensureAuxiliaryCanvas = () => {
 
-		if ( auxiliaryGl || typeof document === 'undefined' || ! document.body ||
-			typeof document.createElement !== 'function' ) return auxiliaryGl;
+		if ( auxiliaryGpuCtx || typeof document === 'undefined' || ! document.body ||
+			typeof document.createElement !== 'function' ) return auxiliaryCanvas;
 		const canvas = document.createElement( 'canvas' );
 		canvas.width = 64; canvas.height = 64;
 		canvas.style.cssText = 'position:fixed;left:0;top:0;width:64px;height:64px;opacity:0.004;pointer-events:none;z-index:-2147483648';
 		document.body.appendChild( canvas );
 		auxiliaryCanvas = canvas;
-		auxiliaryGl = canvas.getContext( 'webgl2', { antialias: false } );
+		auxiliaryGpuCtx = canvas.getContext( 'webgpu' );
 		device.setTargetCanvasSize?.( 64, 64 );
-		return auxiliaryGl;
+		if ( auxiliaryGpuCtx ) {
+
+			void ensureSharedWebGpuDevice().then( ( record ) => {
+
+				if ( auxiliaryCanvas === canvas ) configureCanvas( canvas, auxiliaryGpuCtx, record );
+
+			} );
+
+		}
+
+		return auxiliaryCanvas;
 
 	};
 
 	const bindCanvas = ( canvas ) => {
 
 		if ( ! canvas || typeof canvas.getContext !== 'function' ) return false;
-		const gl = canvas.getContext( 'webgl2', { antialias: false, depth: false, stencil: false } );
-		boundCanvas = canvas; boundGl = gl;
+		const gpuCtx = canvas.getContext( 'webgpu' );
+		boundCanvas = canvas; boundGpuCtx = gpuCtx;
+		resetConfiguration();
 		destroyAuxiliaryCanvas();
 		device.setTargetCanvasSize?.( Math.max( 1, canvas.width || 1 ), Math.max( 1, canvas.height || 1 ) );
-		return !! gl;
+		if ( isNative && gpuCtx ) {
+
+			void ensureSharedWebGpuDevice().then( ( record ) => {
+
+				if ( boundCanvas === canvas && boundGpuCtx === gpuCtx ) configureCanvas( canvas, gpuCtx, record );
+
+			} );
+
+		}
+
+		return !! gpuCtx;
+
+	};
+
+	const pumpWebGpuCanvas = ( canvas, gpuCtx ) => {
+
+		if ( ! isNative ) return true;
+		if ( ! canvas || ! gpuCtx || ( Number( canvas.width ) || 0 ) <= 0 ||
+			( Number( canvas.height ) || 0 ) <= 0 ) return true;
+		if ( ! sharedWebGpuRecord ) {
+
+			void ensureSharedWebGpuDevice();
+			return true;
+
+		}
+
+		if ( ! configureCanvas( canvas, gpuCtx, sharedWebGpuRecord ) ) return true;
+		const texture = gpuCtx.getCurrentTexture?.();
+		if ( ! texture ) return false;
+		const encoder = sharedWebGpuRecord.device.createCommandEncoder();
+		const pass = encoder.beginRenderPass( { colorAttachments: [ {
+			view: texture.createView(),
+			clearValue: { r: 0, g: 0, b: 0, a: 0 },
+			loadOp: 'clear',
+			storeOp: 'store',
+		} ] } );
+		pass.end();
+		sharedWebGpuRecord.device.queue.submit( [ encoder.finish() ] );
+		return true;
 
 	};
 
@@ -118,8 +227,20 @@ export function requestNativeDevice( options = {} ) {
 
 		if ( device._flushPendingBinaryCommands?.() === false ) return false;
 		if ( typeof raw?.pumpFrame === 'function' ) raw.pumpFrame();
-		const gl = ( ! boundCanvas ? ensureAuxiliaryCanvas() : boundGl );
-		return drainCanvas( gl );
+		const canvas = boundCanvas || ensureAuxiliaryCanvas();
+		const gpuCtx = boundCanvas ? boundGpuCtx : auxiliaryGpuCtx;
+		return pumpWebGpuCanvas( canvas, gpuCtx );
+
+	};
+
+	const whenCanvasReady = async () => {
+
+		if ( ! isNative ) return false;
+		const record = await ensureSharedWebGpuDevice();
+		if ( ! record ) return false;
+		const canvas = boundCanvas || ensureAuxiliaryCanvas();
+		const gpuCtx = boundCanvas ? boundGpuCtx : auxiliaryGpuCtx;
+		return configureCanvas( canvas, gpuCtx, record );
 
 	};
 
@@ -148,6 +269,7 @@ export function requestNativeDevice( options = {} ) {
 		CANVAS_DEPTH: raw ? raw.CANVAS_DEPTH : CANVAS_DEPTH_FALLBACK,
 		bindCanvas,
 		pumpFrame,
+		whenCanvasReady,
 
 	};
 	const context = { raw, isNative, state: { lastCreatedShader: 0, fallbackScopes } };

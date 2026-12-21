@@ -61,6 +61,7 @@ export function allocateRendererTargets( renderer ) {
 export async function prepareRenderer( renderer, scene ) {
 
 	if ( ! renderer.isNative ) return false;
+	await renderer.device.whenCanvasReady?.();
 	renderer._readyPromise ??= renderer.builtins.compile();
 	await renderer._readyPromise; renderer._ready = true;
 	if ( scene ) {

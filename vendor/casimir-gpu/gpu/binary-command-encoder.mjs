@@ -356,6 +356,40 @@ export class BinaryCommandEncoder {
 	}
 
 	/**
+	 * Publishes native D3D12 depth, motion-vector, and camera guides for frame generation.
+	 * @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["setFrameGenerationInputs"]>[0]} inputs - Render-resolution guides and camera state.
+	 * @returns {this} This encoder.
+	 */
+	setFrameGenerationInputs( inputs ) {
+
+		if ( ! inputs?.depth || ! inputs?.motionVectors ) {
+
+			throw new TypeError( 'Frame generation requires depth and motionVectors textures' );
+
+		}
+
+		const view = inputs.viewMatrix || new Float32Array( 16 );
+		const projection = inputs.projectionMatrix || new Float32Array( 16 );
+		const position = inputs.cameraPosition || new Float32Array( 3 );
+		const payload = this._begin( OP.SET_FRAME_GENERATION_INPUTS )
+			._u32( handle( inputs.depth ) )._u32( handle( inputs.motionVectors ) )
+			._u32( count( inputs.renderWidth, 1 ) )._u32( count( inputs.renderHeight, 1 ) )
+			._f32( Number( inputs.jitterX ) || 0 )._f32( Number( inputs.jitterY ) || 0 )
+			._f32( Number( inputs.frameTimeDeltaMs ) || 1000 / 60 )
+			._f32( Number( inputs.cameraNear ) || 0.08 )._f32( Number( inputs.cameraFar ) || 140 )
+			._f32( Number( inputs.cameraFovVertical ) || Math.PI / 4 )
+			._u32( inputs.reset === true ? 1 : 0 )
+			._u32( inputs.depthInverted === false ? 0 : 1 );
+		for ( let index = 0; index < 16; index ++ ) payload._f32( Number( view[ index ] ) || 0 );
+		for ( let index = 0; index < 16; index ++ ) payload._f32( Number( projection[ index ] ) || 0 );
+		payload._f32( Number( position.x ?? position[ 0 ] ) || 0 )
+			._f32( Number( position.y ?? position[ 1 ] ) || 0 )
+			._f32( Number( position.z ?? position[ 2 ] ) || 0 )._f32( 1 );
+		return this._push( OP.SET_FRAME_GENERATION_INPUTS );
+
+	}
+
+	/**
 		* Advances a hardware video texture.
 		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["stepVideoTexture"]>[0]} texture - Video texture or handle.
 		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["stepVideoTexture"]>[1]} [options] - Frame index, loop, and playback time.

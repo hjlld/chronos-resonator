@@ -149,4 +149,5 @@ export const FrameOpcode = Object.freeze( {
 	RUN_RESTIR_GI: 16,
 	SET_REFLEX_MODE: 46,
 	STEP_VIDEO_TEXTURE: 47,
+	SET_FRAME_GENERATION_INPUTS: 50,
 } );

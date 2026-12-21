@@ -130,6 +130,40 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		displayTarget: renderer._displayTarget, gBuffer: renderer.gBuffer, lights,
 		renderState: renderer._renderState, previousCamera: renderer._previousCamera,
 		viewport: { width: renderer.renderWidth, height: renderer.renderHeight }, renderer } );
+	if ( renderer.gBuffer?.depth && renderer.gBuffer?.motionVectors &&
+		typeof encoder.setFrameGenerationInputs === 'function' ) {
+
+		const width = Number( renderer.renderWidth ) || renderer.gBuffer.depth.width;
+		const height = Number( renderer.renderHeight ) || renderer.gBuffer.depth.height;
+		const position = camera.matrixWorld.elements.slice( 12, 15 );
+		const previousPosition = renderer._previousCamera?.position;
+		const cameraCut = previousPosition &&
+			Math.hypot( position[ 0 ] - previousPosition.x, position[ 1 ] - previousPosition.y,
+				position[ 2 ] - previousPosition.z ) > 10;
+		const reset = renderer.info.render.frame === 0 || cameraCut ||
+			renderer._frameGenInputWidth !== width || renderer._frameGenInputHeight !== height;
+		renderer._frameGenInputWidth = width; renderer._frameGenInputHeight = height;
+		const jitter = renderer.gBufferPipeline?._jitter || [ 0, 0 ];
+		encoder.setFrameGenerationInputs( {
+			depth: renderer.gBuffer.depth,
+			motionVectors: renderer.gBuffer.motionVectors,
+			renderWidth: width,
+			renderHeight: height,
+			jitterX: Number( jitter[ 0 ] ) || 0,
+			jitterY: Number( jitter[ 1 ] ) || 0,
+			frameTimeDeltaMs: Math.max( 1, Number( deltaSeconds || 1 / 60 ) * 1000 ),
+			cameraNear: Number( camera.near ),
+			cameraFar: Number( camera.far ),
+			cameraFovVertical: Number( camera.fov ) * Math.PI / 180,
+			reset,
+			depthInverted: true,
+			viewMatrix: camera.matrixWorldInverse.elements,
+			projectionMatrix: camera.projectionMatrix.elements,
+			cameraPosition: position,
+		} );
+
+	}
+
 	renderer.device._drainFrameTasks?.( encoder );
 	renderer._previousCamera = {
 		view: camera.matrixWorldInverse.clone(), projection: camera.projectionMatrix.clone(),
