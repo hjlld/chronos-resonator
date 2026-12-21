@@ -192,16 +192,7 @@ export function installAdapterBindings( device, context ) {
 
 				}
 
-				if ( typeof device.pumpNativeQueue === 'function' &&
-					Number( device.getAdapterInfo?.()?.framesExecuted || 0 ) > 0 ) {
-
-					device.pumpNativeQueue();
-
-				} else {
-
-					device.pumpFrame();
-
-				}
+				device.pumpFrame();
 				// Shader diagnostics arrive through an asynchronous native DXC
 				// channel. Polling at uncapped requestAnimationFrame cadence can
 				// flood pumpFrame before the GPU process has drained that channel,

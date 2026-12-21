@@ -60,8 +60,7 @@ export function installBufferReadbackBindings( device, context ) {
 
 					}
 
-					if ( typeof device.pumpNativeQueue === 'function' ) device.pumpNativeQueue();
-					else device.pumpFrame();
+					device.pumpFrame();
 					idlePolls = 0; previousGeneration = device._presentGeneration;
 
 				}

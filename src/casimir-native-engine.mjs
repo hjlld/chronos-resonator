@@ -14,6 +14,7 @@
  */
 
 import * as THREE from '@casimir-gpu/three';
+import { isNativeGpuSupported } from '@casimir-gpu/gpu';
 import { getPhysicsCapabilities, requestPhysics } from '@casimir-gpu/jolt-physics';
 import { createClient, publishRuntimeHealth } from '@casimir-gpu/sdk';
 
@@ -161,6 +162,14 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	const report = ( pct, label ) => typeof onBootProgress === 'function' && onBootProgress( pct, label );
 
+	if ( ! isNativeGpuSupported() ) {
+
+		const err = new Error( 'Native Casimir GPU host is unavailable' );
+		err.fallbackToWebGL = true;
+		throw err;
+
+	}
+
 	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v3.0)...' );
 	const renderer = new THREE.NativeRenderer( { canvas, clearColor: 0x04070c } );
 	const device = renderer.device;
@@ -168,7 +177,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		renderer.dispose?.();
 		const err = new Error( 'Native Direct3D 12 device unavailable on this host' );
-		err.fallbackToWebGL = true;
 		throw err;
 
 	}
@@ -550,7 +558,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		coreShell.dispose();
 		physics.dispose();
 		renderer.dispose();
-		compileErr.fallbackToWebGL = true;
 		throw compileErr;
 
 	}

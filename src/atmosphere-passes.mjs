@@ -322,11 +322,8 @@ float CraneFallbackVisibility( float3 p ) {
 [numthreads( 8, 8, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( id.x >= u1.x || id.y >= u1.y ) return;
-	Texture2D<float4> source = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.x ) ];
 	RWTexture2D<float4> output = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
 	Texture2D<float> depthTexture = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
-	float4 sourceColor = source.Load( int3( id.xy, 0 ) );
-	if ( any( isnan( sourceColor ) ) || any( isinf( sourceColor ) ) ) sourceColor = 0.0;
 	float2 uv = ( float2( id.xy ) + 0.5 ) / float2( u1.x, u1.y );
 	uint depthW = 0u, depthH = 0u;
 	depthTexture.GetDimensions( depthW, depthH );
