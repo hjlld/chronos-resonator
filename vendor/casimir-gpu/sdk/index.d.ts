@@ -219,6 +219,10 @@ export interface RuntimeVendorStatus {
   readonly dlssRrEvaluated: boolean;
   /** Whether FSR 3 was evaluated. */
   readonly fsr3Evaluated: boolean;
+  /** Whether AMD FidelityFX Frame Generation was evaluated. */
+  readonly fsr3FgEvaluated?: boolean;
+  /** Whether NVIDIA DLSS Frame Generation was evaluated. */
+  readonly dlssgEvaluated?: boolean;
   /** Active Reflex mode identifier. */
   readonly reflexMode: number;
 }

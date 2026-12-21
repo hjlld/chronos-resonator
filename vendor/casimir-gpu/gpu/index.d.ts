@@ -1916,6 +1916,10 @@ export interface VendorAdapterInfo {
    */
 
   fsr3Evaluated: boolean;
+  /** Whether AMD FidelityFX Frame Generation evaluated a GPU frame. */
+  fsr3FgEvaluated?: boolean;
+  /** Whether NVIDIA DLSS Frame Generation evaluated a GPU frame. */
+  dlssgEvaluated?: boolean;
 }
 /**
  * Structured native record returned or accepted by this facade.

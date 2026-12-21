@@ -1,5 +1,5 @@
 /**
- * Chronos Resonator v2.9 — true world-space volumetric atmosphere and
+ * Chronos Resonator v3.0 — true world-space volumetric atmosphere and
  * compute-driven GPU particles. The atmosphere pass consumes the linear HDR
  * target, G-Buffer depth and optional DXR TLAS and replaces state.colorTarget
  * before Bloom. No pixel readback or image assets are used by either system.
@@ -12,7 +12,8 @@ import {
 	TextureUsage,
 	VertexFormat,
 } from '@casimir-gpu/gpu';
-import { CORE_CENTER } from './scene-spec.mjs?v=2.9.0';
+import { PostPassBase, constantFloat } from '@casimir-gpu/three/addons/passes/PostPassBase.mjs';
+import { CORE_CENTER } from './scene-spec.mjs?v=3.0.0';
 
 const _bits = new Float32Array( 1 );
 const _words = new Uint32Array( _bits.buffer );
@@ -22,6 +23,114 @@ const floatBits = ( value ) => {
 	return _words[ 0 ] >>> 0;
 
 };
+
+const POST_UPSCALER_DUST_HLSL = `
+	cbuffer Params : register(b0) { uint4 gParams[16]; };
+
+	float DustHash( float2 p ) {
+		float3 p3 = frac( float3( p.xyx ) * 0.1031 );
+		p3 += dot( p3, p3.yzx + 33.33 );
+		return frac( ( p3.x + p3.y ) * p3.z );
+	}
+	float2 DustHash2( float2 p ) {
+		float n = DustHash( p );
+		return float2( n, DustHash( p + n * 19.19 + 4.7 ) );
+	}
+
+	[numthreads(8, 8, 1 )]
+	void CSMain( uint3 id : SV_DispatchThreadID ) {
+		uint2 dims = uint2( gParams[0].z, gParams[0].w );
+		if ( any( id.xy >= dims ) ) return;
+		Texture2D<float4> inputTexture = ResourceDescriptorHeap[gParams[0].x];
+		RWTexture2D<float4> outputTexture = ResourceDescriptorHeap[gParams[0].y];
+		Texture2D<float> sceneDepth = ResourceDescriptorHeap[gParams[1].z];
+
+		float2 uv = ( float2( id.xy ) + 0.5 ) / float2( dims );
+		float3 color = inputTexture.Load( int3( id.xy, 0 ) ).rgb;
+		float time = asfloat( gParams[4].x );
+		float pixelScale = max( float( dims.y ) / 2160.0, 0.35 );
+
+		// Reversed-Z G-buffer: near is 1, far is 0. The minimum of the
+		// conservative 2x2 footprint is therefore its farthest depth. Any near
+		// machinery pixel suppresses background motes across the full 4K halo.
+		uint depthW, depthH;
+		sceneDepth.GetDimensions( depthW, depthH );
+		int2 dp = int2( floor( uv * float2( depthW, depthH ) ) );
+		int2 dhi = int2( depthW - 1, depthH - 1 );
+		float farDepth = min(
+			min( sceneDepth.Load( int3( clamp( dp, int2(0,0), dhi ), 0 ) ),
+				sceneDepth.Load( int3( clamp( dp + int2(1,0), int2(0,0), dhi ), 0 ) ) ),
+			min( sceneDepth.Load( int3( clamp( dp + int2(0,1), int2(0,0), dhi ), 0 ) ),
+				sceneDepth.Load( int3( clamp( dp + int2(1,1), int2(0,0), dhi ), 0 ) ) ) );
+		float visibility = 1.0 - smoothstep( 0.34, 0.49, farDepth );
+
+		float cellSize = 54.0 * pixelScale;
+		float2 cellCoord = floor( float2( id.xy ) / cellSize );
+		float3 dust = float3( 0.0, 0.0, 0.0 );
+		for ( int oy = -1; oy <= 1; oy ++ ) {
+			for ( int ox = -1; ox <= 1; ox ++ ) {
+				float2 cell = cellCoord + float2( ox, oy );
+				float2 rnd = DustHash2( cell );
+				float occupancy = DustHash( cell + 73.17 );
+				if ( occupancy > 0.82 ) continue;
+				float travel = 0.18 + rnd.x * 0.44;
+				float2 center = ( cell + float2( 0.18 + 0.64 * rnd.x, 0.18 + 0.64 * rnd.y ) ) * cellSize;
+				center += float2( sin( time * travel + rnd.y * 6.2831 ),
+					cos( time * travel * 0.73 + rnd.x * 6.2831 ) ) * 1.4 * pixelScale;
+				float radius = lerp( 1.30, 2.40, rnd.x ) * pixelScale;
+				float2 delta = ( float2( id.xy ) + 0.5 - center ) / radius;
+				float r2 = dot( delta, delta );
+				if ( r2 > 4.6 ) continue;
+				float airy = saturate( exp( -r2 * 2.9 ) * 0.86 + exp( -r2 * 0.62 ) * 0.14 );
+
+				float2 q = center / float2( dims );
+				float beamX = ( q.x - 0.51 ) / 0.23;
+				float beam = exp( -beamX * beamX ) *
+					smoothstep( 0.92, 0.12, q.y );
+				float cyan = smoothstep( 0.58, 0.96, q.x ) *
+					smoothstep( 0.22, 0.82, q.y );
+				float forge = ( 1.0 - smoothstep( 0.04, 0.29, q.x ) ) *
+					smoothstep( 0.48, 0.92, q.y );
+				float ambient = 0.08 + 0.14 * rnd.y;
+				float radiance = ambient + beam * ( 1.2 + 1.4 * rnd.y ) +
+					cyan * ( 0.30 + 0.50 * rnd.x ) + forge * ( 1.8 + 1.6 * rnd.x );
+				float3 tint = lerp( float3( 0.62, 0.76, 0.92 ), float3( 1.0, 0.91, 0.76 ), saturate( beam + forge ) );
+				tint = lerp( tint, float3( 0.36, 0.86, 1.0 ), cyan * 0.72 );
+				tint = lerp( tint, float3( 1.0, 0.31, 0.075 ), forge * 0.88 );
+				dust += tint * radiance * airy;
+			}
+		}
+		outputTexture[id.xy] = float4( max( color + dust * 0.68 * visibility, 0.0 ), 1.0 );
+	}
+`;
+
+/**
+ * Output-resolution HDR Tyndall dust injected after spatial upscaling and
+ * before Bloom. It refuses foreground pixels using a conservative sampled
+ * G-buffer depth footprint and keeps every mote at a 2.6-4.8 px 4K diameter.
+ */
+export class ChronosAtmosphericDustPass extends PostPassBase {
+
+	constructor( options = {} ) {
+
+		super( { ...options, needsGBuffer: true }, 'ChronosAtmosphericDustPass',
+			POST_UPSCALER_DUST_HLSL );
+		this.timeSeconds = Number( options.timeSeconds || 0 );
+		this.enabled = options.enabled !== false;
+
+	}
+
+	pack( constants, context ) {
+
+		const g = context.gBuffer || context.renderState?.gBuffer;
+		if ( ! g?.depth?.handle ) throw new Error( 'ChronosAtmosphericDustPass requires gBuffer.depth' );
+		constants[ 6 ] = this.device.getDescriptorIndex( g.depth, 'srv' );
+		constants[ 16 ] = constantFloat( this.timeSeconds );
+		return constants;
+
+	}
+
+}
 
 function d3d12ViewProjection( THREE, camera, target ) {
 

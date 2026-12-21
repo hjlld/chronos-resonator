@@ -1,10 +1,8 @@
-/**
- * Chronos Resonator v2.9 — Runtime Bootstrap, 3-Tier Auto-Detection & HUD Controller.
- */
+/** Chronos Resonator v3.0 runtime bootstrap and game-style settings controller. */
 
 import { isNativeGpuSupported } from '@casimir-gpu/gpu';
 import { isCasimirRuntime } from '@casimir-gpu/sdk';
-import { decodeRawTextureSet } from './texture-decode.mjs?v=2.9.0';
+import { decodeRawTextureSet } from './texture-decode.mjs?v=3.0.0';
 
 const canvas = document.getElementById( 'viewport' );
 const bootOverlay = document.getElementById( 'boot-overlay' );
@@ -12,454 +10,442 @@ const bootProgress = document.getElementById( 'boot-progress' );
 const bootStage = document.getElementById( 'boot-stage' );
 const bootPct = document.getElementById( 'boot-pct' );
 
-const setBootProgress = ( ratio, message ) => {
+function setBootProgress( ratio, message ) {
 
-	const clamped = Math.max( 0.04, Math.min( 1, Number( ratio ) || 0 ) );
-	const pct = Math.round( clamped * 100 );
+	const pct = Math.round( Math.max( 4, Math.min( 100, Number( ratio ) * 100 || 4 ) ) );
 	bootProgress.style.width = `${pct}%`;
 	bootPct.textContent = `${pct}%`;
 	if ( message ) bootStage.textContent = message;
 
-};
+}
 
 async function bootstrap() {
 
 	try {
 
-		setBootProgress( 0.05, 'Decoding 30 Nano Banana 3 PBR, Telemetry & Equirectangular textures...' );
-		const rawTextures = await decodeRawTextureSet( ( texRatio, key ) => {
+		setBootProgress( 0.05, 'Decoding foundry materials...' );
+		const rawTextures = await decodeRawTextureSet( ( ratio, key ) => {
 
-			setBootProgress( 0.05 + texRatio * 0.35, `Decoded PBR texture: ${key}` );
+			setBootProgress( 0.05 + ratio * 0.35, `Decoded material: ${key}` );
 
 		} );
-
-		const params = new URLSearchParams( window.location.search );
-		const forceWebGL = params.get( 'engine' ) === 'webgl';
+		const forceWebGL = new URLSearchParams( location.search ).get( 'engine' ) === 'webgl';
 		const nativeAvailable = ! forceWebGL && ( isNativeGpuSupported() || isCasimirRuntime() );
-
 		let engine = null;
-
 		if ( nativeAvailable ) {
 
 			try {
 
-				const { createCasimirNativeEngine } = await import( './casimir-native-engine.mjs?v=2.9.0' );
-				engine = await createCasimirNativeEngine( {
-					canvas,
-					rawTextures,
-					onBootProgress: setBootProgress,
-				} );
+				const { createCasimirNativeEngine } = await import( './casimir-native-engine.mjs?v=3.0.0' );
+				engine = await createCasimirNativeEngine( { canvas, rawTextures, onBootProgress: setBootProgress } );
 
-			} catch ( err ) {
+			} catch ( error ) {
 
-				if ( err?.fallbackToWebGL ) {
-
-					console.warn( '[Chronos] Native D3D12 SM 6.6 fallback to WebGL2:', err.message );
-					const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=2.9.0' );
-					engine = await createWebGLFallbackEngine( {
-						canvas,
-						rawTextures,
-						onBootProgress: setBootProgress,
-						fallbackReason: err.message,
-					} );
-
-				} else {
-
-					throw err;
-
-				}
+				if ( ! error?.fallbackToWebGL ) throw error;
+				console.warn( '[Chronos] Native renderer unavailable, using WebGL2:', error.message );
+				const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=3.0.0' );
+				engine = await createWebGLFallbackEngine( { canvas, rawTextures,
+					onBootProgress: setBootProgress, fallbackReason: error.message } );
 
 			}
 
 		} else {
 
-			const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=2.9.0' );
-			engine = await createWebGLFallbackEngine( {
-				canvas,
-				rawTextures,
+			const { createWebGLFallbackEngine } = await import( './webgl-fallback-engine.mjs?v=3.0.0' );
+			engine = await createWebGLFallbackEngine( { canvas, rawTextures,
 				onBootProgress: setBootProgress,
-				fallbackReason: forceWebGL ? 'Forced via ?engine=webgl' : '',
-			} );
+				fallbackReason: forceWebGL ? 'Forced WebGL2 mode' : '' } );
 
 		}
-
 		window.__chronosEngine = engine;
-		bindHudAndControls( engine );
+		bindGameUi( engine );
 		bootOverlay.classList.add( 'hidden' );
 
 	} catch ( fatalError ) {
 
 		console.error( '[Chronos] Fatal startup error:', fatalError );
 		bootStage.textContent = `Startup error: ${fatalError?.message || fatalError}`;
-		bootStage.style.color = '#ff7b6b';
+		bootStage.style.color = '#ff8173';
 
 	}
 
 }
 
-function bindHudAndControls( engine ) {
+function bindGameUi( engine ) {
 
-	const hudLayer = document.getElementById( 'hud-layer' );
-	const tierBadge = document.getElementById( 'tier-badge' );
-	const backendLabel = document.getElementById( 'backend-label' );
-	const tierNotice = document.getElementById( 'tier-notice' );
+	const $ = ( id ) => document.getElementById( id );
+	const caps = engine.capabilities || {};
+	const menu = $('graphics-menu');
+	const overlay = $('perf-overlay');
+	const preset = $('quality-preset');
+	const upscaler = $('upscaler-select');
+	const frameGen = $('frame-gen-select');
+	const reflex = $('reflex-select');
+	const overlaySelect = $('overlay-select');
+	const architecture = $('architecture-select');
+	const dxr = $('dxr-toggle');
+	const gi = $('gi-toggle');
+	const rr = $('rr-toggle');
+	const mood = $('mood-select');
+	const volumetric = $('volumetric-toggle');
+	const shaft = $('shaft-density');
+	const dust = $('dust-toggle');
+	const wetness = $('wetness');
+	const film = $('film-thickness');
+	const bloom = $('bloom-toggle');
+	const tone = $('tone-select');
+	const dof = $('dof-toggle');
+	const motion = $('motion-toggle');
+	const autoOrbit = $('auto-orbit');
+	const categoryButtons = [ ...document.querySelectorAll( '[data-category]' ) ];
+	const panels = [ ...document.querySelectorAll( '[data-panel]' ) ];
+	const cameraButtons = [ ...document.querySelectorAll( '[data-cam]' ) ];
 
-	const metricFps = document.getElementById( 'metric-fps' );
-	const metricMs = document.getElementById( 'metric-ms' );
-	const metricSim = document.getElementById( 'metric-sim' );
+	const optionText = ( select, value, text ) => {
 
-	const kvAdapter = document.getElementById( 'kv-adapter' );
-	const kvSceneStats = document.getElementById( 'kv-scene-stats' );
-	const kvResolution = document.getElementById( 'kv-resolution' );
-	const kvUpscaler = document.getElementById( 'kv-upscaler' );
-	const kvGi = document.getElementById( 'kv-gi' );
-	const kvPick = document.getElementById( 'kv-pick' );
-	const passChain = document.getElementById( 'pass-chain' );
-
-	const conceptPip = document.getElementById( 'concept-pip' );
-	const btnToggleConcept = document.getElementById( 'btn-toggle-concept' );
-	const btnCloseConcept = document.getElementById( 'btn-close-concept' );
-
-	tierBadge.textContent = engine.tierBadgeText;
-	tierBadge.classList.remove( 'tier-1', 'tier-2', 'tier-3' );
-	tierBadge.classList.add( `tier-${engine.tier}` );
-	backendLabel.textContent = engine.backendLabel;
-
-	if ( engine.tierNotice ) {
-
-		tierNotice.textContent = engine.tierNotice;
-		tierNotice.classList.add( 'visible' );
-
-	}
-
-	const caps = engine.capabilities;
-
-	const btnHybrid = document.getElementById( 'btn-mode-hybrid' );
-	const btnPathTrace = document.getElementById( 'btn-mode-pathtrace' );
-	const btnDxr = document.getElementById( 'btn-toggle-dxr' );
-	const btnGi = document.getElementById( 'btn-toggle-gi' );
-	const btnDlssRr = document.getElementById( 'btn-toggle-dlssrr' );
-	const btnReflex = document.getElementById( 'btn-toggle-reflex' );
-
-	const btnVolumetric = document.getElementById( 'btn-toggle-volumetric' );
-	const btnBloom = document.getElementById( 'btn-toggle-bloom' );
-	const btnDof = document.getElementById( 'btn-toggle-dof' );
-	const btnMblur = document.getElementById( 'btn-toggle-mblur' );
-
-	const btnFire = document.getElementById( 'btn-fire-sphere' );
-	const btnPulse = document.getElementById( 'btn-magnetic-pulse' );
-	const btnResetCells = document.getElementById( 'btn-reset-cells' );
-	const btnAutoOrbit = document.getElementById( 'btn-orbit-auto' );
-
-	const regimeBtns = [ ...document.querySelectorAll( '#regime-buttons button[data-regime]' ) ];
-	const upscalerBtns = [ ...document.querySelectorAll( '#upscaler-buttons button[data-upscaler]' ) ];
-	const camBtns = [ ...document.querySelectorAll( 'button[data-cam]' ) ];
-
-	btnPathTrace.disabled = ! caps.dxr;
-	btnDxr.disabled = ! caps.dxr;
-	btnGi.disabled = ! caps.dxr;
-	btnDlssRr.disabled = ! caps.dlssRr;
-	btnReflex.disabled = ! caps.reflex;
-	btnDof.disabled = ! caps.isNative;
-	btnMblur.disabled = ! caps.isNative;
-
-	for ( const btn of upscalerBtns ) {
-
-		const kind = btn.dataset.upscaler;
-		const supported = kind === 'native' ||
-			( kind === 'taa' && caps.isNative ) ||
-			( kind.startsWith( 'dlss' ) && caps.dlss ) ||
-			( kind === 'fsr3-quality' && caps.fsr3 );
-		btn.disabled = ! supported;
-
-	}
-
-	const toggleConceptPip = ( force ) => {
-
-		const show = typeof force === 'boolean' ? force : ! conceptPip.classList.contains( 'visible' );
-		conceptPip.classList.toggle( 'visible', show );
-		btnToggleConcept.classList.toggle( 'active', show );
+		const option = [ ...select.options ].find( ( item ) => item.value === value );
+		if ( option ) option.textContent = text;
 
 	};
+	if ( caps.dlss !== true ) {
+		upscaler.querySelectorAll( '[value^="dlss"]' ).forEach( ( option ) => option.disabled = true );
+		optionText( upscaler, 'dlss-quality', 'DLSS Quality — Requires NVIDIA' );
+		optionText( upscaler, 'dlss-performance', 'DLSS Performance — Requires NVIDIA' );
+	} else {
+		optionText( upscaler, 'dlss-quality', 'DLSS Quality' );
+		optionText( upscaler, 'dlss-performance', 'DLSS Performance' );
+	}
+	optionText( frameGen, 'fsr31', caps.fsr3FrameGen
+		? 'FSR 3.1 Frame Gen' : 'FSR 3.1 Frame Gen — Requires Casimir D3D12' );
+	optionText( frameGen, 'dlssg', caps.dlssFrameGen
+		? 'DLSS Frame Gen' : 'DLSS Frame Gen — Requires RTX 40+' );
+	frameGen.querySelector( '[value="fsr31"]' ).disabled = caps.fsr3FrameGen !== true;
+	frameGen.querySelector( '[value="dlssg"]' ).disabled = caps.dlssFrameGen !== true;
+	reflex.disabled = caps.reflex !== true;
+	if ( ! caps.reflex ) optionText( reflex, 'boost', 'On + Boost — Requires NVIDIA' );
+	dxr.disabled = caps.dxr !== true;
+	gi.disabled = caps.dxr !== true && ! caps.isNative;
+	rr.disabled = caps.dlssRr !== true;
+	dof.disabled = ! caps.isNative;
+	motion.disabled = ! caps.isNative;
+	$('fg-status').textContent = caps.fsr3FrameGen
+		? 'AMD FidelityFX optical flow + interpolation on GPU.'
+		: 'Requires Casimir D3D12 with FidelityFX Frame Generation.';
+	$('rr-status').textContent = caps.dlssRr
+		? 'Available with DLSS and active ray tracing.'
+		: 'Requires an NVIDIA RTX adapter with Streamline.';
 
-	btnToggleConcept.addEventListener( 'click', () => toggleConceptPip() );
-	btnCloseConcept.addEventListener( 'click', () => toggleConceptPip( false ) );
+	const setButton = ( button, value ) => {
 
+		button.textContent = value ? 'On' : 'Off';
+		button.classList.toggle( 'ok', value === true );
+
+	};
 	const syncUi = () => {
 
-		const st = engine.getState();
+		const state = engine.getState();
+		upscaler.value = state.upscaler || 'native';
+		frameGen.value = state.frameGenMode || 'off';
+		reflex.value = state.reflexMode || ( state.reflexEnabled ? 'boost' : 'off' );
+		architecture.value = state.renderMode || 'hybrid';
+		mood.value = state.regime || 'twilight';
+		setButton( dxr, state.dxrEnabled );
+		setButton( gi, state.giEnabled );
+		setButton( rr, state.dlssRrEnabled );
+		setButton( volumetric, state.volumetricEnabled );
+		setButton( dust, state.dustParticlesEnabled !== false );
+		setButton( bloom, state.bloomEnabled );
+		setButton( dof, state.dofEnabled );
+		setButton( motion, state.motionBlurEnabled );
+		shaft.value = Number( state.shaftDensity ?? 0.40 ).toFixed( 2 );
+		$('shaft-density-val').textContent = Number( shaft.value ).toFixed( 2 );
+		wetness.value = Number( state.floorWetness ?? 0.15 ).toFixed( 2 );
+		$('wetness-val').textContent = Number( wetness.value ).toFixed( 2 );
+		film.value = String( state.filmThickness ?? 520 );
+		$('film-val').textContent = film.value;
+		tone.value = state.toneMappingMode || 'aces';
+		autoOrbit.textContent = `Auto-Orbit: ${state.autoOrbit ? 'On' : 'Off'}`;
 
-		for ( const b of regimeBtns ) {
+	};
+	const changed = () => {
 
-			b.classList.toggle( 'active', b.dataset.regime === st.regime );
-
-		}
-
-		btnHybrid.classList.toggle( 'active', st.renderMode === 'hybrid' );
-		btnPathTrace.classList.toggle( 'active', st.renderMode === 'pathtrace' );
-
-		btnDxr.classList.toggle( 'active', st.dxrEnabled && st.renderMode === 'hybrid' );
-		btnGi.classList.toggle( 'active', st.giEnabled && st.dxrEnabled && st.renderMode === 'hybrid' );
-		btnDlssRr.classList.toggle( 'active', st.dlssRrEnabled );
-		btnReflex.classList.toggle( 'active', st.reflexEnabled );
-
-		for ( const b of upscalerBtns ) {
-
-			b.classList.toggle( 'active', b.dataset.upscaler === st.upscaler );
-
-		}
-
-		btnVolumetric.classList.toggle( 'active', st.volumetricEnabled );
-		btnBloom.classList.toggle( 'active', st.bloomEnabled );
-		btnDof.classList.toggle( 'active', st.dofEnabled );
-		btnMblur.classList.toggle( 'active', st.motionBlurEnabled );
-		btnAutoOrbit.classList.toggle( 'active', st.autoOrbit );
-		btnAutoOrbit.textContent = `Auto-Orbit: ${st.autoOrbit ? 'On' : 'Off'}`;
+		if ( preset.value !== 'custom' ) preset.value = 'custom';
 
 	};
 
-	for ( const btn of regimeBtns ) {
+	const applyPreset = ( name, mark = false ) => {
 
-		btn.addEventListener( 'click', () => {
+		const dlss = caps.dlss === true;
+		const dxrOn = name === 'ultra' || name === 'high';
+		const raster = name === 'medium' || name === 'performance';
+		engine.setRenderMode?.( 'hybrid' );
+		if ( caps.dxr && typeof engine.toggleDxr === 'function' ) engine.toggleDxr( dxrOn );
+		if ( caps.dxr && typeof engine.toggleGi === 'function' ) engine.toggleGi( name === 'ultra' );
+		if ( dlss && caps.dlssRr && typeof engine.toggleDlssRr === 'function' ) {
 
-			engine.setLightingRegime( btn.dataset.regime );
-			syncUi();
-
-		} );
-
-	}
-
-	btnHybrid.addEventListener( 'click', () => {
-
-		engine.setRenderMode( 'hybrid' );
-		syncUi();
-
-	} );
-	btnPathTrace.addEventListener( 'click', () => {
-
-		engine.setRenderMode( 'pathtrace' );
-		engine.setAutoOrbit( false );
-		syncUi();
-
-	} );
-	btnDxr.addEventListener( 'click', () => {
-
-		engine.toggleDxr();
-		syncUi();
-
-	} );
-	btnGi.addEventListener( 'click', () => {
-
-		engine.toggleGi();
-		syncUi();
-
-	} );
-	btnDlssRr.addEventListener( 'click', () => {
-
-		engine.toggleDlssRr();
-		syncUi();
-
-	} );
-
-	for ( const btn of upscalerBtns ) {
-
-		btn.addEventListener( 'click', () => {
-
-			engine.setUpscaler( btn.dataset.upscaler );
-			syncUi();
-
-		} );
-
-	}
-
-	btnReflex.addEventListener( 'click', () => {
-
-		engine.toggleReflex();
-		syncUi();
-
-	} );
-
-	btnVolumetric.addEventListener( 'click', () => {
-
-		engine.toggleVolumetric();
-		syncUi();
-
-	} );
-	btnBloom.addEventListener( 'click', () => {
-
-		engine.toggleBloom();
-		syncUi();
-
-	} );
-	btnDof.addEventListener( 'click', () => {
-
-		engine.toggleDof();
-		syncUi();
-
-	} );
-	btnMblur.addEventListener( 'click', () => {
-
-		engine.toggleMotionBlur();
-		syncUi();
-
-	} );
-
-	const sliderFilm = document.getElementById( 'slider-film' );
-	const valFilm = document.getElementById( 'val-film' );
-	sliderFilm.addEventListener( 'input', () => {
-
-		valFilm.textContent = sliderFilm.value;
-		engine.setFilmThickness( Number( sliderFilm.value ) );
-
-	} );
-
-	const sliderShafts = document.getElementById( 'slider-shafts' );
-	const valShafts = document.getElementById( 'val-shafts' );
-	sliderShafts.addEventListener( 'input', () => {
-
-		valShafts.textContent = Number( sliderShafts.value ).toFixed( 2 );
-		engine.setShaftDensity( Number( sliderShafts.value ) );
-
-	} );
-
-	const sliderRoughness = document.getElementById( 'slider-roughness' );
-	const valRoughness = document.getElementById( 'val-roughness' );
-	sliderRoughness.addEventListener( 'input', () => {
-
-		valRoughness.textContent = Number( sliderRoughness.value ).toFixed( 2 );
-		engine.setFloorRoughness( Number( sliderRoughness.value ) );
-
-	} );
-
-	btnFire.addEventListener( 'click', () => engine.fireAtPointer() );
-	btnPulse.addEventListener( 'click', () => engine.triggerMagneticPulse() );
-	btnResetCells.addEventListener( 'click', () => engine.resetKineticCells() );
-
-	const activateCamera = ( camKey ) => {
-
-		engine.setCameraPreset( camKey );
-		for ( const b of camBtns ) {
-
-			b.classList.toggle( 'active', b.dataset.cam === camKey );
+			engine.toggleDlssRr( name === 'ultra' );
 
 		}
+		const targetUpscaler = dlss
+			? ( name === 'performance' ? 'dlss-performance' : 'dlss-quality' )
+			: ( name === 'performance' || raster ? 'fsr3-quality' : ( caps.fsr3 ? 'fsr3-quality' : 'native' ) );
+		engine.setUpscaler?.( targetUpscaler );
+		const targetFg = caps.fsr3FrameGen ? 'fsr31' : ( caps.dlssFrameGen ? 'dlssg' : 'off' );
+		engine.setFrameGeneration?.( targetFg );
+		if ( caps.reflex && typeof engine.setReflexMode === 'function' ) engine.setReflexMode( 'boost' );
+		engine.toggleVolumetric?.( true );
+		engine.setShaftDensity?.( name === 'performance' ? 0.25 : 0.40 );
+		engine.toggleDustParticles?.( true );
+		engine.toggleBloom?.( true );
+		engine.setToneMappingMode?.( 'aces' );
+		engine.toggleDof?.( false );
+		engine.toggleMotionBlur?.( false );
+		if ( mark ) preset.value = name;
+		syncUi();
+
+	};
+	const showMenu = ( visible ) => {
+
+		menu.hidden = ! visible;
+		$('open-settings').setAttribute( 'aria-expanded', String( visible ) );
+
+	};
+	const showOverlay = ( visible ) => {
+
+		overlay.hidden = ! visible;
+		overlaySelect.value = visible ? 'compact' : 'hidden';
 
 	};
 
-	for ( const btn of camBtns ) {
+	categoryButtons.forEach( ( button ) => button.addEventListener( 'click', () => {
 
-		btn.addEventListener( 'click', () => activateCamera( btn.dataset.cam ) );
+		categoryButtons.forEach( ( item ) => item.classList.toggle( 'active', item === button ) );
+		panels.forEach( ( panel ) => panel.hidden = panel.dataset.panel !== button.dataset.category );
 
-	}
+	} ) );
+	preset.addEventListener( 'change', () => {
 
-	btnAutoOrbit.addEventListener( 'click', () => {
+		if ( preset.value !== 'custom' ) applyPreset( preset.value );
+
+	} );
+	upscaler.addEventListener( 'change', () => {
+
+		engine.setUpscaler( upscaler.value );
+		changed();
+		syncUi();
+
+	} );
+	frameGen.addEventListener( 'change', () => {
+
+		engine.setFrameGeneration?.( frameGen.value );
+		changed();
+		syncUi();
+
+	} );
+	reflex.addEventListener( 'change', () => {
+
+		if ( typeof engine.setReflexMode === 'function' ) engine.setReflexMode( reflex.value );
+		else engine.toggleReflex?.( reflex.value !== 'off' );
+		changed();
+		syncUi();
+
+	} );
+	overlaySelect.addEventListener( 'change', () => showOverlay( overlaySelect.value !== 'hidden' ) );
+	architecture.addEventListener( 'change', () => {
+
+		engine.setRenderMode?.( architecture.value );
+		changed();
+		syncUi();
+
+	} );
+	dxr.addEventListener( 'click', () => {
+
+		engine.toggleDxr?.();
+		changed();
+		syncUi();
+
+	} );
+	gi.addEventListener( 'click', () => {
+
+		engine.toggleGi?.();
+		changed();
+		syncUi();
+
+	} );
+	rr.addEventListener( 'click', () => {
+
+		engine.toggleDlssRr?.();
+		changed();
+		syncUi();
+
+	} );
+	mood.addEventListener( 'change', () => {
+
+		engine.setLightingRegime?.( mood.value );
+		changed();
+		syncUi();
+
+	} );
+	volumetric.addEventListener( 'click', () => {
+
+		engine.toggleVolumetric?.();
+		changed();
+		syncUi();
+
+	} );
+	shaft.addEventListener( 'input', () => {
+
+		$('shaft-density-val').textContent = Number( shaft.value ).toFixed( 2 );
+		engine.setShaftDensity?.( Number( shaft.value ) );
+		changed();
+
+	} );
+	dust.addEventListener( 'click', () => {
+
+		engine.toggleDustParticles?.();
+		changed();
+		syncUi();
+
+	} );
+	const updateWetness = () => {
+
+		$('wetness-val').textContent = Number( wetness.value ).toFixed( 2 );
+		engine.setFloorRoughness?.( Number( wetness.value ) );
+		changed();
+
+	};
+	wetness.addEventListener( 'input', updateWetness );
+	wetness.addEventListener( 'change', updateWetness );
+	film.addEventListener( 'input', () => {
+
+		$('film-val').textContent = film.value;
+		engine.setFilmThickness?.( Number( film.value ) );
+		changed();
+
+	} );
+	bloom.addEventListener( 'click', () => {
+
+		engine.toggleBloom?.();
+		changed();
+		syncUi();
+
+	} );
+	tone.addEventListener( 'change', () => {
+
+		engine.setToneMappingMode?.( tone.value );
+		changed();
+		syncUi();
+
+	} );
+	dof.addEventListener( 'click', () => {
+
+		engine.toggleDof?.();
+		changed();
+		syncUi();
+
+	} );
+	motion.addEventListener( 'click', () => {
+
+		engine.toggleMotionBlur?.();
+		changed();
+		syncUi();
+
+	} );
+	autoOrbit.addEventListener( 'click', () => {
 
 		engine.setAutoOrbit( ! engine.getState().autoOrbit );
 		syncUi();
 
 	} );
+	const activateCamera = ( key ) => {
 
-	let downX = 0;
-	let downY = 0;
-	let pointerMoved = false;
-
-	canvas.addEventListener( 'pointermove', ( ev ) => {
-
-		const rect = canvas.getBoundingClientRect();
-		const nx = ( ( ev.clientX - rect.left ) / Math.max( 1, rect.width ) ) * 2 - 1;
-		const ny = 1 - ( ( ev.clientY - rect.top ) / Math.max( 1, rect.height ) ) * 2;
-		engine.setPointerNdc( nx, ny );
-		if ( Math.hypot( ev.clientX - downX, ev.clientY - downY ) > 6 ) {
-
-			pointerMoved = true;
-
-		}
-
-	} );
-
-	canvas.addEventListener( 'pointerdown', ( ev ) => {
-
-		downX = ev.clientX;
-		downY = ev.clientY;
-		pointerMoved = false;
-
-	} );
-
-	canvas.addEventListener( 'pointerup', ( ev ) => {
-
-		if ( ev.button === 0 && ! pointerMoved ) {
-
-			engine.fireAtPointer();
-
-		}
-
-	} );
-
-	const camOrder = [ 'overview', 'core', 'floor', 'louvers', 'monoliths' ];
-	window.addEventListener( 'keydown', ( ev ) => {
-
-		if ( ev.target && ( ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA' ) ) return;
-		const key = ev.key.toLowerCase();
-		if ( key >= '1' && key <= '5' ) {
-
-			activateCamera( camOrder[ Number( key ) - 1 ] );
-
-		} else if ( ev.code === 'Space' ) {
-
-			ev.preventDefault();
-			engine.triggerMagneticPulse();
-
-		} else if ( key === 'f' ) {
-
-			engine.fireAtPointer();
-
-		} else if ( key === 'r' ) {
-
-			engine.resetKineticCells();
-
-		} else if ( key === 'c' ) {
-
-			toggleConceptPip();
-
-		} else if ( key === 'p' && caps.dxr ) {
-
-			const next = engine.getState().renderMode === 'pathtrace' ? 'hybrid' : 'pathtrace';
-			engine.setRenderMode( next );
-			if ( next === 'pathtrace' ) engine.setAutoOrbit( false );
-			syncUi();
-
-		} else if ( key === 'h' ) {
-
-			hudLayer.classList.toggle( 'hud-hidden' );
-
-		}
-
-	} );
-
-	syncUi();
-
-	const updateTelemetryDom = () => {
-
-		const t = engine.getTelemetry();
-		metricFps.textContent = t.fps > 0 ? `${t.fps.toFixed( 1 )} FPS` : '-- FPS';
-		metricMs.textContent = t.gpuMs > 0
-			? `${t.cpuMs.toFixed( 1 )} / ${t.gpuMs.toFixed( 1 )} ms`
-			: `${t.cpuMs.toFixed( 1 )} ms CPU`;
-		metricSim.textContent = t.simText;
-		kvAdapter.textContent = t.adapterName;
-		kvSceneStats.textContent = t.sceneStatsText;
-		kvResolution.textContent = t.resolutionText;
-		kvUpscaler.textContent = t.upscalerText;
-		kvGi.textContent = t.giText;
-		kvPick.textContent = t.pickText;
-		passChain.textContent = t.passChainText;
+		engine.setCameraPreset( key );
+		cameraButtons.forEach( ( button ) => button.classList.toggle( 'active', button.dataset.cam === key ) );
 
 	};
+	cameraButtons.forEach( ( button ) => button.addEventListener( 'click', () => activateCamera( button.dataset.cam ) ) );
+	$('open-settings').addEventListener( 'click', () => showMenu( menu.hidden ) );
+	$('close-settings').addEventListener( 'click', () => showMenu( false ) );
+	$('toggle-performance').addEventListener( 'click', () => showOverlay( overlay.hidden ) );
+	menu.addEventListener( 'pointerdown', ( event ) => {
 
-	const telemetryTimer = setInterval( updateTelemetryDom, 220 );
+		if ( event.target === menu ) showMenu( false );
+
+	} );
+
+	let downX = 0, downY = 0, moved = false;
+	canvas.addEventListener( 'pointermove', ( event ) => {
+
+		const rect = canvas.getBoundingClientRect();
+		engine.setPointerNdc( ( ( event.clientX - rect.left ) / rect.width ) * 2 - 1,
+			1 - ( ( event.clientY - rect.top ) / rect.height ) * 2 );
+		if ( Math.hypot( event.clientX - downX, event.clientY - downY ) > 6 ) moved = true;
+
+	} );
+	canvas.addEventListener( 'pointerdown', ( event ) => {
+
+		downX = event.clientX; downY = event.clientY; moved = false;
+
+	} );
+	canvas.addEventListener( 'pointerup', ( event ) => {
+
+		if ( event.button === 0 && ! moved && menu.hidden ) engine.fireAtPointer();
+
+	} );
+	const cameraOrder = [ 'overview', 'core', 'floor', 'louvers', 'monoliths' ];
+	window.addEventListener( 'keydown', ( event ) => {
+
+		const tag = event.target?.tagName;
+		if ( tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' ) return;
+		const key = event.key.toLowerCase();
+		if ( key === 'h' ) showMenu( menu.hidden );
+		else if ( key === 'escape' ) showMenu( false );
+		else if ( key === 't' ) showOverlay( overlay.hidden );
+		else if ( key >= '1' && key <= '5' ) activateCamera( cameraOrder[ Number( key ) - 1 ] );
+		else if ( event.code === 'Space' ) {
+
+			event.preventDefault();
+			engine.triggerMagneticPulse();
+
+		} else if ( key === 'f' && menu.hidden ) engine.fireAtPointer();
+		else if ( key === 'r' ) engine.resetKineticCells();
+
+	} );
+
+	applyPreset( 'high' );
+	showMenu( false );
+	showOverlay( false );
+	let timer = 0;
+	const updatePerformance = () => {
+
+		const telemetry = engine.getTelemetry();
+		const outputFps = Number( telemetry.outputFps || telemetry.fps || 0 );
+		const renderFps = Number( telemetry.renderFps || telemetry.fps || 0 );
+		const fgActive = telemetry.frameGenMode && telemetry.frameGenMode !== 'off';
+		$('perf-output').textContent = outputFps > 0 ? `${outputFps.toFixed( 1 )} FPS` : '-- FPS';
+		$('perf-render').textContent = `Base ${renderFps > 0 ? renderFps.toFixed( 1 ) : '--'} FPS`;
+		$('perf-fg').hidden = ! fgActive;
+		$('perf-fg').textContent = telemetry.frameGenMode === 'dlssg' ? 'DLSS FG' : 'FG 2x';
+		$('perf-mode').textContent = ( telemetry.frameGenMode || 'off' ).toUpperCase();
+		$('perf-time').textContent = `${Number( telemetry.cpuMs || 0 ).toFixed( 1 )} / ` +
+			`${telemetry.gpuMs > 0 ? Number( telemetry.gpuMs ).toFixed( 1 ) : '--'} ms`;
+		$('perf-resolution').textContent = telemetry.resolutionText || '-- → --';
+		$('perf-hardware').textContent = telemetry.adapterName || '--';
+		const evaluated = [];
+		if ( telemetry.dlssEvaluated ) evaluated.push( 'DLSS SR' );
+		if ( telemetry.fsr3Evaluated ) evaluated.push( 'FSR SR' );
+		if ( telemetry.fsr3FgEvaluated ) evaluated.push( 'FSR FG' );
+		if ( telemetry.dlssgEvaluated ) evaluated.push( 'DLSS FG' );
+		if ( telemetry.reflexEvaluated ) evaluated.push( 'Reflex' );
+		$('perf-eval').textContent = evaluated.length ? evaluated.join( ' · ' ) : 'None';
+		$('perf-pipeline').textContent = `${telemetry.upscalerText || 'Native'} · ${telemetry.giText || 'Raster'}`;
+
+	};
+	timer = window.setInterval( updatePerformance, 200 );
+	updatePerformance();
 	window.addEventListener( 'pagehide', () => {
 
-		clearInterval( telemetryTimer );
+		clearInterval( timer );
 		engine.dispose();
 
 	}, { once: true } );

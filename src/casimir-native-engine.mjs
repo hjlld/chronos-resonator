@@ -1,8 +1,8 @@
 /**
- * Casimir Native Direct3D 12 Engine v2.9 (Handles BOTH Tier 2: Casimir Base without Streamline
+ * Casimir Native Direct3D 12 Engine v3.0 (Handles BOTH Tier 2: Casimir Base without Streamline
  * AND Tier 3: Casimir with NVIDIA Streamline DLSS / Ray Reconstruction / Reflex).
  *
- * v2.9 Upstream-SDK Verification:
+ * v3.0 Upstream-SDK Verification:
  *   - Uses the upstream Slab-Arena/FNV-1a ray-tracing scene table without monkey patches.
  *   - Fused SM 6.6 `ChronosDXRHybridPass` (selective glossy DXR reflections with real `foundryEnv`
  *     equirectangular sky, soft area shadows, contact AO, optional 1-bounce diffuse GI, motion-vector
@@ -31,9 +31,10 @@ import { HLSLPostPass } from '@casimir-gpu/three/addons/passes/HLSLPostPass.mjs'
 
 import { DLSS } from '@casimir-gpu/three/addons/vendor/DLSS.mjs';
 import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
+import { FrameGeneration } from '@casimir-gpu/three/addons/vendor/FrameGeneration.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.9.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -42,17 +43,18 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.9.0';
+} from './scene-spec.mjs?v=3.0.0';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=2.9.0';
+} from './custom-gpu-passes.mjs?v=3.0.0';
 import {
+	ChronosAtmosphericDustPass,
 	createChronosAtmosphericParticles,
 	createChronosVolumetricAtmospherePass,
-} from './atmosphere-passes.mjs?v=2.9.0';
+} from './atmosphere-passes.mjs?v=3.0.0';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
@@ -160,7 +162,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	const report = ( pct, label ) => typeof onBootProgress === 'function' && onBootProgress( pct, label );
 
-	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v2.9)...' );
+	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v3.0)...' );
 	const renderer = new THREE.NativeRenderer( { canvas, clearColor: 0x04070c } );
 	const device = renderer.device;
 	if ( ! device?.isNative ) {
@@ -188,7 +190,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	controls.target.set( ...CAMERA_PRESETS.overview.target );
 
 	// 1. Build 30 D3D12 DataTextures & PBR Material Palette (calibrated for mip-0 4K smoothness)
-	report( 0.48, 'Uploading 30 Nano Banana 3 RGBA8 PBR & UI textures to D3D12 heap...' );
+	report( 0.48, 'Uploading 30 foundry PBR and UI textures to D3D12 heap...' );
 	const textures = buildEngineTextures( THREE, rawTextures, { isWebGL: false } );
 	scene.environment = textures.foundryEnv;
 	scene.environmentIntensity = LIGHTING_REGIMES.twilight.envIntensity;
@@ -216,12 +218,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.9.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.0' ),
 	] );
 
 	const assemblies = {
@@ -248,7 +250,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	} );
 	if ( ! ingotGeometry ) ingotGeometry = new THREE.BoxGeometry( 0.36, 0.36, 0.36 );
 
-	// 3. Multi-Zone Illumination Rig calibrated to Nano Banana 3 Concept Art
+	// 3. Multi-Zone Illumination Rig calibrated to the approved foundry mood
 	const reg0 = LIGHTING_REGIMES.twilight;
 	const ambientLight = new THREE.AmbientLight( reg0.ambientColor, reg0.ambientIntensity );
 
@@ -477,7 +479,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	renderer.renderGraph.insertPassBefore( 'OpaqueForwardPass', plasmaSystem.computePass );
 
 	const atmosphericParticles = createChronosAtmosphericParticles( THREE, device );
-	scene.add( atmosphericParticles.mesh );
 	renderer.renderGraph.insertPassBefore( 'TransparentForwardPass',
 		atmosphericParticles.computePass );
 	const volumetricAtmospherePass = createChronosVolumetricAtmospherePass( THREE, {
@@ -555,6 +556,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const dlssRrSupported = DLSS.isRayReconstructionSupported( device );
 	const fsr3Supported = FSR3.isSupported( device );
 	const reflexSupported = Reflex.isSupported( device );
+	const fsrFrameGenSupported = features.fsr3FrameGen === true;
+	const dlssFrameGenSupported = features.dlssFrameGen === true;
 
 	const tier = dlssSupported ? 3 : 2;
 
@@ -693,6 +696,15 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		? new Reflex( { id: 'LatencyReflex', mode: 'boost',
 			dependencies: [ 'TransparentForwardPass', 'ChronosVolumetricAtmosphere' ] } ).attach( renderer )
 		: null;
+	const frameGeneration = new FrameGeneration( {
+		id: 'FrameGeneration',
+		mode: 'off',
+		client: sdkClient,
+		autoReflex: true,
+	} ).attach( renderer, sdkClient );
+	const initialFrameGen = fsrFrameGenSupported ? 'fsr31'
+		: ( dlssFrameGenSupported ? 'dlssg' : 'off' );
+	if ( initialFrameGen !== 'off' ) frameGeneration.setMode( initialFrameGen, { reflex: 'boost' } );
 
 	// 9. Upstream HDR Bloom, DoF, Motion Blur, ACES Tone Mapping & reflected-vector HLSL Post
 	const bloomPass = new BloomPass( {
@@ -700,6 +712,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		threshold: 0.88,
 		strength: 0.48,
 		radius: 1.15,
+	} );
+	const atmosphericDustPass = new ChronosAtmosphericDustPass( {
+		id: 'ChronosAtmosphericDustPass',
+		enabled: true,
 	} );
 	const dofPass = new DepthOfFieldPass( {
 		id: 'OpticsDepthOfField',
@@ -743,6 +759,9 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	};
 
 	bloomPass.attach( renderer );
+	// Keep v3.0 Bloom untouched: post-upscaler 4K motes enter immediately
+	// before it, so only physically bright motes contribute to its HDR signal.
+	atmosphericDustPass.attach( renderer, { before: 'BloomPass' } );
 	dofPass.attach( renderer );
 	motionBlurPass.attach( renderer );
 	toneMapPass.attach( renderer );
@@ -798,6 +817,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	let dxrEnabled = dxrSupported;
 	let giEnabled = false;
 	let shaftDensity = 0.48;
+	let floorWetness = 0.15;
+	let filmThickness = 520;
 	let targetCamPos = null;
 	let targetCamLook = null;
 	let targetFov = CAMERA_PRESETS.overview.fov;
@@ -994,6 +1015,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		coreShell.update( { elapsed, camera, pulseBoost } );
 		volumetricAtmospherePass.elapsed = elapsed;
 		volumetricAtmospherePass.shaftDensity = shaftDensity;
+		atmosphericDustPass.timeSeconds = elapsed;
 		atmosphericParticles.update( {
 			elapsed,
 			delta: dt,
@@ -1065,7 +1087,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	window.addEventListener( 'resize', onResize );
 
-	report( 1.0, 'Casimir Native Direct3D 12 v2.9 pipeline active.' );
+	report( 1.0, 'Casimir Native Direct3D 12 v3.0 pipeline active.' );
 	frameId = requestAnimationFrame( tick );
 
 	const dlssVersions = DLSS.getSupportedVersions( device );
@@ -1089,6 +1111,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		get renderer() { return renderer; },
 		get scene() { return scene; },
 		get bloomPass() { return bloomPass; },
+		get atmosphericDustPass() { return atmosphericDustPass; },
 		get dofPass() { return dofPass; },
 		get motionBlurPass() { return motionBlurPass; },
 		get toneMapPass() { return toneMapPass; },
@@ -1102,7 +1125,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			: ( dxrSupported
 				? '[ TIER 2 · CASIMIR D3D12 + DXR 1.1 + AMD FSR 3.1 ]'
 				: '[ TIER 2 · CASIMIR D3D12 SM 6.6 + AMD FSR 3.1 ]' ),
-		backendLabel: 'DIRECT3D 12 · SM 6.6 · v2.9',
+		backendLabel: 'DIRECT3D 12 · SM 6.6 · v3.0',
 		tierNotice,
 		capabilities: {
 			isNative: true,
@@ -1111,6 +1134,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			dlssRr: dlssRrSupported,
 			fsr3: fsr3Supported,
 			reflex: reflexSupported,
+			fsr3FrameGen: fsrFrameGenSupported,
+			dlssFrameGen: dlssFrameGenSupported,
 			nativePhysics: physicsFactory.isNative === true,
 			physicsThreads: Number( physicsCaps.maxThreads ?? 1 ),
 			totalTriangles,
@@ -1128,19 +1153,35 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 				dlssRrEnabled: dlssPass && dlssPass.enabled ? dlssPass.rayReconstruction : false,
 				upscaler: activeUpscalerKind,
 				reflexEnabled: reflex ? reflex.enabled && reflex.mode !== 'off' : false,
+				reflexMode: reflex ? ( reflex.enabled ? reflex.mode : 'off' ) : 'off',
+				frameGenMode: frameGeneration.mode,
+				dustParticlesEnabled: atmosphericDustPass.enabled,
 				volumetricEnabled: volumetricPostPass.enabled,
 				bloomEnabled: bloomPass.enabled,
 				dofEnabled: dofPass.enabled,
 				motionBlurEnabled: motionBlurPass.enabled,
+				shaftDensity,
+				floorWetness,
+				filmThickness,
+				toneMappingMode: toneMapPass.mode,
 				autoOrbit: controls.autoRotate,
 			};
 
 		},
 		getTelemetry() {
 
-			const graph = renderer.inspectRenderGraph();
-			const recorded = ( graph.lastRecorded || [] ).map( ( pass ) => pass.id );
+			const graph = renderer.renderGraph?.inspect?.()?.lastRecorded
+				? renderer.renderGraph.inspect()
+				: ( renderer.inspectRenderGraph?.() || {} );
+			const recorded = ( graph.lastRecorded ||
+				graph.passes?.filter( ( pass ) => pass.executed !== false ) || [] )
+				.map( ( pass ) => pass.id );
 			const info = device.getAdapterInfo?.() || adapterInfo;
+			const hostStats = sdkClient.telemetry.getStats?.() || {};
+			const vendor = info.vendor || {};
+			const frameGenStats = frameGeneration.getStats();
+			const renderFps = Number( hostStats.frameGenInputFps || hostStats.inputFps || measuredFps );
+			const outputFps = Number( hostStats.outputFps || measuredFps );
 			const rSize = graph.renderSize || [ renderer.renderWidth, renderer.renderHeight ];
 			const dSize = graph.displaySize || [ renderer.viewport.width, renderer.viewport.height ];
 
@@ -1190,6 +1231,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 			return {
 				fps: measuredFps,
+				renderFps,
+				outputFps,
 				cpuMs: lastCpuMs,
 				gpuMs: lastGpuMs,
 				simText: `${totalObjs} Objs · ${physics.bodies.length} Jolt · 40 GPU Arcs`,
@@ -1201,6 +1244,17 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 				pickText,
 				passChainText: `RenderGraph [${recorded.length}]: ${recorded.join( ' → ' )}`,
 				contacts: contactCount,
+				frameGenMode: frameGeneration.mode,
+				frameGenActive: frameGeneration.mode !== 'off',
+				fsr3FgEvaluated: vendor.fsr3FgEvaluated === true ||
+					frameGenStats.fsr3FgEvaluated,
+				dlssgEvaluated: vendor.dlssgEvaluated === true ||
+					frameGenStats.dlssgEvaluated,
+				dlssEvaluated: vendor.dlssSrEvaluated === true,
+				fsr3Evaluated: vendor.fsr3Evaluated === true,
+				reflexEvaluated: Number( vendor.reflexMode || 0 ) > 0,
+				interpolatedFramesPresented: Number( hostStats.frameGenGeneratedFrameCount || 0 ),
+				dustParticlesEnabled: atmosphericDustPass.enabled,
 			};
 
 		},
@@ -1266,6 +1320,18 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		},
 		setUpscaler,
+		setFrameGeneration( mode ) {
+
+			const accepted = frameGeneration.setMode( mode, { reflex: 'boost' } );
+			if ( accepted && reflex ) {
+
+				const active = mode !== 'off';
+				reflex.setEnabled( active ).setMode( active ? 'boost' : 'off' );
+
+			}
+			return accepted ? frameGeneration.mode : false;
+
+		},
 		setDiagnosticRenderPaused( paused ) {
 
 			diagnosticRenderPaused = paused === true;
@@ -1288,8 +1354,23 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 			if ( ! reflex ) return false;
 			const next = typeof force === 'boolean' ? force : ( reflex.mode === 'off' || ! reflex.enabled );
-			reflex.setEnabled( next ).setMode( next ? 'boost' : 'off' );
+			return this.setReflexMode( next ? 'boost' : 'off' ) !== 'off';
+
+		},
+		setReflexMode( mode ) {
+
+			if ( ! reflex ) return 'off';
+			const next = [ 'off', 'on', 'boost' ].includes( mode ) ? mode : 'off';
+			reflex.setEnabled( next !== 'off' ).setMode( next );
+			sdkClient.graphics.set( { reflex: next } );
 			return next;
+
+		},
+		toggleDustParticles( force ) {
+
+			const next = typeof force === 'boolean' ? force : ! atmosphericDustPass.enabled;
+			atmosphericDustPass.setEnabled( next );
+			return atmosphericDustPass.enabled;
 
 		},
 		toggleVolumetric( force ) {
@@ -1323,7 +1404,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		},
 		setFilmThickness( nm ) {
 
-			coreShell.setFilmThickness( nm );
+			filmThickness = Math.max( 380, Math.min( 680, Number( nm ) || 520 ) );
+			coreShell.setFilmThickness( filmThickness );
 
 		},
 		setShaftDensity( val ) {
@@ -1334,9 +1416,16 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			syncVolumetricUniforms();
 
 		},
+		setToneMappingMode( mode ) {
+
+			toneMapPass.setMode( mode === 'agx' ? 'agx' : 'aces' );
+			return toneMapPass.mode;
+
+		},
 		setFloorRoughness( val ) {
 
-			const r = Math.max( 0.03, Math.min( 0.8, Number( val ) || 0.15 ) );
+			floorWetness = Math.max( 0.05, Math.min( 0.45, Number( val ) || 0.15 ) );
+			const r = floorWetness;
 			palette.basaltFloor.roughness = r;
 			if ( dxrHybridPass ) {
 
@@ -1356,10 +1445,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			dlssPass?.dispose();
 			fsrPass?.dispose();
 			reflex?.dispose();
+			frameGeneration.dispose();
 			taaPass.dispose();
 			dxrHybridPass?.dispose();
 			pathTracingPass?.dispose();
 			bloomPass.dispose();
+			atmosphericDustPass.dispose();
 			dofPass.dispose();
 			motionBlurPass.dispose();
 			toneMapPass.dispose();

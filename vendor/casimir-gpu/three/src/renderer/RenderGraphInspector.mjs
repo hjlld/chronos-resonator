@@ -159,6 +159,8 @@ export function inspectRenderGraph( renderer ) {
 			dlssSrEvaluated: vendorInfo.dlssSrEvaluated === true,
 			dlssRrEvaluated: vendorInfo.dlssRrEvaluated === true,
 			fsr3Evaluated: vendorInfo.fsr3Evaluated === true,
+			fsr3FgEvaluated: vendorInfo.fsr3FgEvaluated === true,
+			dlssgEvaluated: vendorInfo.dlssgEvaluated === true,
 			reflexMode: numberOr( vendorInfo.reflexMode ),
 		},
 		passes: normalizedPasses( renderer.renderGraph ),

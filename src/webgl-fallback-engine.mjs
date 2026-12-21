@@ -1,9 +1,9 @@
 /**
- * Tier 1 — Standard Browser WebGL2 Engine v2.9 (Chrome, Edge, Firefox, Safari).
+ * Tier 1 — Standard Browser WebGL2 Engine v3.0 (Chrome, Edge, Firefox, Safari).
  *
  * Loads the exact same 6 Blender glTF 2.0 assemblies (294 discrete named meshes + 40 branching
  * 3D electrical lightning filaments + 84 rigid-body energy cells = 418+ discrete 3D entities)
- * and 30 full-res Nano Banana 3 PBR textures at full native DPR with zero artificial throttling.
+ * and 30 full-res foundry PBR textures at full native DPR with zero artificial throttling.
  */
 
 import * as THREE from 'three';
@@ -15,7 +15,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.9.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=3.0.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -25,7 +25,7 @@ import {
 	createGyroLightningArcs,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.9.0';
+} from './scene-spec.mjs?v=3.0.0';
 
 function createWebGLThinFilmShell( waveguideTexture ) {
 
@@ -428,7 +428,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	controls.autoRotateSpeed = 0.25;
 	controls.target.set( ...CAMERA_PRESETS.overview.target );
 
-	// 1. Upload 30 Nano Banana 3 Textures & PMREM IBL
+	// 1. Upload 30 foundry PBR textures & PMREM IBL
 	report( 0.56, 'Generating WebGL2 PMREM IBL & uploading 30 full-res PBR maps...' );
 	const maxAniso = Math.min( 8, renderer.capabilities.getMaxAnisotropy() || 4 );
 	const textures = buildEngineTextures( THREE, rawTextures, { isWebGL: true, maxAnisotropy: maxAniso } );
@@ -458,12 +458,12 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.9.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.9.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=3.0.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=3.0.0' ),
 	] );
 
 	const assemblies = {
@@ -490,7 +490,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	} );
 	if ( ! ingotGeometry ) ingotGeometry = new THREE.BoxGeometry( 0.36, 0.36, 0.36 );
 
-	// 3. Lights + 2048x2048 PCFSoftShadowMap calibrated to Concept Art
+	// 3. Lights + 2048x2048 PCFSoftShadowMap calibrated to approved foundry framing
 	const reg0 = LIGHTING_REGIMES.twilight;
 	const ambientLight = new THREE.AmbientLight( reg0.ambientColor, reg0.ambientIntensity );
 
@@ -1001,7 +1001,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	return {
 		tier: 1,
 		tierBadgeText: '[ TIER 1 · STANDARD BROWSER · WEBGL2 PBR + IBL ]',
-		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.9',
+		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v3.0',
 		tierNotice: notice,
 		capabilities: {
 			isNative: false,
@@ -1009,6 +1009,8 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 			dlss: false,
 			dlssRr: false,
 			fsr3: false,
+			fsr3FrameGen: false,
+			dlssFrameGen: false,
 			reflex: false,
 			nativePhysics: false,
 			physicsThreads: 1,
@@ -1027,6 +1029,8 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 				dlssRrEnabled: false,
 				upscaler: 'native',
 				reflexEnabled: false,
+				frameGenMode: 'off',
+				dustParticlesEnabled: roomDust.mesh.visible,
 				volumetricEnabled,
 				bloomEnabled: bloomPass.enabled,
 				dofEnabled: false,
@@ -1125,7 +1129,14 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		toggleGi: () => false,
 		toggleDlssRr: () => false,
 		setUpscaler: () => 'native',
+		setFrameGeneration: () => false,
 		toggleReflex: () => false,
+		toggleDustParticles( force ) {
+
+			roomDust.mesh.visible = typeof force === 'boolean' ? force : ! roomDust.mesh.visible;
+			return roomDust.mesh.visible;
+
+		},
 		toggleVolumetric( force ) {
 
 			volumetricEnabled = typeof force === 'boolean' ? force : ! volumetricEnabled;
@@ -1141,6 +1152,11 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		},
 		toggleDof: () => false,
 		toggleMotionBlur: () => false,
+		setToneMappingMode( mode ) {
+
+			return mode === 'agx' ? 'agx' : 'aces';
+
+		},
 		setFilmThickness( nm ) {
 
 			coreShell.material.uniforms.uFilmThickness.value = Number( nm ) || 520;

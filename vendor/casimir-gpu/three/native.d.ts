@@ -1438,6 +1438,8 @@ export interface RenderGraphDiagnosticSnapshot {
   readonly vendor: {
     readonly dlssSrEvaluated: boolean;
     readonly dlssRrEvaluated: boolean;
+    readonly fsr3FgEvaluated: boolean;
+    readonly dlssgEvaluated: boolean;
     readonly fsr3Evaluated: boolean;
     readonly reflexMode: number;
   };

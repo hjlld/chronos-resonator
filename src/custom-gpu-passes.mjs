@@ -1,5 +1,5 @@
 /**
- * Chronos Resonator v2.9 — Showcase-owned Direct3D 12 Shader Model 6.6 GPU Compute,
+ * Chronos Resonator v3.0 — Showcase-owned Direct3D 12 Shader Model 6.6 GPU Compute,
  * Hybrid DXR 1.1 and HLSL fields built directly on `@casimir-gpu/gpu` & `@casimir-gpu/three`:
  *
  *   1. `createChronosDXRHybridPass`: Fused single-pass SM 6.6 Inline-DXR (`RayQuery`) glossy
@@ -215,7 +215,7 @@ struct RTSurface {
   float pad3;
 };
 `;
-import { CORE_CENTER } from './scene-spec.mjs?v=2.9.0';
+import { CORE_CENTER } from './scene-spec.mjs?v=3.0.0';
 
 const _f32Scratch = new Float32Array( 1 );
 const _u32Scratch = new Uint32Array( _f32Scratch.buffer );

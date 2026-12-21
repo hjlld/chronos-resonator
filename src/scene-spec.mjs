@@ -1,5 +1,5 @@
 /**
- * Shared v2.9 Concept-Matched Scene Specification:
+ * Shared v3.0 Concept-Matched Scene Specification:
  * Camera presets (starting with [1] Concept Key-Art View), balanced HDR lighting regimes,
  * 30-texture PBR material palette, 294-mesh glTF binder, gyroscope kinematics,
  * 40 branching 3D jagged electrical lightning filaments, and 84-cell sunken-pit physics layout.
@@ -9,7 +9,7 @@ export const CORE_CENTER = Object.freeze( [ 0, 3.32, 0 ] );
 
 export const CAMERA_PRESETS = Object.freeze( {
 	overview: {
-		label: 'Concept Art Framing',
+		label: 'Main Hall Overview',
 		position: [ 0.0, 2.45, 14.85 ],
 		target: [ 0.0, 3.88, 0.0 ],
 		fov: 56,
