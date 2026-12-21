@@ -1,5 +1,5 @@
 /**
- * Shared v2.6 Concept-Matched Scene Specification:
+ * Shared v2.7 Concept-Matched Scene Specification:
  * Camera presets (starting with [1] Concept Key-Art View), balanced HDR lighting regimes,
  * 30-texture PBR material palette, 294-mesh glTF binder, gyroscope kinematics,
  * 40 branching 3D jagged electrical lightning filaments, and 84-cell sunken-pit physics layout.
@@ -52,20 +52,20 @@ export const LIGHTING_REGIMES = Object.freeze( {
 		sunIntensity: 4.3,
 		sunPosition: [ - 1.8, 13.2, 2.4 ],
 		ambientColor: 0x6a86aa,
-		ambientIntensity: 0.28,
+		ambientIntensity: 0.075,
 		coreColor: 0x52ecff,
-		coreIntensity: 18,
+		coreIntensity: 115,
 		pitColor: 0x26d8ff,
-		pitIntensity: 11,
+		pitIntensity: 58,
 		westBounceColor: 0xff7624,
-		westBounceIntensity: 13,
-		westEmissive: 0xff6214,
-		westEmissiveIntensity: 4.6,
+		westBounceIntensity: 92,
+		westEmissive: 0xff7820,
+		westEmissiveIntensity: 5.4,
 		eastBounceColor: 0x24e0ff,
-		eastBounceIntensity: 12,
+		eastBounceIntensity: 52,
 		eastEmissive: 0x16c2ff,
 		eastEmissiveIntensity: 2.8,
-		envIntensity: 0.88,
+		envIntensity: 0.62,
 	},
 	forge: {
 		label: 'Molten Forge Surge',
@@ -73,20 +73,20 @@ export const LIGHTING_REGIMES = Object.freeze( {
 		sunIntensity: 4.8,
 		sunPosition: [ - 5.8, 11.4, 2.8 ],
 		ambientColor: 0x826350,
-		ambientIntensity: 0.24,
+		ambientIntensity: 0.065,
 		coreColor: 0xffa648,
-		coreIntensity: 21,
+		coreIntensity: 105,
 		pitColor: 0xff8028,
-		pitIntensity: 12,
+		pitIntensity: 58,
 		westBounceColor: 0xff5a10,
-		westBounceIntensity: 22,
-		westEmissive: 0xff4e06,
-		westEmissiveIntensity: 6.4,
+		westBounceIntensity: 155,
+		westEmissive: 0xff7820,
+		westEmissiveIntensity: 5.4,
 		eastBounceColor: 0xffa84c,
-		eastBounceIntensity: 9,
+		eastBounceIntensity: 52,
 		eastEmissive: 0x804210,
 		eastEmissiveIntensity: 1.4,
-		envIntensity: 0.80,
+		envIntensity: 0.62,
 	},
 	cherenkov: {
 		label: 'Cherenkov Overdrive',
@@ -94,20 +94,20 @@ export const LIGHTING_REGIMES = Object.freeze( {
 		sunIntensity: 3.9,
 		sunPosition: [ 3.6, 12.6, 3.2 ],
 		ambientColor: 0x4876a3,
-		ambientIntensity: 0.28,
+		ambientIntensity: 0.075,
 		coreColor: 0x2ef4ff,
-		coreIntensity: 24,
+		coreIntensity: 145,
 		pitColor: 0x08f0ff,
-		pitIntensity: 16,
+		pitIntensity: 82,
 		westBounceColor: 0x2f88ff,
-		westBounceIntensity: 9,
-		westEmissive: 0x18488a,
-		westEmissiveIntensity: 1.5,
+		westBounceIntensity: 92,
+		westEmissive: 0xff7820,
+		westEmissiveIntensity: 5.4,
 		eastBounceColor: 0x00f0ff,
-		eastBounceIntensity: 20,
+		eastBounceIntensity: 105,
 		eastEmissive: 0x00e5ff,
 		eastEmissiveIntensity: 4.8,
-		envIntensity: 0.94,
+		envIntensity: 0.62,
 	},
 } );
 
@@ -117,7 +117,7 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 	const v2 = ( x, y ) => new THREE.Vector2( x * ns, y * ns );
 
 	// Wet polished dark-slate basalt stone (dielectric wet stone, roughness 0.15 for crisp DXR 1.1 floor reflections)
-	const basaltFloor = new THREE.MeshStandardMaterial( {
+	const basaltFloor = new THREE.MeshPhysicalMaterial( {
 		name: 'BasaltFloorPBR',
 		color: 0xd8e2ec,
 		map: textures.basaltAlbedo,
@@ -125,8 +125,10 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		normalScale: v2( 0.72, 0.72 ),
 		roughnessMap: textures.basaltRoughness,
 		metalnessMap: textures.basaltMetalness,
-		roughness: 0.15,
+		roughness: 0.13,
 		metalness: 0.18,
+		clearcoat: 0.62,
+		clearcoatRoughness: 0.08,
 	} );
 
 	const concreteVault = new THREE.MeshStandardMaterial( {
@@ -160,7 +162,7 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		normalScale: v2( 0.80, 0.80 ),
 		roughnessMap: textures.brassRoughness,
 		metalnessMap: textures.brassMetalness,
-		roughness: 0.22,
+		roughness: 0.19,
 		metalness: 0.92,
 	} );
 
@@ -172,11 +174,11 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 		normalScale: v2( 1.12, 1.12 ),
 		roughnessMap: textures.copperCoilRoughness,
 		metalnessMap: textures.copperCoilMetalness,
-		roughness: 0.21,
+		roughness: 0.18,
 		metalness: 0.94,
 		emissive: 0x7c2604,
 		emissiveMap: textures.copperCoilAlbedo,
-		emissiveIntensity: 0.55,
+		emissiveIntensity: 0.28,
 	} );
 
 	const cryoSteel = new THREE.MeshStandardMaterial( {
@@ -293,22 +295,23 @@ export function createChronosMaterialPalette( THREE, textures, options = {} ) {
 
 	const quantumCoreSolid = new THREE.MeshStandardMaterial( {
 		name: 'CasimirQuantumCoreSolid',
-		color: 0xc8fbff,
+		color: 0xffffff,
 		map: textures.waveguideEmissive,
-		emissive: 0x8ef8ff,
+		emissive: 0xb8fbff,
 		emissiveMap: textures.waveguideEmissive,
-		emissiveIntensity: 8.2,
+		emissiveIntensity: 13.5,
 		roughness: 0.06,
 		metalness: 0.65,
 	} );
 
 	const westForgePanel = new THREE.MeshStandardMaterial( {
 		name: 'WestMoltenSlagPourMat',
-		color: 0xff7a22,
-		roughnessMap: textures.concreteRoughness,
-		emissive: 0xff6214,
-		emissiveIntensity: 4.6,
-		roughness: 0.34,
+		color: 0xffffff,
+		map: textures.moltenSlag,
+		emissive: 0xff7820,
+		emissiveMap: textures.moltenSlag,
+		emissiveIntensity: 5.4,
+		roughness: 0.42,
 		metalness: 0.10,
 	} );
 

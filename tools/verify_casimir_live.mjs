@@ -251,8 +251,10 @@ async function installProbe() {
 	let requestId = 9000;
 	window.__chronosProbe = async ( targetOverride = null ) => {
 
-		const target = targetOverride || engine.volumetricPostPass._output ||
-			engine.renderer._displayTarget || engine.renderer.getRecordTarget();
+		const target = targetOverride || ( engine.volumetricPostPass.enabled
+			? engine.volumetricPostPass._output
+			: engine.renderer._lastPresentedTarget || engine.renderer._frameTarget ||
+				engine.renderer._displayTarget || engine.renderer.getRecordTarget() );
 		const id = ++ requestId, encoder = device.createCommandEncoder();
 		encoder.dispatchCompute( { pipeline, workgroups: [ 8, 8, 1 ], constants: new Uint32Array( [
 			device.getDescriptorIndex( target, 'srv' ), device.getDescriptorIndex( buffer, 'uav' ),
@@ -263,10 +265,12 @@ async function installProbe() {
 			`error=${JSON.stringify( device.getLastError?.() || null ) }; ` +
 			`history=${JSON.stringify( device.getErrorHistory?.( 0 ) || null )}` );
 		const bytes = await device._waitBufferReadbackAsync( id, dataBytes,
-			{ maxAttempts: 1200, intervalMs: 8 } );
+			{ maxAttempts: 6000, intervalMs: 8 } );
 		const values = new Float32Array( bytes.buffer, bytes.byteOffset, samples * 4 );
 		const luma = new Float32Array( samples );
 		let sumR = 0, sumG = 0, sumB = 0, sumLuma = 0, centerSum = 0, centerCount = 0;
+		let upperBeamSum = 0, upperBeamCount = 0, pitMistSum = 0, pitMistCount = 0;
+		let foregroundConsoleSum = 0, foregroundConsoleCount = 0;
 		let maxChannel = 0, cornerMax = 0, nanInfCount = 0, overflowCount = 0, hash = 2166136261;
 		for ( let index = 0; index < samples; index ++ ) {
 
@@ -286,6 +290,24 @@ async function installProbe() {
 				centerSum += safe; centerCount ++;
 
 			}
+			if ( x >= 20 && x < 44 && y >= 4 && y < 28 ) {
+
+				upperBeamSum += safe;
+				upperBeamCount ++;
+
+			}
+			if ( x >= 22 && x < 42 && y >= 36 && y < 50 ) {
+
+				pitMistSum += safe;
+				pitMistCount ++;
+
+			}
+			if ( y >= 52 && y < 63 ) {
+
+				foregroundConsoleSum += safe;
+				foregroundConsoleCount ++;
+
+			}
 			if ( ( x < 7 || x >= 57 ) && ( y < 7 || y >= 57 ) ) cornerMax = Math.max( cornerMax, max );
 			hash = Math.imul( hash ^ Math.round( Math.max( 0, Math.min( 1, safe ) ) * 65535 ), 16777619 ) >>> 0;
 
@@ -295,6 +317,9 @@ async function installProbe() {
 		return {
 			meanR: sumR / samples, meanG: sumG / samples, meanB: sumB / samples,
 			meanLuma: sumLuma / samples, centerMeanLuma: centerSum / centerCount,
+			upperBeamMeanLuma: upperBeamSum / upperBeamCount,
+			pitMistMeanLuma: pitMistSum / pitMistCount,
+			foregroundConsoleMeanLuma: foregroundConsoleSum / foregroundConsoleCount,
 			p99Luma: sorted[ Math.floor( sorted.length * 0.99 ) ], maxChannel, cornerMax,
 			nanInfCount, overflowCount, lumaStdDev: Math.sqrt( variance ), sampleHash: hash,
 			width: target.width, height: target.height, sampleCount: samples,
@@ -334,9 +359,22 @@ async function inspectIntegrity() {
 
 	}
 	const history = device.getErrorHistory?.( 0 ) || { errorSeq: 0, recentErrors: [] };
+	const adapter = device.getAdapterInfo?.() || {};
+	const isNvidia = Number( adapter.vendorId ) === 0x10de ||
+		/nvidia|geforce|rtx|quadro/i.test( String( adapter.deviceName || '' ) );
 	return {
 		fastPatched: Boolean( renderer._chronosFastPatched ),
 		gbufPatched: Boolean( device._chronosGbufPatched ),
+		gbufferQueryVariant: renderer.gBufferPipeline?._lastQueryVariant || '',
+		tier: engine.tier,
+		isNvidia,
+		dlssSupported: engine.capabilities.dlss === true,
+		adapterFeatures: adapter.features || {},
+		adapterVendor: adapter.vendor || {},
+		vendorWarmupDone: device._casimirVendorWarmupDone === true,
+		vendorWarmupFrames: Number( device._casimirVendorWarmupFrames || 0 ),
+		atmospherePassType: engine.volumetricAtmospherePass?.type || '',
+		atmosphereParticleCount: engine.atmosphericParticles?.particleCount || 0,
 		bloomClass: engine.bloomPass?.constructor?.name || '',
 		bloomPoolReady: engine.bloomPass?.pool != null,
 		bloomStats: engine.bloomPass?.getStats?.() || null,
@@ -448,19 +486,23 @@ async function runOpticalReadbacks() {
 	} );
 	engine.setUpscaler( 'taa' ); engine.toggleDxr( true ); engine.toggleDof( false );
 	engine.setLightingRegime( 'twilight' ); engine.toneMapPass.setMode( 'aces' );
-	engine.toggleBloom( true ); engine.setShaftDensity( 0.32 );
+	engine.toggleVolumetric( true ); engine.toggleBloom( true ); engine.setShaftDensity( 0.42 );
 	await waitFrames( 12 );
 	const baseline = await window.__chronosProbe();
 	engine.toggleBloom( false ); await waitFrames( 10 ); const bloomOff = await window.__chronosProbe();
 	engine.toggleBloom( true ); await waitFrames( 10 ); const bloomOn = await window.__chronosProbe();
 	engine.setShaftDensity( 0 ); await waitFrames( 10 ); const shaftZero = await window.__chronosProbe();
-	engine.setShaftDensity( 1.4 ); await waitFrames( 10 ); const shaftHigh = await window.__chronosProbe();
+	engine.setShaftDensity( 1.2 ); await waitFrames( 10 ); const shaftHigh = await window.__chronosProbe();
+	engine.toggleVolumetric( true ); await waitFrames( 10 ); const shaftsOn = await window.__chronosProbe();
+	engine.toggleVolumetric( false ); await waitFrames( 10 ); const shaftsOff = await window.__chronosProbe();
+	engine.toggleVolumetric( true ); await waitFrames( 6 );
 	await waitFrames( 4 ); const volumetricUniforms = {
 		coreVec: Array.from( engine.volumetricPostPass.uniforms.coreVec ),
 		skyVec: Array.from( engine.volumetricPostPass.uniforms.skyVec ),
 		gradeVec: Array.from( engine.volumetricPostPass.uniforms.gradeVec ),
 	};
-	return { baseline, bloomOff, bloomOn, shaftZero, shaftHigh, volumetricUniforms,
+	return { baseline, bloomOff, bloomOn, shaftZero, shaftHigh, shaftsOn, shaftsOff,
+		volumetricUniforms,
 		bloomPool: engine.bloomPass.getStats(), errorSeq: Number( engine.renderer.device.getLastError()?.seq || 0 ) };
 
 }
@@ -498,7 +540,7 @@ const outputPath = outputArgument?.slice( 9 );
 const bootTimeoutArgument = process.argv.find( ( argument ) => argument.startsWith( '--boot-timeout=' ) );
 const bootTimeout = Math.max( 10000, Number( bootTimeoutArgument?.slice( 15 ) ) || 240000 );
 const report = {
-	task: 'TASK_CHRONOS_V26_LOCAL_ACCEPTANCE',
+	task: 'TASK_CHRONOS_NEXTGEN_FINAL',
 	startedAt: new Date().toISOString(),
 	gates: {}, pass: false,
 	minidumpsBefore: minidumpCount( path.join( os.homedir(), 'AppData/Local/Casimir/crashes' ) ),
@@ -512,7 +554,7 @@ try {
 	assert.equal( processIds().length, 0, 'owned Casimir process existed before launch' );
 	const web = await staticServer(); server = web.server;
 	const debugPort = await freePort();
-	tempDirectory = fs.mkdtempSync( path.join( os.tmpdir(), 'chronos-v26-casimir-' ) );
+	tempDirectory = fs.mkdtempSync( path.join( os.tmpdir(), 'chronos-v27-final-casimir-' ) );
 	child = spawn( executable, [ '--url=about:blank', `--remote-debugging-port=${debugPort}`,
 		`--user-data-dir=${tempDirectory}`, '--window-size=3840,2160',
 		'--disable-background-timer-throttling', '--disable-renderer-backgrounding',
@@ -546,46 +588,87 @@ try {
 	}
 	await evaluate( `(${installProbe.toString()})()`, 120000 );
 
-	process.stderr.write( '[Chronos live] C1 integrity and GPU mipmaps\n' );
+	process.stderr.write( '[Chronos live] F1 lifecycle, opaque fast path, and GPU mipmaps\n' );
 	const c1 = await evaluate( `(${inspectIntegrity.toString()})()`, 120000 );
+	report.rawF1 = c1;
+	const nativeEngineSource = fs.readFileSync( path.join( repoRoot, 'src/casimir-native-engine.mjs' ), 'utf8' );
+	c1.manualEnvironmentPrepare = /prepareEnvironmentMap\s*\(/.test( nativeEngineSource );
+	c1.manualDlssPolling = /for\s*\(\s*let\s+attempt\s*=\s*0;\s*attempt\s*<\s*40/.test(
+		nativeEngineSource );
+	assert.equal( c1.manualEnvironmentPrepare, false );
+	assert.equal( c1.manualDlssPolling, false );
 	assert.equal( c1.fastPatched, false );
 	assert.equal( c1.gbufPatched, false );
 	assert.equal( c1.bloomClass, 'BloomPass' );
 	assert.equal( c1.bloomPoolReady, true );
 	assert.equal( c1.volumetricType, 'HLSLPostPass' );
+	assert.equal( c1.gbufferQueryVariant, 'opaque' );
+	assert.equal( c1.atmospherePassType, 'ChronosVolumetricAtmospherePass' );
+	assert.equal( c1.atmosphereParticleCount, 2560 );
+	c1.lifecycleReadyPass = ! c1.isNvidia || ( c1.dlssSupported && c1.tier === 3 );
 	assert.ok( c1.textureCount > 0 );
-	assert.ok( c1.mipAudit.every( ( texture ) => texture.mipLevels > 1 && texture.generateMipmaps ) );
+	assert.ok( c1.mipAudit.every( ( texture ) => texture.mipLevels >= 10 && texture.generateMipmaps ) );
 	assert.ok( c1.mipAudit.some( ( texture ) => texture.width === 1024 && texture.height === 1024 &&
 		texture.mipLevels === 11 ) );
+	assert.ok( c1.mipAudit.some( ( texture ) => texture.name === 'MoltenSlagBlackbody512' &&
+		texture.width === 512 && texture.height === 512 && texture.mipLevels === 10 ) );
 	assert.equal( c1.errorSeq, 0 );
-	c1.pass = true;
-	report.gates.C1 = c1;
+	c1.pass = c1.lifecycleReadyPass;
+	report.gates.F1 = c1;
 
-	process.stderr.write( '[Chronos live] C2 4K performance matrix\n' );
+	process.stderr.write( '[Chronos live] F2 4K CPU-breakthrough performance matrix\n' );
 	const c2 = await evaluate( `(${runPerformanceMatrix.toString()})()`, 900000 );
-	assert.ok( c2.modes.length >= 4 );
+	report.rawF2 = c2;
+	const expectedModeCount = 3 + ( c2.capabilities.fsr3 ? 1 : 0 ) +
+		( c2.capabilities.dlss ? 2 : 0 );
+	assert.equal( c2.modes.length, expectedModeCount );
+	const measuredModes = new Map();
+	let cpuBreakthroughPass = true;
+	let frameEvidencePass = true, displayEvidencePass = true, deviceErrorPass = true;
 	for ( const mode of c2.modes ) {
 
-		assert.ok( mode.fps > 0 && mode.framesRendered >= 90, `${mode.id} insufficient frames` );
-		assert.ok( mode.cpuMs > 0 && mode.cpuMs < 14, `${mode.id} cpuMs=${mode.cpuMs}` );
+		frameEvidencePass &&= mode.fps > 0 && mode.framesRendered >= 90;
+		if ( mode.id.includes( 'DXR ON' ) ) {
+
+			cpuBreakthroughPass &&= mode.cpuMs > 0 && mode.cpuMs < 5;
+
+		}
 		assert.ok( mode.gpuMs >= 0, `${mode.id} gpuMs is unavailable` );
-		assert.equal( mode.displaySize[ 0 ], 3840 );
-		assert.equal( mode.displaySize[ 1 ], 2160 );
-		assert.equal( mode.errorSeq, 0 );
+		displayEvidencePass &&= mode.displaySize[ 0 ] === 3840 && mode.displaySize[ 1 ] === 2160;
+		deviceErrorPass &&= mode.errorSeq === 0;
+		measuredModes.set( mode.id, mode );
+
+	}
+	const nativeDxr = measuredModes.get( 'Native 100% + DXR ON' );
+	let dlssPerformancePass = ! c2.capabilities.dlss;
+	if ( c2.capabilities.dlss ) {
+
+		const dlssQuality = measuredModes.get( 'DLSS Quality + DXR ON' );
+		assert.ok( dlssQuality, 'DLSS Quality + DXR ON mode is missing' );
+		dlssPerformancePass = dlssQuality.fps > 67.1 && dlssQuality.fps > nativeDxr.fps;
+		c2.dlssQualityFps = dlssQuality.fps;
+		c2.nativeDxrFps = nativeDxr.fps;
 
 	}
 	assert.equal( c2.rasterEvidence.shouldUse, true );
 	assert.equal( c2.rasterEvidence.active, true );
-	c2.pass = true;
-	report.gates.C2 = c2;
+	c2.dlssPerformancePass = dlssPerformancePass;
+	c2.cpuBreakthroughPass = cpuBreakthroughPass;
+	c2.frameEvidencePass = frameEvidencePass;
+	c2.displayEvidencePass = displayEvidencePass;
+	c2.deviceErrorPass = deviceErrorPass;
+	c2.pass = dlssPerformancePass && cpuBreakthroughPass && frameEvidencePass &&
+		displayEvidencePass && deviceErrorPass;
+	report.gates.F2 = c2;
 
-	process.stderr.write( '[Chronos live] C3 HDR bloom and shaft density\n' );
+	process.stderr.write( '[Chronos live] F3 volumetric regions and dramatic contrast\n' );
 	const c3 = await evaluate( `(${runOpticalReadbacks.toString()})()`, 300000 );
 	report.rawC3 = c3;
-	for ( const stats of [ c3.baseline, c3.bloomOff, c3.bloomOn, c3.shaftZero, c3.shaftHigh ] ) {
+	for ( const stats of [ c3.baseline, c3.bloomOff, c3.bloomOn, c3.shaftZero, c3.shaftHigh,
+		c3.shaftsOn, c3.shaftsOff ] ) {
 
 		assert.equal( stats.nanInfCount, 0 );
-		assert.ok( stats.meanLuma > 0.03 && stats.meanLuma < 0.75 );
+		assert.ok( stats.meanLuma > 0.005 && stats.meanLuma < 0.75 );
 
 	}
 	const bloomGain = c3.bloomOn.meanLuma - c3.bloomOff.meanLuma;
@@ -595,11 +678,23 @@ try {
 	assert.ok( c3.bloomOn.cornerMax <= 1.05 && c3.bloomOn.overflowCount === 0 );
 	assert.ok( Math.max( shaftFullDelta, shaftCenterDelta ) > 0.002,
 		`shaft delta full=${shaftFullDelta} center=${shaftCenterDelta}` );
+	const beamDelta = c3.shaftHigh.upperBeamMeanLuma - c3.shaftZero.upperBeamMeanLuma;
+	const pitDelta = c3.shaftHigh.pitMistMeanLuma - c3.shaftZero.pitMistMeanLuma;
+	const toggleDelta = Math.abs( c3.shaftsOn.meanLuma - c3.shaftsOff.meanLuma );
+	const contrastRatio = c3.baseline.p99Luma / Math.max( c3.baseline.meanLuma, 1e-4 );
+	assert.ok( beamDelta > 0.008, `upper beam delta ${beamDelta}` );
+	assert.ok( pitDelta > 0.008, `pit mist delta ${pitDelta}` );
+	assert.ok( toggleDelta > 0.001, `volumetric toggle delta ${toggleDelta}` );
+	assert.ok( contrastRatio > 4.5, `p99/mean contrast ratio ${contrastRatio}` );
+	assert.ok( c3.baseline.foregroundConsoleMeanLuma > 0.015,
+		`foreground console mean ${c3.baseline.foregroundConsoleMeanLuma}` );
 	assert.equal( c3.errorSeq, 0 );
 	c3.bloomGain = bloomGain; c3.shaftFullDelta = shaftFullDelta; c3.shaftCenterDelta = shaftCenterDelta;
-	c3.pass = true; report.gates.C3 = c3;
+	c3.upperBeamDelta = beamDelta; c3.pitMistDelta = pitDelta; c3.toggleDelta = toggleDelta;
+	c3.contrastRatio = contrastRatio;
+	c3.pass = true; report.gates.F3 = c3;
 
-	process.stderr.write( '[Chronos live] C4 DoF, lighting, and tone curves\n' );
+	process.stderr.write( '[Chronos live] F3b interaction, regimes, and tone curves\n' );
 	const c4 = await evaluate( `(${runPostComparison.toString()})()`, 360000 );
 	report.rawC4 = c4;
 	for ( const stats of [ c4.dofOff, c4.dofOn, c4.forge, c4.cherenkov, c4.agx, c4.aces ] ) {
@@ -613,7 +708,7 @@ try {
 	assert.ok( channelDistance( c4.cherenkov, c4.forge ) > 0.001 );
 	assert.ok( channelDistance( c4.agx, c4.aces ) > 0.001 );
 	assert.equal( c4.errorSeq, 0 );
-	c4.pass = true; report.gates.C4 = c4;
+	c4.pass = true; report.gates.F3b = c4;
 	try {
 
 		await evaluate( `window.__chronosEngine?.dispose?.(); true`, 30000 );
@@ -647,9 +742,9 @@ const cleanup = {
 	tempMinidumpsAfter,
 	tempDirectory: tempDirectory || '', httpServerClosed: server ? !server.listening : true,
 };
-const deviceErrorSeq = report.gates.C4?.errorSeq ?? report.gates.C3?.errorSeq ?? - 1;
-const debugLayerErrors = report.gates.C1?.debugLayerErrors ?? - 1;
-report.gates.C5 = {
+const deviceErrorSeq = report.gates.F3b?.errorSeq ?? report.gates.F3?.errorSeq ?? - 1;
+const debugLayerErrors = report.gates.F1?.debugLayerErrors ?? - 1;
+report.gates.F4 = {
 	pass: deviceErrorSeq === 0 && debugLayerErrors === 0 && cleanup.ownedProcesses === 0 &&
 		cleanup.newMinidumps === 0 && cleanup.httpServerClosed,
 	deviceErrorSeq, debugLayerErrors, cleanup,

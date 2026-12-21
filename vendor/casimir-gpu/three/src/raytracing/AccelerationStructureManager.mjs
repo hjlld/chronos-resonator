@@ -10,35 +10,6 @@ function isRayTracingObject( object ) {
 
 }
 
-function multiplyMatrices( a, b ) {
-
-	const out = new Float32Array( 16 );
-	for ( let column = 0; column < 4; column ++ ) {
-
-		for ( let row = 0; row < 4; row ++ ) {
-
-			let value = 0;
-			for ( let k = 0; k < 4; k ++ ) value += a[ k * 4 + row ] * b[ column * 4 + k ];
-			out[ column * 4 + row ] = value;
-
-		}
-
-	}
-
-	return out;
-
-}
-
-function transform3x4( matrix ) {
-
-	return [
-		matrix[ 0 ], matrix[ 4 ], matrix[ 8 ], matrix[ 12 ],
-		matrix[ 1 ], matrix[ 5 ], matrix[ 9 ], matrix[ 13 ],
-		matrix[ 2 ], matrix[ 6 ], matrix[ 10 ], matrix[ 14 ],
-	];
-
-}
-
 const HASH_FLOAT = new Float32Array( 1 );
 const HASH_WORD = new Uint32Array( HASH_FLOAT.buffer );
 
@@ -77,6 +48,41 @@ function signature( parts ) {
 
 }
 
+function mixHash( hash, value ) {
+
+	HASH_FLOAT[ 0 ] = Number( value ) || 0;
+	hash ^= HASH_WORD[ 0 ];
+	return Math.imul( hash, 16777619 ) >>> 0;
+
+}
+
+function writeWorldTransform( target, parent, local = null, localOffset = 0 ) {
+
+	if ( ! local ) {
+
+		target[ 0 ] = parent[ 0 ]; target[ 1 ] = parent[ 4 ]; target[ 2 ] = parent[ 8 ]; target[ 3 ] = parent[ 12 ];
+		target[ 4 ] = parent[ 1 ]; target[ 5 ] = parent[ 5 ]; target[ 6 ] = parent[ 9 ]; target[ 7 ] = parent[ 13 ];
+		target[ 8 ] = parent[ 2 ]; target[ 9 ] = parent[ 6 ]; target[ 10 ] = parent[ 10 ]; target[ 11 ] = parent[ 14 ];
+		return;
+
+	}
+
+	for ( let row = 0; row < 3; row ++ ) {
+
+		for ( let column = 0; column < 4; column ++ ) {
+
+			target[ row * 4 + column ] =
+				parent[ row ] * local[ localOffset + column * 4 ] +
+				parent[ 4 + row ] * local[ localOffset + column * 4 + 1 ] +
+				parent[ 8 + row ] * local[ localOffset + column * 4 + 2 ] +
+				parent[ 12 + row ] * local[ localOffset + column * 4 + 3 ];
+
+		}
+
+	}
+
+}
+
 /** Manages DXR 1.1 bottom-level geometry and top-level scene acceleration structures. */
 export class AccelerationStructureManager {
 
@@ -91,6 +97,7 @@ export class AccelerationStructureManager {
 		this.cache = cache;
 		this.scenes = new WeakMap();
 		this._liveScenes = new Set();
+		this._blasBindings = new WeakMap();
 		this.stats = {
 			createBLAS: 0, updateBLAS: 0, createTLAS: 0, updateTLAS: 0,
 			blasResources: 0, tlasResources: 0,
@@ -204,9 +211,27 @@ export class AccelerationStructureManager {
 
 	_ensureBlas( object, sceneRecord ) {
 
+		const geometry = object.geometry, attributes = geometry?.attributes;
+		const position = attributes?.position ?? attributes?.get?.( 'position' );
+		const indexAttribute = geometry?.index?.attribute;
+		const asset = object.isMeshletMesh ? ( object.asset ?? geometry?.meshletAsset ) : null;
+		const alphaCutout = Number( object.material?.alphaTest ) > 0 || object.userData?.opaque === false;
+		const vertexVersion = object.isMeshletMesh ? asset?.version : position?.attribute?.version ?? 0;
+		const bufferVersion = object.isMeshletMesh ? asset?.topologyVersion : position?.gpuBuffer?.version ?? 0;
+		const indexVersion = object.isMeshletMesh ? asset?.triangleCount : indexAttribute?.version ?? 0;
+		const topologyVersion = geometry?.userData?.topologyVersion ?? 0;
+		const binding = this._blasBindings.get( object );
+		if ( binding?.record.blas && binding.alphaCutout === alphaCutout && binding.geometry === geometry &&
+			binding.vertexVersion === vertexVersion && binding.bufferVersion === bufferVersion &&
+			binding.indexVersion === indexVersion && binding.topologyVersion === topologyVersion &&
+			binding.vertexBuffer === ( asset?.gpuBuffers?.vertexData ?? position?.resource ) &&
+			binding.indexBuffer === ( asset?.gpuBuffers?.triangleIndices ?? geometry?.index?.resource ) ) {
+
+			return binding.record;
+
+		}
+
 		const descriptor = this._geometryDescriptor( object );
-		const alphaCutout = Number( object.material?.alphaTest ) > 0 ||
-		object.userData?.opaque === false;
 		descriptor.opaque = ! alphaCutout;
 		if ( ! sourceIds.has( descriptor.source ) ) sourceIds.set( descriptor.source, nextSourceId ++ );
 		const cacheKey = `${sourceIds.get( descriptor.source )}|${alphaCutout ? 0 : 1}`;
@@ -220,18 +245,10 @@ export class AccelerationStructureManager {
 
 		if ( record.blas && record.signature === descriptor.signature ) return record;
 		const indexBuffer = this._ensureIndices( descriptor, record );
-		const build = {
-			vertexBuffer: descriptor.vertexBuffer,
-			vertexCount: descriptor.vertexCount,
-			vertexStride: descriptor.vertexStride,
-			vertexByteOffset: descriptor.vertexByteOffset,
-			indexBuffer,
-			indexByteOffset: descriptor.indexByteOffset,
-			indexCount: descriptor.indexCount,
-			allowUpdate: descriptor.allowUpdate,
-			opaque: ! alphaCutout,
-			geometryFlags: alphaCutout ? 1 : 0,
-		};
+		const build = { vertexBuffer: descriptor.vertexBuffer, vertexCount: descriptor.vertexCount, vertexStride: descriptor.vertexStride,
+			vertexByteOffset: descriptor.vertexByteOffset, indexBuffer, indexByteOffset: descriptor.indexByteOffset,
+			indexCount: descriptor.indexCount, allowUpdate: descriptor.allowUpdate, opaque: ! alphaCutout,
+			geometryFlags: alphaCutout ? 1 : 0 };
 		if ( ! record.blas ) {
 
 			record.blas = this.device.createBLAS( build );
@@ -268,48 +285,39 @@ export class AccelerationStructureManager {
 
 		record.descriptor = descriptor;
 		record.signature = descriptor.signature;
+		this._blasBindings.set( object, { record, alphaCutout, geometry, vertexVersion, bufferVersion, indexVersion, topologyVersion,
+			vertexBuffer: descriptor.vertexBuffer, indexBuffer: descriptor.indexBuffer } );
 		return record;
 
 	}
 
-	_instancesForObject( object, blas, blasRecord = null ) {
+	_instancesForObject( object, blas, blasRecord, pool, start ) {
 
-		const matrices = [];
-		if ( object.isInstancedMesh ) {
+		const parent = object.matrixWorld?.elements;
+		if ( ! parent ) return 0;
+		const source = object.isInstancedMesh ? object.instanceMatrix?.array : null;
+		const count = object.isInstancedMesh
+			? Math.max( 0, Math.min( object.count ?? 0, object.geometry?.instanceCount ?? Infinity,
+				Math.floor( ( source?.length ?? 0 ) / 16 ) ) ) : 1;
+		const mask = Math.max( 1, Number( object.userData?.instanceMask ??
+			( object.userData?.rayTracingShadow === false || object.castShadow === false ? 0xfd : 0xff ) ) ) & 0xff;
+		const flags = Number( object.material?.alphaTest ) > 0 ||
+			object.userData?.opaque === false || blasRecord?.descriptor?.opaque === false ? 0x01 : 0;
+		for ( let index = 0; index < count; index ++ ) {
 
-			const count = Math.max( 0, Math.min( object.count ?? 0, object.geometry?.instanceCount ?? Infinity ) );
-			for ( let index = 0; index < count; index ++ ) {
-
-				const local = object.instanceMatrix?.array?.slice( index * 16, index * 16 + 16 );
-				if ( ! local || local.length !== 16 ) break;
-				const world = multiplyMatrices( object.matrixWorld.elements, local );
-				matrices.push( { object, instanceIndex: index, transform: transform3x4( world ) } );
-
-			}
-
-		} else {
-
-			matrices.push( {
-				object,
-				instanceIndex: object.isMeshletMesh ? 0 : - 1,
-				transform: transform3x4( object.matrixWorld.elements ),
-			} );
+			const slot = start + index;
+			let entry = pool[ slot ];
+			if ( ! entry ) entry = pool[ slot ] = { blas, instanceId: slot, mask, flags,
+				transform: new Float32Array( 12 ), object, instanceIndex: 0, blasRecord };
+			entry.blas = blas; entry.instanceId = slot; entry.mask = mask; entry.flags = flags;
+			entry.object = object; entry.instanceIndex = object.isInstancedMesh ? index : ( object.isMeshletMesh ? 0 : - 1 );
+			entry.blasRecord = blasRecord;
+			writeWorldTransform( entry.transform, parent,
+				object.isInstancedMesh ? source : null, index * 16 );
 
 		}
 
-		return matrices.map( ( entry ) => ( {
-			blas,
-			instanceId: 0,
-			mask: Math.max( 1, Number( object.userData?.instanceMask ??
-			( object.userData?.rayTracingShadow === false || object.castShadow === false ? 0xfd : 0xff ) ) ) & 0xff,
-			flags: ( Number( object.material?.alphaTest ) > 0 ||
-			object.userData?.opaque === false || blasRecord?.descriptor?.opaque === false )
-				? 0x01 : 0,
-			transform: entry.transform,
-			object: entry.object,
-			instanceIndex: entry.instanceIndex,
-			blasRecord,
-		} ) );
+		return count;
 
 	}
 
@@ -318,32 +326,35 @@ export class AccelerationStructureManager {
 		scene.updateMatrixWorld?.();
 		const record = this.scenes.get( scene ) ?? {
 			blas: new Map(), tlas: null, instances: [], mapping: new Map(),
-			signature: 0, pendingEncoder: null,
+			signature: 0, pendingEncoder: null, _instanceCount: 0,
+			_collectVisible: null, _visibleObjects: [],
 		};
 		this.scenes.set( scene, record );
 		this._liveScenes.add( scene );
 		record.pendingEncoder = encoder ?? null;
-		const objects = [];
-		scene.traverseVisible?.( ( object ) => {
+		record._collectVisible ??= ( object ) => {
 
-			if ( isRayTracingObject( object ) ) objects.push( object );
+			if ( isRayTracingObject( object ) ) record._visibleObjects.push( object );
 
-		} );
-		const instances = [];
+		};
+
+		record._visibleObjects.length = 0;
+		scene.traverseVisible?.( record._collectVisible );
+		const objects = record._visibleObjects;
+		let instanceCount = 0;
 		for ( const object of objects ) {
 
 			const blasRecord = this._ensureBlas( object, record );
-			instances.push( ...this._instancesForObject( object, blasRecord.blas, blasRecord ) );
+			instanceCount += this._instancesForObject( object, blasRecord.blas, blasRecord,
+				record.instances, instanceCount );
 
 		}
 
-		instances.forEach( ( instance, index ) => {
-
-			instance.instanceId = index;
-
-		} );
+		record.instances.length = instanceCount;
+		record._instanceCount = instanceCount;
 		record.pendingEncoder = null;
-		return { record, objects, instances };
+		record.objects = objects;
+		return record;
 
 	}
 
@@ -361,13 +372,24 @@ export class AccelerationStructureManager {
 		if ( ! scene?.traverseVisible ) throw new TypeError( 'ensure requires a Scene or Object3D' );
 		const encoder = typeof options.updateBLAS === 'function' || typeof options.updateTLAS === 'function'
 			? options : options.encoder;
-		const { record, objects, instances } = this._collect( scene, encoder );
+		const record = this._collect( scene, encoder ), instances = record.instances;
 		if ( ! instances.length ) return null;
-		const tlasSignature = signature( [
-			instances.map( ( entry ) => `${entry.blas.handle}:${entry.mask}:${entry.flags}` ).join( ';' ),
-			instances.map( ( entry ) => entry.transform ).join( ';' ),
-			instances.map( ( entry ) => entry.object.userData?.instanceVersion ?? 0 ).join( ';' ),
-		] );
+		let tlasSignature = 2166136261;
+		for ( let index = 0; index < instances.length; index ++ ) {
+
+			const entry = instances[ index ];
+			tlasSignature = mixHash( tlasSignature, entry.blas.handle );
+			tlasSignature = mixHash( tlasSignature, entry.mask );
+			tlasSignature = mixHash( tlasSignature, entry.flags );
+			tlasSignature = mixHash( tlasSignature, entry.object.userData?.instanceVersion ?? 0 );
+			for ( let component = 0; component < 12; component ++ ) {
+
+				tlasSignature = mixHash( tlasSignature, entry.transform[ component ] );
+
+			}
+
+		}
+
 		if ( ! record.tlas ) {
 
 			record.tlas = this.device.createTLAS( { instances } );
@@ -387,14 +409,29 @@ export class AccelerationStructureManager {
 
 		record.signature = tlasSignature;
 		record.instances = instances;
-		record.objects = objects;
-		record.mapping = new Map( instances.map( ( entry ) => [ entry.instanceId, {
-			object: entry.object,
-			instanceIndex: entry.instanceIndex,
-			blas: entry.blas,
-			descriptor: entry.blasRecord?.descriptor ?? null,
-			generatedIndex: entry.blasRecord?.generatedIndex ?? null,
-		} ] ) );
+		for ( let index = 0; index < instances.length; index ++ ) {
+
+			const entry = instances[ index ], descriptor = entry.blasRecord?.descriptor ?? null;
+			const generatedIndex = entry.blasRecord?.generatedIndex ?? null;
+			let mapping = record.mapping.get( index );
+			if ( ! mapping ) {
+
+				mapping = { object: entry.object, instanceIndex: entry.instanceIndex, blas: entry.blas,
+					descriptor, generatedIndex };
+				record.mapping.set( index, mapping );
+
+			} else if ( mapping.object !== entry.object || mapping.instanceIndex !== entry.instanceIndex ||
+				mapping.blas !== entry.blas || mapping.descriptor !== descriptor ||
+				mapping.generatedIndex !== generatedIndex ) {
+
+				mapping.object = entry.object; mapping.instanceIndex = entry.instanceIndex;
+				mapping.blas = entry.blas; mapping.descriptor = descriptor; mapping.generatedIndex = generatedIndex;
+
+			}
+
+		}
+
+		for ( const key of record.mapping.keys() ) if ( key >= instances.length ) record.mapping.delete( key );
 		record.srvIndex = this.device.getDescriptorIndex( record.tlas, 'srv' );
 		return record;
 

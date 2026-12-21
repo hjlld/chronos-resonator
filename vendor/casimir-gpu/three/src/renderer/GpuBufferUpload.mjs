@@ -1,3 +1,5 @@
+import { recordUploadBytes, writeWithUploadRetry } from '../internal/renderer/ResourceUploadBackpressure.mjs';
+
 function bytesOf( data ) {
 
 	if ( data instanceof ArrayBuffer ) return new Uint8Array( data );
@@ -19,12 +21,16 @@ export function uploadCacheBuffer( cache, desc, data ) {
 		const bytes = data instanceof Uint8Array ? data : bytesOf( data );
 		const padded = bytes.byteLength % 4 ? new Uint8Array( Math.ceil( bytes.byteLength / 4 ) * 4 ) : bytes;
 		if ( padded !== bytes ) padded.set( bytes );
-		if ( ! cache.device.writeBuffer( resource, 0, padded ) ) {
+		const written = writeWithUploadRetry( cache.device,
+			() => cache.device.writeBuffer( resource, 0, padded ) );
+		if ( ! written ) {
 
 			cache.device.destroy( resource ); cache.info.buffers --;
 			throw new Error( `GpuResourceCache failed to upload ${desc.label || 'buffer'}` );
 
 		}
+
+		recordUploadBytes( cache, padded.byteLength );
 
 	}
 

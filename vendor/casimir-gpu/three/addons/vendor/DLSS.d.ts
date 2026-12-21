@@ -127,6 +127,14 @@ export class DLSS {
    */
   static isSupported(device: NativeGpuDevice): boolean;
   /**
+   * Advances native NVIDIA provider initialization in concise frames until the
+   * capability is resolved or the bounded warmup budget expires.
+   * @param {NativeGpuDevice} device - Native Casimir GPU device.
+   * @param {{maxFrames?: number, intervalMs?: number}} [options] - Bounded warmup budget.
+   * @returns {Promise<boolean>} Whether DLSS is available after warmup.
+   */
+  static whenReady(device: NativeGpuDevice, options?: {maxFrames?: number, intervalMs?: number}): Promise<boolean>;
+  /**
    * Tests whether the condition represented by ray reconstruction supported holds.
    * @param {NativeGpuDevice} device - Native Casimir GPU device that owns and executes the resource.
    * @returns {boolean} Returns whether the tested condition holds.

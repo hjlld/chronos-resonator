@@ -2,6 +2,8 @@ import { TextureUsage } from '@casimir-gpu/gpu';
 import { builtinVariant } from '../../renderer/BuiltinPipelines.mjs';
 import { preparePrimitivePipelines } from '../../renderer/PrimitivePipelines.mjs';
 import { isBasicRasterMaterial, isForwardObject, materialList } from './NativeRendererDraw.mjs';
+import { pumpUploadBudget } from './ResourceUploadBackpressure.mjs';
+import { DLSS } from '../../../addons/vendor/DLSS.mjs';
 
 function materialTextures( material ) {
 
@@ -81,11 +83,20 @@ export async function prepareRenderer( renderer, scene ) {
 
 		}
 
-		for ( const texture of textures ) await renderer.cache.prepareTexture( texture );
+		for ( const texture of textures ) {
 
-		scene.traverseVisible( ( object ) => {
+			await renderer.cache.prepareTexture( texture );
+			await pumpUploadBudget( renderer );
 
-			if ( ! isForwardObject( object ) || object.isMeshletMesh ) return;
+		}
+
+		await pumpUploadBudget( renderer, true );
+
+		const visibleObjects = [];
+		scene.traverseVisible( ( object ) => visibleObjects.push( object ) );
+		for ( const object of visibleObjects ) {
+
+			if ( ! isForwardObject( object ) || object.isMeshletMesh ) continue;
 			if ( object.isSprite ) {
 
 				if ( materialList( object.material ).some( ( material ) => material?.isSpriteMaterial ) ) {
@@ -94,17 +105,21 @@ export async function prepareRenderer( renderer, scene ) {
 
 				}
 
-				return;
+				continue;
 
 			}
 
 			const materials = materialList( object.material ).filter( isBasicRasterMaterial );
 			if ( materials.length ) variants.push( builtinVariant( renderer.cache.getGeometry( object ) ) );
+			await pumpUploadBudget( renderer );
 
-		} );
-		if ( scene.environment?.isTexture ) await renderer.cache.prepareEnvironmentMap( scene.environment );
+		}
+
 		await renderer.builtins.prepare( variants );
 		await preparePrimitivePipelines( renderer, primitiveVariants );
+		await pumpUploadBudget( renderer, true );
+		if ( scene.environment?.isTexture ) await renderer.cache.prepareEnvironmentMap( scene.environment );
+		await pumpUploadBudget( renderer, true );
 		const meshlets = [];
 		scene.traverseVisible( ( object ) => {
 
@@ -136,6 +151,7 @@ export async function prepareRenderer( renderer, scene ) {
 
 	}
 
+	await DLSS.whenReady( renderer.device );
 	return true;
 
 }

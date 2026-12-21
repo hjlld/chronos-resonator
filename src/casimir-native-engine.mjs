@@ -1,8 +1,8 @@
 /**
- * Casimir Native Direct3D 12 Engine v2.6 (Handles BOTH Tier 2: Casimir Base without Streamline
+ * Casimir Native Direct3D 12 Engine v2.7 (Handles BOTH Tier 2: Casimir Base without Streamline
  * AND Tier 3: Casimir with NVIDIA Streamline DLSS / Ray Reconstruction / Reflex).
  *
- * v2.6 Upstream-SDK Verification:
+ * v2.7 Upstream-SDK Verification:
  *   - Uses the upstream Slab-Arena/FNV-1a ray-tracing scene table without monkey patches.
  *   - Fused SM 6.6 `ChronosDXRHybridPass` (selective glossy DXR reflections with real `foundryEnv`
  *     equirectangular sky, soft area shadows, contact AO, optional 1-bounce diffuse GI, motion-vector
@@ -33,7 +33,7 @@ import { DLSS } from '@casimir-gpu/three/addons/vendor/DLSS.mjs';
 import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
 import { Reflex } from '@casimir-gpu/three/addons/vendor/Reflex.mjs';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.6.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=2.7.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -42,13 +42,17 @@ import {
 	createChronosMaterialPalette,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.6.0';
+} from './scene-spec.mjs?v=2.7.0';
 import {
 	createChronosDXRHybridPass,
 	createChronosLightningArcSystem,
 	createLorentzPlasmaSystem,
 	createQuantumCoreShell,
-} from './custom-gpu-passes.mjs?v=2.6.0';
+} from './custom-gpu-passes.mjs?v=2.7.0';
+import {
+	createChronosAtmosphericParticles,
+	createChronosVolumetricAtmospherePass,
+} from './atmosphere-passes.mjs?v=2.7.0';
 
 const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
@@ -112,7 +116,7 @@ const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 
 				}
 				float radialMask = exp( - distCore * 5.2f );
-				color += accum * ( 0.028f * shaftDensity * coreVec.z * radialMask ) *
+				color += accum * ( 0.006f * shaftDensity * coreVec.z * radialMask ) *
 					( 0.5f + 0.5f * flareTint );
 
 			}
@@ -141,7 +145,7 @@ const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 			}
 			float coneMask = exp( - abs( uv.x - skyVec.x ) * 3.4f ) *
 				smoothstep( 0.72f, 0.02f, uv.y );
-			color += skyAccum * ( 0.045f * shaftDensity * skyVec.z * coneMask ) *
+			color += skyAccum * ( 0.009f * shaftDensity * skyVec.z * coneMask ) *
 				float3( 0.86f, 0.93f, 1.0f );
 
 		}
@@ -149,14 +153,17 @@ const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
 	}
 
 	float vignette = 1.0f - gradeVec.w * smoothstep( 0.18f, 0.86f, r2 );
-	return float4( saturate( max( color * vignette, float3( 0.0f, 0.0f, 0.0f ) ) ), 1.0f );
+	float3 toned = saturate( color * vignette );
+	float3 contrastCurve = toned * toned * ( 3.0f - 2.0f * toned );
+	color = max( lerp( toned, contrastCurve, 0.55f ), 0.0f );
+	return float4( saturate( color ), 1.0f );
 `;
 
 export async function createCasimirNativeEngine( { canvas, rawTextures, onBootProgress } ) {
 
 	const report = ( pct, label ) => typeof onBootProgress === 'function' && onBootProgress( pct, label );
 
-	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v2.6)...' );
+	report( 0.42, 'Initializing Direct3D 12 NativeRenderer & SM 6.6 device (v2.7)...' );
 	const renderer = new THREE.NativeRenderer( { canvas, clearColor: 0x04070c } );
 	const device = renderer.device;
 	if ( ! device?.isNative ) {
@@ -188,9 +195,6 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const textures = buildEngineTextures( THREE, rawTextures, { isWebGL: false } );
 	scene.environment = textures.foundryEnv;
 	scene.environmentIntensity = LIGHTING_REGIMES.twilight.envIntensity;
-	// Upload the 8 MiB equirectangular source and prepare GPU IBL before the large
-	// geometry set occupies the host-to-GPU persistent resource queue.
-	await renderer.cache.prepareEnvironmentMap( scene.environment );
 
 	const palette = createChronosMaterialPalette( THREE, textures, { isWebGL: false } );
 
@@ -215,12 +219,12 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.7.0' ),
 	] );
 
 	const assemblies = {
@@ -254,19 +258,42 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const sunLight = new THREE.DirectionalLight( reg0.sunColor, reg0.sunIntensity );
 	sunLight.position.set( ...reg0.sunPosition );
 
-	const coreLight = new THREE.PointLight( reg0.coreColor, reg0.coreIntensity, 16, 2 );
+	const coreLight = new THREE.PointLight( reg0.coreColor, reg0.coreIntensity, 22, 2 );
 	coreLight.position.set( ...CORE_CENTER );
 
-	const pitLight = new THREE.PointLight( reg0.pitColor, reg0.pitIntensity, 10, 2 );
+	const pitLight = new THREE.PointLight( reg0.pitColor, reg0.pitIntensity, 14, 2 );
 	pitLight.position.set( 0, - 1.85, 0 );
 
-	const westForgeLight = new THREE.PointLight( reg0.westBounceColor, reg0.westBounceIntensity, 11.5, 2 );
+	const westForgeLight = new THREE.PointLight( reg0.westBounceColor, reg0.westBounceIntensity, 18, 2 );
 	westForgeLight.position.set( - 9.15, 1.85, - 1.05 );
 
-	const eastCherenkovLight = new THREE.PointLight( reg0.eastBounceColor, reg0.eastBounceIntensity, 11.5, 2 );
+	const eastCherenkovLight = new THREE.PointLight( reg0.eastBounceColor, reg0.eastBounceIntensity, 16, 2 );
 	eastCherenkovLight.position.set( 9.15, 1.85, - 1.05 );
 
-	scene.add( ambientLight, sunLight, coreLight, pitLight, westForgeLight, eastCherenkovLight );
+	const hangingLightPositions = [
+		[ - 5.8, 7.6, - 4.2 ], [ 5.8, 7.6, - 4.2 ],
+		[ - 5.8, 7.6, 1.8 ], [ 5.8, 7.6, 1.8 ],
+		[ - 5.8, 7.6, 7.8 ], [ 5.8, 7.6, 7.8 ],
+	];
+	const hangingLights = hangingLightPositions.map( ( position ) => {
+
+		const light = new THREE.PointLight( 0xffbe76, 36, 14, 2 );
+		light.position.set( ...position );
+		return light;
+
+	} );
+	const consoleLights = [
+		[ - 3.35, 2.35, 9.05 ], [ 3.35, 2.35, 9.05 ],
+	].map( ( position ) => {
+
+		const light = new THREE.PointLight( 0xffe2be, 9.5, 6.0, 2 );
+		light.position.set( ...position );
+		return light;
+
+	} );
+
+	scene.add( ambientLight, sunLight, coreLight, pitLight, westForgeLight, eastCherenkovLight,
+		...hangingLights, ...consoleLights );
 
 	// 4. Multi-threaded Native C++ Jolt Physics Simulation
 	report( 0.65, 'Booting multi-threaded C++ Jolt Physics world...' );
@@ -450,6 +477,16 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	scene.add( plasmaSystem.mesh );
 	renderer.renderGraph.insertPassBefore( 'OpaqueForwardPass', plasmaSystem.computePass );
 
+	const atmosphericParticles = createChronosAtmosphericParticles( THREE, device );
+	scene.add( atmosphericParticles.mesh );
+	renderer.renderGraph.insertPassBefore( 'TransparentForwardPass',
+		atmosphericParticles.computePass );
+	const volumetricAtmospherePass = createChronosVolumetricAtmospherePass( THREE, {
+		enabled: true,
+		dxrEnabled: true,
+		shaftDensity: 0.42,
+	} );
+
 	const coreShell = createQuantumCoreShell( THREE, textures.waveguideEmissive );
 	scene.add( coreShell.mesh );
 
@@ -494,6 +531,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		}
 		lightningSystem.dispose();
 		plasmaSystem.dispose();
+		atmosphericParticles.dispose();
+		volumetricAtmospherePass.dispose();
 		coreShell.dispose();
 		physics.dispose();
 		renderer.dispose();
@@ -510,16 +549,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const dxrSupported = features.dxr === true || Number( adapterInfo.dxrTier ) > 0;
 	const isNvidiaAdapter = Number( adapterInfo.vendorId ) === 0x10de ||
 		/nvidia|geforce|rtx|quadro/i.test( String( adapterInfo.deviceName || '' ) );
-	if ( isNvidiaAdapter ) {
-
-		for ( let attempt = 0; attempt < 40 && ! DLSS.isSupported( device ); attempt ++ ) {
-
-			device.pumpFrame();
-			await new Promise( ( resolve ) => setTimeout( resolve, 250 ) );
-
-		}
-
-	}
+	volumetricAtmospherePass.dxrEnabled = dxrSupported;
 	const dlssSupported = DLSS.isSupported( device );
 	const dlssRrSupported = DLSS.isRayReconstructionSupported( device );
 	const fsr3Supported = FSR3.isSupported( device );
@@ -540,7 +570,9 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		if ( ! dxrHybridPass ) return;
 		const [ sx, sy, sz ] = cfg.sunPosition;
 		const sLen = Math.hypot( sx, sy, sz ) || 1;
-		dxrHybridPass.sunDir = [ sx / sLen, sy / sLen, sz / sLen ];
+		const normalizedSun = [ sx / sLen, sy / sLen, sz / sLen ];
+		dxrHybridPass.sunDir = normalizedSun;
+		volumetricAtmospherePass.sunDir = normalizedSun;
 		dxrHybridPass.sunIntensity = cfg.sunIntensity;
 		dxrHybridPass.coreIntensity = cfg.coreIntensity;
 		dxrHybridPass.forgeIntensity = cfg.westBounceIntensity;
@@ -658,7 +690,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const bloomPass = new BloomPass( {
 		id: 'BloomPass',
 		threshold: 1.05,
-		strength: 0.34,
+		strength: 0.40,
 		radius: 1.0,
 	} );
 	const dofPass = new DepthOfFieldPass( {
@@ -682,7 +714,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		exposure: 1.02,
 		saturation: 1.06,
 	} );
-	const volumetricCore = [ 0.5, 0.46, 1.0, 0.32 ];
+	const volumetricCore = [ 0.5, 0.46, 1.0, 0.42 ];
 	const volumetricSky = [ 0.5, 0.08, 1.0, 0.18 ];
 	const volumetricGrade = [ 0.36, 0.90, 1.0, 0.24 ];
 	const volumetricPostPass = new HLSLPostPass( {
@@ -703,6 +735,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	};
 
 	bloomPass.attach( renderer );
+	volumetricAtmospherePass.attach( renderer );
 	dofPass.attach( renderer );
 	motionBlurPass.attach( renderer );
 	toneMapPass.attach( renderer );
@@ -757,7 +790,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	let renderMode = 'hybrid';
 	let dxrEnabled = dxrSupported;
 	let giEnabled = false;
-	let shaftDensity = 0.32;
+	let shaftDensity = 0.42;
 	let targetCamPos = null;
 	let targetCamLook = null;
 	let targetFov = CAMERA_PRESETS.overview.fov;
@@ -767,6 +800,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		const cfg = LIGHTING_REGIMES[ key ] || LIGHTING_REGIMES.twilight;
 		activeRegime = key;
+		volumetricAtmospherePass.regime = key;
 		sunLight.color.setHex( cfg.sunColor );
 		sunLight.intensity = cfg.sunIntensity;
 		sunLight.position.set( ...cfg.sunPosition );
@@ -926,6 +960,15 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			regime: activeRegime,
 		} );
 		coreShell.update( { elapsed, camera, pulseBoost } );
+		volumetricAtmospherePass.elapsed = elapsed;
+		volumetricAtmospherePass.shaftDensity = shaftDensity;
+		atmosphericParticles.update( {
+			elapsed,
+			delta: dt,
+			camera,
+			shaftDensity: volumetricAtmospherePass.enabled ? shaftDensity : 0,
+			regime: activeRegime,
+		} );
 
 		// Project 3D Quantum Core & Overhead Skylight Oculus into reflected HLSLPostPass vectors.
 		coreProjScratch.set( ...CORE_CENTER ).project( camera );
@@ -989,7 +1032,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 	window.addEventListener( 'resize', onResize );
 
-	report( 1.0, 'Casimir Native Direct3D 12 v2.6 pipeline active.' );
+	report( 1.0, 'Casimir Native Direct3D 12 v2.7 pipeline active.' );
 	frameId = requestAnimationFrame( tick );
 
 	const dlssVersions = DLSS.getSupportedVersions( device );
@@ -1017,13 +1060,15 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 		get motionBlurPass() { return motionBlurPass; },
 		get toneMapPass() { return toneMapPass; },
 		get volumetricPostPass() { return volumetricPostPass; },
+		get volumetricAtmospherePass() { return volumetricAtmospherePass; },
+		get atmosphericParticles() { return atmosphericParticles; },
 		get dxrHybridPass() { return dxrHybridPass; },
 		tierBadgeText: tier === 3
 			? '[ TIER 3 · CASIMIR D3D12 + NVIDIA STREAMLINE DLSS ]'
 			: ( dxrSupported
 				? '[ TIER 2 · CASIMIR D3D12 + DXR 1.1 + AMD FSR 3.1 ]'
 				: '[ TIER 2 · CASIMIR D3D12 SM 6.6 + AMD FSR 3.1 ]' ),
-		backendLabel: 'DIRECT3D 12 · SM 6.6 · v2.6',
+		backendLabel: 'DIRECT3D 12 · SM 6.6 · v2.7',
 		tierNotice,
 		capabilities: {
 			isNative: true,
@@ -1163,6 +1208,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			if ( renderMode === 'pathtrace' ) setRenderMode( 'hybrid' );
 			dxrEnabled = typeof force === 'boolean' ? force : ! dxrEnabled;
 			dxrHybridPass.setEnabled( dxrEnabled );
+			volumetricAtmospherePass.dxrEnabled = dxrEnabled;
 			dxrHybridPass.resetHistory();
 			return dxrEnabled;
 
@@ -1198,6 +1244,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 			const next = typeof force === 'boolean' ? force : ! volumetricPostPass.enabled;
 			volumetricPostPass.setEnabled( next );
+			volumetricAtmospherePass.setEnabled( next );
 			return volumetricPostPass.enabled;
 
 		},
@@ -1231,6 +1278,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 			shaftDensity = Math.max( 0, Number( val ) || 0 );
 			volumetricCore[ 3 ] = shaftDensity;
+			volumetricAtmospherePass.shaftDensity = shaftDensity;
 			syncVolumetricUniforms();
 
 		},
@@ -1264,6 +1312,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			motionBlurPass.dispose();
 			toneMapPass.dispose();
 			volumetricPostPass.dispose();
+			volumetricAtmospherePass.dispose();
+			atmosphericParticles.dispose();
 			lightningSystem.dispose();
 			plasmaSystem.dispose();
 			coreShell.dispose();

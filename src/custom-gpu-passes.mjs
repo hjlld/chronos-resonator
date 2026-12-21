@@ -1,5 +1,5 @@
 /**
- * Chronos Resonator v2.6 — Showcase-owned Direct3D 12 Shader Model 6.6 GPU Compute,
+ * Chronos Resonator v2.7 — Showcase-owned Direct3D 12 Shader Model 6.6 GPU Compute,
  * Hybrid DXR 1.1 and HLSL fields built directly on `@casimir-gpu/gpu` & `@casimir-gpu/three`:
  *
  *   1. `createChronosDXRHybridPass`: Fused single-pass SM 6.6 Inline-DXR (`RayQuery`) glossy
@@ -215,7 +215,7 @@ struct RTSurface {
   float pad3;
 };
 `;
-import { CORE_CENTER } from './scene-spec.mjs?v=2.6.0';
+import { CORE_CENTER } from './scene-spec.mjs?v=2.7.0';
 
 const _f32Scratch = new Float32Array( 1 );
 const _u32Scratch = new Uint32Array( _f32Scratch.buffer );
@@ -399,7 +399,10 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float shadowVis = 1.0f;
 	if ( sunDir.y > 0.15f && worldPos.y < 10.65f && dot( normal, sunDir ) > 0.02f ) {
 		float2 roofXZ = worldPos.xz + sunDir.xz * ( ( 10.85f - worldPos.y ) / sunDir.y );
-		if ( length( roofXZ ) < 4.75f ) {
+		if ( length( roofXZ ) >= 4.65f ) {
+			// The concrete vault occludes the low-angle sun everywhere outside the open oculus.
+			shadowVis = 0.15f;
+		} else {
 			float3 sTang = normalize( cross( abs( sunDir.y ) < 0.94f ? float3( 0, 1, 0 ) : float3( 1, 0, 0 ), sunDir ) );
 			float3 sBit = cross( sunDir, sTang );
 			float sAng = r1 * 6.2831853f;
@@ -561,7 +564,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float basePeak = max( base.r, max( base.g, base.b ) );
 	float occProtect = saturate( ( basePeak - 0.85f ) * 0.85f );
 	float effOcc = lerp( occ, 1.0f, occProtect );
-	float3 color = base.rgb * lerp( 0.54f, 1.0f, effOcc );
+	float3 color = base.rgb * lerp( 0.24f, 1.0f, effOcc );
 
 	float maxRough = max( camPosAndMaxRough.w, 0.05f );
 	if ( rough < maxRough ) {
@@ -571,10 +574,12 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		float NoV = saturate( dot( nC, V ) );
 		float oneMinus = 1.0f - NoV;
 		float fresnelPow = oneMinus * oneMinus * oneMinus * oneMinus * oneMinus;
-		float3 F0 = lerp( float3( 0.055f, 0.055f, 0.055f ), albedo, metal );
+		float wetBasalt = ( 1.0f - metal ) * saturate( 1.0f - rough / max( maxRough, 0.18f ) );
+		float dielectricF0 = lerp( 0.055f, 0.085f, wetBasalt );
+		float3 F0 = lerp( float3( dielectricF0, dielectricF0, dielectricF0 ), albedo, metal );
 		float3 F = F0 + ( 1.0f - F0 ) * fresnelPow;
 		float glossWeight = saturate( 1.0f - rough / maxRough );
-		color += rtSignal * F * ( glossWeight * 0.82f );
+		color += rtSignal * F * ( glossWeight * lerp( 0.88f, 1.04f, wetBasalt ) );
 	} else {
 		color += rtSignal * albedo * ( 1.0f - metal ) * effOcc;
 	}
@@ -1597,10 +1602,12 @@ export function createQuantumCoreShell( THREE, waveguideTexture ) {
 				}
 			}
 
-			float3 cyanCore = float3( 0.48, 0.94, 1.0 );
-			float3 rimGlow = lerp( cyanCore, interference, 0.45 ) * ( 0.55 + 1.55 * fresnel ) + circuit * 0.35;
-			rimGlow *= ( 1.0 + pulseBoost * 1.25 );
-			float alpha = saturate( 0.06 + fresnel * 0.46 );
+			float3 cyanCorona = float3( 0.48, 0.94, 1.0 );
+			float3 corona = lerp( cyanCorona, interference, 0.45 ) * ( 0.50 + 1.42 * fresnel ) + circuit * 0.32;
+			float centerSpecies = pow( max( cosTheta, 0.0 ), 5.0 );
+			float3 whiteHot = centerSpecies * float3( 2.4, 3.6, 4.2 );
+			float3 rimGlow = ( corona + whiteHot ) * ( 1.0 + pulseBoost * 1.25 );
+			float alpha = saturate( 0.12 + 0.32 * fresnel + 0.74 * centerSpecies );
 			return float4( max( rimGlow, 0.0 ), alpha );
 		}
 	`;
@@ -1613,7 +1620,7 @@ export function createQuantumCoreShell( THREE, waveguideTexture ) {
 		depthTest: true,
 		depthWrite: false,
 		side: 2,
-		blending: BlendMode.ALPHA,
+		blending: BlendMode.ADDITIVE,
 		uniforms: {
 			mvp: new THREE.Matrix4(),
 			model: new THREE.Matrix4(),

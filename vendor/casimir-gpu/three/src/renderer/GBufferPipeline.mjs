@@ -361,7 +361,8 @@ export class GBufferPipeline {
 		f[ 60 ] = - this._jitter[ 0 ] * 2 / target.width;
 		f[ 61 ] = this._jitter[ 1 ] * 2 / target.height;
 		const requiresAlphaTest = acceleration.instances.some( ( instance ) =>
-			( instance.flags & 1 ) !== 0 || instance.blasRecord?.descriptor?.opaque === false );
+			( ( instance.mask ?? 0xff ) & 0x01 ) !== 0 &&
+			( ( instance.flags & 1 ) !== 0 || instance.blasRecord?.descriptor?.opaque === false ) );
 		const variant = requiresAlphaTest ? this.compiled.alphaTest : this.compiled.opaque;
 		encoder.dispatchCompute( {
 			pipeline: variant.pipeline,

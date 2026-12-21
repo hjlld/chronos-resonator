@@ -3,6 +3,8 @@ import {
 	MissingGuideBufferError, UnsupportedCapabilityError,
 } from './errors.mjs';
 
+/** @typedef {{maxFrames?: number, intervalMs?: number}} DLSSWarmupOptions */
+
 /** DLSS upscaler for supported NVIDIA graphics adapters, with optional Ray Reconstruction. */
 export class DLSS extends UpscalerPass {
 
@@ -25,6 +27,45 @@ export class DLSS extends UpscalerPass {
 	static isSupported( device ) {
 
 		return adapterFeatures( device ).features.dlss === true;
+
+	}
+	/**
+		* Advances native vendor initialization in short frames until DLSS is
+		* resolved, the provider reports initialization, or a hard DLL error occurs.
+		* @param {Parameters<typeof import('@casimir-gpu/three/addons/vendor/DLSS').DLSS.isSupported>[0]} device - Graphics device.
+		* @param {DLSSWarmupOptions} [options] - Warmup frame budget and pacing.
+		* @returns {Promise<boolean>} Whether DLSS is available after warmup.
+		*/
+	static async whenReady( device, options = {} ) {
+
+		const adapter = device?.getAdapterInfo?.() || {};
+		const nvidia = Number( adapter.vendorId ) === 0x10de ||
+			/nvidia|geforce|rtx|quadro/i.test( String( adapter.deviceName || '' ) );
+		if ( ! nvidia || DLSS.isSupported( device ) || device?._casimirVendorWarmupDone ) {
+
+			return DLSS.isSupported( device );
+
+		}
+
+		const maxFrames = Math.max( 1, Math.min( 90, Math.floor( Number( options.maxFrames ?? 90 ) || 90 ) ) );
+		const intervalMs = Math.max( 0, Number( options.intervalMs ?? 16 ) || 0 );
+		const hardDllError = /no streamline|streamline.*(dll|missing|unavailable)|sl[._-]?dll|dlss.*not found/i;
+		device._casimirVendorWarmupFrames = 0;
+		for ( let frame = 0; frame < maxFrames; frame ++ ) {
+
+			device.pumpFrame?.();
+			device._casimirVendorWarmupFrames = frame + 1;
+			if ( intervalMs > 0 ) await new Promise( ( resolve ) => setTimeout( resolve, intervalMs ) );
+			const info = device.getAdapterInfo?.() || {};
+			const features = info.features || {};
+			const vendor = info.vendor || {};
+			if ( features.dlss === true || vendor.initialized === true ||
+				hardDllError.test( `${vendor.lastError || ''} ${info.lastError || ''}` ) ) break;
+
+		}
+
+		device._casimirVendorWarmupDone = true;
+		return DLSS.isSupported( device );
 
 	}
 	/**

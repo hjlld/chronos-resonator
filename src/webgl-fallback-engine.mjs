@@ -1,5 +1,5 @@
 /**
- * Tier 1 — Standard Browser WebGL2 Engine v2.6 (Chrome, Edge, Firefox, Safari).
+ * Tier 1 — Standard Browser WebGL2 Engine v2.7 (Chrome, Edge, Firefox, Safari).
  *
  * Loads the exact same 6 Blender glTF 2.0 assemblies (294 discrete named meshes + 40 branching
  * 3D electrical lightning filaments + 84 rigid-body energy cells = 418+ discrete 3D entities)
@@ -15,7 +15,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { buildEngineTextures } from './texture-decode.mjs?v=2.6.0';
+import { buildEngineTextures } from './texture-decode.mjs?v=2.7.0';
 import {
 	CAMERA_PRESETS,
 	CORE_CENTER,
@@ -25,7 +25,7 @@ import {
 	createGyroLightningArcs,
 	generateKineticCellSpawnLayout,
 	updateGyroscopeKinematics,
-} from './scene-spec.mjs?v=2.6.0';
+} from './scene-spec.mjs?v=2.7.0';
 
 function createWebGLThinFilmShell( waveguideTexture ) {
 
@@ -34,7 +34,7 @@ function createWebGLThinFilmShell( waveguideTexture ) {
 		transparent: true,
 		depthWrite: false,
 		side: THREE.DoubleSide,
-		blending: THREE.NormalBlending,
+		blending: THREE.AdditiveBlending,
 		uniforms: {
 			uTime: { value: 0 },
 			uFilmThickness: { value: 520 },
@@ -82,10 +82,12 @@ function createWebGLThinFilmShell( waveguideTexture ) {
 				vec2 scrolledUv = vUv * 2.0 + vec2( uTime * 0.04, - uTime * 0.025 );
 				vec3 circuit = texture2D( uWaveguide, scrolledUv ).rgb;
 
-				vec3 cyanCore = vec3( 0.48, 0.94, 1.0 );
-				vec3 rimGlow = mix( cyanCore, interference, 0.45 ) * ( 0.55 + 1.45 * fresnel ) + circuit * 0.32;
-				rimGlow *= ( 1.0 + uPulseBoost * 1.2 );
-				float alpha = clamp( 0.06 + fresnel * 0.44, 0.0, 1.0 );
+				vec3 cyanCorona = vec3( 0.48, 0.94, 1.0 );
+				vec3 corona = mix( cyanCorona, interference, 0.45 ) * ( 0.50 + 1.42 * fresnel ) + circuit * 0.32;
+				float centerSpecies = pow( max( cosTheta, 0.0 ), 5.0 );
+				vec3 rimGlow = ( corona + centerSpecies * vec3( 2.4, 3.6, 4.2 ) ) *
+					( 1.0 + uPulseBoost * 1.2 );
+				float alpha = clamp( 0.12 + 0.32 * fresnel + 0.74 * centerSpecies, 0.0, 1.0 );
 				gl_FragColor = vec4( rimGlow, alpha );
 			}
 		`,
@@ -100,7 +102,7 @@ function createWebGLThinFilmShell( waveguideTexture ) {
 const OpticalVolumetricShader = {
 	uniforms: {
 		tDiffuse: { value: null },
-		uCoreScreen: { value: new THREE.Vector4( 0.5, 0.46, 1.0, 0.32 ) },
+		uCoreScreen: { value: new THREE.Vector4( 0.5, 0.46, 1.0, 0.42 ) },
 		uSkylightScreen: { value: new THREE.Vector3( 0.5, 0.08, 1.0 ) },
 		uFlareTint: { value: new THREE.Vector3( 0.36, 0.90, 1.0 ) },
 		uEnabled: { value: 1.0 },
@@ -162,7 +164,7 @@ const OpticalVolumetricShader = {
 						}
 
 						float radialMask = exp( - distCore * 4.8 );
-						color += accumShafts * ( 0.0085 * uCoreScreen.w * uCoreScreen.z * radialMask ) * ( 0.55 + 0.55 * uFlareTint );
+						color += accumShafts * ( 0.006 * uCoreScreen.w * uCoreScreen.z * radialMask ) * ( 0.55 + 0.55 * uFlareTint );
 					}
 				}
 
@@ -180,7 +182,7 @@ const OpticalVolumetricShader = {
 						sDecay *= 0.92;
 					}
 					float coneMask = exp( - abs( vUv.x - skyUvTarget.x ) * 3.2 ) * smoothstep( 0.22, 0.98, vUv.y );
-					color += sAccum * ( 0.013 * uCoreScreen.w * coneMask ) * vec3( 0.86, 0.93, 1.0 );
+					color += sAccum * ( 0.009 * uCoreScreen.w * coneMask ) * vec3( 0.86, 0.93, 1.0 );
 				}
 			}
 
@@ -302,6 +304,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 	const scene = new THREE.Scene();
 	scene.background = new THREE.Color( 0x04070c );
+	scene.fog = new THREE.FogExp2( 0x536b86, 0.009 );
 
 	const camera = new THREE.PerspectiveCamera(
 		CAMERA_PRESETS.overview.fov,
@@ -351,12 +354,12 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 		controlDeckGltf,
 		ingotGltf,
 	] = await Promise.all( [
-		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/control_deck.glb?v=2.6.0' ),
-		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.6.0' ),
+		loader.loadAsync( './assets/models/foundry_chamber.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/chronos_gyroscope.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/containment_pylons.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/cryo_infrastructure.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/control_deck.glb?v=2.7.0' ),
+		loader.loadAsync( './assets/models/kinetic_ingot.glb?v=2.7.0' ),
 	] );
 
 	const assemblies = {
@@ -385,7 +388,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 
 	// 3. Lights + 2048x2048 PCFSoftShadowMap calibrated to Concept Art
 	const reg0 = LIGHTING_REGIMES.twilight;
-	const ambientLight = new THREE.AmbientLight( reg0.ambientColor, reg0.ambientIntensity * 1.25 );
+	const ambientLight = new THREE.AmbientLight( reg0.ambientColor, reg0.ambientIntensity );
 
 	const sunLight = new THREE.DirectionalLight( reg0.sunColor, reg0.sunIntensity );
 	sunLight.position.set( ...reg0.sunPosition );
@@ -399,19 +402,40 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	sunLight.shadow.camera.bottom = - 12.5;
 	sunLight.shadow.bias = - 0.0004;
 
-	const coreLight = new THREE.PointLight( reg0.coreColor, reg0.coreIntensity, 16, 2 );
+	const coreLight = new THREE.PointLight( reg0.coreColor, reg0.coreIntensity, 22, 2 );
 	coreLight.position.set( ...CORE_CENTER );
 
-	const pitLight = new THREE.PointLight( reg0.pitColor, reg0.pitIntensity, 10, 2 );
+	const pitLight = new THREE.PointLight( reg0.pitColor, reg0.pitIntensity, 14, 2 );
 	pitLight.position.set( 0, - 1.85, 0 );
 
-	const westForgeLight = new THREE.PointLight( reg0.westBounceColor, reg0.westBounceIntensity, 11.5, 2 );
+	const westForgeLight = new THREE.PointLight( reg0.westBounceColor, reg0.westBounceIntensity, 18, 2 );
 	westForgeLight.position.set( - 9.15, 1.85, - 1.05 );
 
-	const eastCherenkovLight = new THREE.PointLight( reg0.eastBounceColor, reg0.eastBounceIntensity, 11.5, 2 );
+	const eastCherenkovLight = new THREE.PointLight( reg0.eastBounceColor, reg0.eastBounceIntensity, 16, 2 );
 	eastCherenkovLight.position.set( 9.15, 1.85, - 1.05 );
 
-	scene.add( ambientLight, sunLight, coreLight, pitLight, westForgeLight, eastCherenkovLight );
+	const hangingLights = [
+		[ - 5.8, 7.6, - 4.2 ], [ 5.8, 7.6, - 4.2 ],
+		[ - 5.8, 7.6, 1.8 ], [ 5.8, 7.6, 1.8 ],
+		[ - 5.8, 7.6, 7.8 ], [ 5.8, 7.6, 7.8 ],
+	].map( ( position ) => {
+
+		const light = new THREE.PointLight( 0xffbe76, 36, 14, 2 );
+		light.position.set( ...position );
+		return light;
+
+	} );
+	const consoleLights = [
+		[ - 3.35, 2.35, 9.05 ], [ 3.35, 2.35, 9.05 ],
+	].map( ( position ) => {
+
+		const light = new THREE.PointLight( 0xffe2be, 9.5, 6.0, 2 );
+		light.position.set( ...position );
+		return light;
+
+	} );
+	scene.add( ambientLight, sunLight, coreLight, pitLight, westForgeLight, eastCherenkovLight,
+		...hangingLights, ...consoleLights );
 
 	// 4. Custom WebGL2 Effects: Thin-Film Containment Halo + 40 Branching 3D Lightning Bolts + 1,024 Micro-Sparks
 	report( 0.80, 'Building custom GLSL thin-film shell, 40 branching lightning bolts & micro-sparks...' );
@@ -715,7 +739,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	];
 
 	let activeRegime = 'twilight';
-	let shaftDensity = 0.32;
+	let shaftDensity = 0.42;
 	let volumetricEnabled = true;
 	let targetCamPos = null;
 	let targetCamLook = null;
@@ -849,7 +873,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 	return {
 		tier: 1,
 		tierBadgeText: '[ TIER 1 · STANDARD BROWSER · WEBGL2 PBR + IBL ]',
-		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.6',
+		backendLabel: 'WEBGL 2.0 · GLSL ES 3.0 · v2.7',
 		tierNotice: notice,
 		capabilities: {
 			isNative: false,
@@ -946,7 +970,7 @@ export async function createWebGLFallbackEngine( { canvas, rawTextures, onBootPr
 			sunLight.intensity = cfg.sunIntensity;
 			sunLight.position.set( ...cfg.sunPosition );
 			ambientLight.color.setHex( cfg.ambientColor );
-			ambientLight.intensity = cfg.ambientIntensity * 1.25;
+			ambientLight.intensity = cfg.ambientIntensity;
 			coreLight.color.setHex( cfg.coreColor );
 			coreLight.intensity = cfg.coreIntensity;
 			pitLight.color.setHex( cfg.pitColor );

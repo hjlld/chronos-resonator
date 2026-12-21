@@ -3,6 +3,7 @@ import { EnvironmentMapCache, buildMipUploadChain, shouldGenerateMipmaps } from 
 import { GpuIblCompute } from './GpuIblCompute.mjs';
 import { GpuMipmapCompute } from './GpuMipmapCompute.mjs';
 import { extractTextureBytes } from './TexturePixelExtractor.mjs';
+import { recordUploadBytes, writeWithUploadRetry } from '../internal/renderer/ResourceUploadBackpressure.mjs';
 
 function textureFormat( texture ) {
 
@@ -55,6 +56,15 @@ export class TextureResourceStore {
 		this.environmentSourceVersions = new WeakMap();
 		this.environments = new EnvironmentMapCache( device,
 			TextureUsage.SAMPLED | TextureUsage.COPY_DST | TextureUsage.STORAGE, this.gpuIbl, this );
+
+	}
+
+	_writeTexture( resource, description, bytes ) {
+
+		const written = writeWithUploadRetry( this.device,
+			() => this.device.writeTexture( resource, description, bytes ) );
+		if ( written ) recordUploadBytes( this.owner, bytes.byteLength );
+		return written;
 
 	}
 
@@ -114,7 +124,7 @@ export class TextureResourceStore {
 			usage: TextureUsage.SAMPLED | TextureUsage.COPY_DST | TextureUsage.STORAGE, bindless: true,
 			label: texture.name || 'Texture' } );
 		if ( ! resource?.handle ) throw new Error( 'Native GPU failed to create a texture' );
-		if ( ! this.device.writeTexture( resource, { mipLevel: 0, width, height,
+		if ( ! this._writeTexture( resource, { mipLevel: 0, width, height,
 			bytesPerRow: width * bpp }, source ) ) {
 
 			this.device.destroy( resource );
@@ -140,7 +150,7 @@ export class TextureResourceStore {
 
 	_upload( texture, resource, format, bpp, uploads ) {
 
-		for ( const upload of uploads ) if ( ! this.device.writeTexture( resource, {
+		for ( const upload of uploads ) if ( ! this._writeTexture( resource, {
 			mipLevel: upload.mipLevel, width: upload.width, height: upload.height, bytesPerRow: upload.width * bpp,
 		}, bytesOf( upload.data ) ) ) {
 
@@ -205,7 +215,7 @@ export class TextureResourceStore {
 			const format = textureFormat( texture );
 			const bytesPerPixel = format === 'rgba32float' ? 16 : format === 'rgba16float' ? 8 : 4;
 			const bytes = extractTextureBytes( texture, width, height )?.subarray( 0, width * height * bytesPerPixel );
-			if ( bytes && ! this.device.writeTexture( resource, { mipLevel: 0, width, height,
+			if ( bytes && ! this._writeTexture( resource, { mipLevel: 0, width, height,
 				bytesPerRow: width * bytesPerPixel }, bytes ) ) throw new Error( 'Environment source upload failed' );
 			this.environmentSourceVersions.set( texture, version );
 
