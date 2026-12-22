@@ -1,8 +1,9 @@
 import { waitShaderDiagnostic } from './UniformPacker.mjs';
 
-const SOURCE = `
+const CUBE_SOURCE = `
+SamplerState CasimirLinearWrapSampler : register(s0);
 cbuffer IblParams : register(b0) {
-	uint outputIndex; uint sourceIndex; uint outputWidth; uint outputHeight; uint level;
+	uint outputIndex; uint sourceIndex; uint faceSize; uint level;
 };
 float RadicalInverse(uint value) {
 	value = (value << 16u) | (value >> 16u);
@@ -10,31 +11,18 @@ float RadicalInverse(uint value) {
 	value = ((value & 0x33333333u) << 2u) | ((value & 0xCCCCCCCCu) >> 2u);
 	return float(reversebits(value)) * 2.3283064365386963e-10f;
 }
-float3 Direction(uint x, uint y, uint width, uint height) {
-	float phi = ((float(x) + 0.5f) / float(width) - 0.5f) * 6.28318530718f;
-	float theta = (float(y) + 0.5f) / float(height) * 3.14159265359f;
-	float sine = sin(theta);
-	return float3(sine * cos(phi), cos(theta), sine * sin(phi));
-}
-float2 EquirectangularUv(float3 direction) {
-	return float2(atan2(direction.z, direction.x) * 0.15915494309f + 0.5f,
-		acos(clamp(direction.y, -1.0f, 1.0f)) * 0.31830988618f);
+float3 CubeDirection(uint face, float u, float v) {
+	if (face == 0u) return normalize(float3( 1.0f, -v, -u));
+	if (face == 1u) return normalize(float3(-1.0f, -v,  u));
+	if (face == 2u) return normalize(float3( u,  1.0f,  v));
+	if (face == 3u) return normalize(float3( u, -1.0f, -v));
+	if (face == 4u) return normalize(float3( u, -v,  1.0f));
+	return normalize(float3(-u, -v, -1.0f));
 }
 float3 SampleEnvironment(Texture2D<float4> source, float3 direction) {
-	uint width = 1u, height = 1u;
-	source.GetDimensions(width, height);
-	float2 uv = EquirectangularUv(direction);
-	float2 position = uv * float2(width, height) - 0.5f;
-	float2 floorPosition = floor(position), fraction = position - floorPosition;
-	int x0 = int(floorPosition.x), y0 = int(floorPosition.y);
-	int x1 = (x0 + 1 + int(width)) % int(width);
-	int y1 = clamp(y0 + 1, 0, int(height) - 1);
-	x0 = (x0 + int(width)) % int(width); y0 = clamp(y0, 0, int(height) - 1);
-	float3 a = source.Load(int3(x0, y0, 0)).rgb;
-	float3 b = source.Load(int3(x1, y0, 0)).rgb;
-	float3 c = source.Load(int3(x0, y1, 0)).rgb;
-	float3 d = source.Load(int3(x1, y1, 0)).rgb;
-	return lerp(lerp(a, b, fraction.x), lerp(c, d, fraction.x), fraction.y);
+	float2 uv = float2(atan2(direction.z, direction.x) * 0.15915494309f + 0.5f,
+		acos(clamp(direction.y, -1.0f, 1.0f)) * 0.31830988618f);
+	return source.SampleLevel(CasimirLinearWrapSampler, uv, 0.0f).rgb;
 }
 void Basis(float3 normal, out float3 tangent, out float3 bitangent) {
 	float3 up = abs(normal.y) < 0.999f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
@@ -73,15 +61,17 @@ float3 Diffuse(Texture2D<float4> source, float3 normal) {
 	return sum / 64.0f;
 }
 [numthreads(8, 8, 1)] void CSMain(uint3 id : SV_DispatchThreadID) {
-	if (id.x >= outputWidth || id.y >= outputHeight) return;
+	if (id.x >= faceSize || id.y >= faceSize || id.z >= 6u) return;
 	Texture2D<float4> source = ResourceDescriptorHeap[NonUniformResourceIndex(sourceIndex)];
-	RWTexture2D<float4> output = ResourceDescriptorHeap[NonUniformResourceIndex(outputIndex)];
-	float3 normal = Direction(id.x, id.y, outputWidth, outputHeight);
+	RWTexture2DArray<float4> output = ResourceDescriptorHeap[NonUniformResourceIndex(outputIndex)];
+	float u = ((float(id.x) + 0.5f) / float(faceSize)) * 2.0f - 1.0f;
+	float v = ((float(id.y) + 0.5f) / float(faceSize)) * 2.0f - 1.0f;
+	float3 normal = CubeDirection(id.z, u, v);
 	float3 color = level < 5u ? Ggx(source, normal, float(level) * 0.25f) : Diffuse(source, normal);
-	output[id.xy] = float4(max(color, 0.0f), 1.0f);
+	output[id] = float4(max(color, 0.0f), 1.0f);
 }`;
 
-/** Compiles and dispatches the native GPU equirectangular IBL prefilter. */
+/** Compiles and dispatches native D3D12 TextureCube IBL prefilter (6 faces x 6 mip levels). */
 export class GpuIblCompute {
 
 	constructor( device ) {
@@ -97,11 +87,11 @@ export class GpuIblCompute {
 		if ( this._preparing ) return this._preparing;
 		this._preparing = ( async () => {
 
-			this.shader = this.device.createShaderModule( { source: SOURCE, stage: 'compute',
+			this.shader = this.device.createShaderModule( { source: CUBE_SOURCE, stage: 'compute',
 				entryPoint: 'CSMain', target: 'cs_6_6' } );
-			await waitShaderDiagnostic( this.device, this.shader, 'GPU environment IBL' );
+			await waitShaderDiagnostic( this.device, this.shader, 'GPU TextureCube IBL' );
 			this.pipeline = this.device.createComputePipeline( { shader: this.shader, bindless: true } );
-			if ( ! this.pipeline?.handle ) throw new Error( 'GPU environment IBL pipeline creation failed' );
+			if ( ! this.pipeline?.handle ) throw new Error( 'GPU TextureCube IBL pipeline creation failed' );
 			this.compiled = true;
 			return true;
 
@@ -120,21 +110,28 @@ export class GpuIblCompute {
 
 	generate( source, output ) {
 
-		if ( ! this.compiled ) throw new Error( 'GPU environment IBL is not prepared' );
+		if ( ! this.compiled ) throw new Error( 'GPU TextureCube IBL is not prepared' );
 		const encoder = this.device.createCommandEncoder();
-		for ( let level = 0, width = 256, height = 128; level < 6; level ++, width >>= 1, height >>= 1 ) {
+		const baseSize = output.width || 128;
+		encoder.barrier?.( [
+			{ resource: source, stateAfter: 'srv_compute' },
+			{ resource: output, stateAfter: 'uav' },
+		] );
+		for ( let level = 0, faceSize = baseSize; level < 6; level ++, faceSize = Math.max( 1, faceSize >> 1 ) ) {
 
 			encoder.dispatchCompute( { pipeline: this.pipeline,
-				workgroups: [ Math.ceil( width / 8 ), Math.ceil( height / 8 ), 1 ],
+				workgroups: [ Math.ceil( faceSize / 8 ), Math.ceil( faceSize / 8 ), 6 ],
+				explicitSync: true,
 				constants: new Uint32Array( [
 					this.device.getDescriptorIndex( output, 'uav', level ),
 					this.device.getDescriptorIndex( source, 'srv' ),
-					width, height, level,
+					faceSize, level,
 				] ) } );
 
 		}
 
-		if ( ! encoder.submit( false ) ) throw new Error( 'GPU environment IBL dispatch failed' );
+		encoder.barrier?.( [ { resource: output, stateAfter: 'srv' } ] );
+		if ( ! encoder.submit( false ) ) throw new Error( 'GPU TextureCube IBL dispatch failed' );
 		return true;
 
 	}

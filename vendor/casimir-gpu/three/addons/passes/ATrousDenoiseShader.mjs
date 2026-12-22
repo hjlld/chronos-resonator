@@ -6,8 +6,8 @@ export const ATROUS_COPY_SHADER = `
 cbuffer Copy : register(b0) { uint4 p; };
 [numthreads(8,8,1)] void CopyMain(uint3 id : SV_DispatchThreadID) {
   if (id.x >= p.z || id.y >= p.w) return;
-  Texture2D<float4> source = ResourceDescriptorHeap[NonUniformResourceIndex(p.x)];
-  RWTexture2D<float4> target = ResourceDescriptorHeap[NonUniformResourceIndex(p.y)];
+  Texture2D<float4> source = ResourceDescriptorHeap[p.x];
+  RWTexture2D<float4> target = ResourceDescriptorHeap[p.y];
   target[id.xy] = source.Load(int3(id.xy, 0));
 }`;
 
@@ -31,29 +31,35 @@ float ATrousAoFactor(float ao, float protectEmissive) {
  * @type {string}
  */
 export const ATROUS_COMPOSE_SHADER = `
+SamplerState CasimirLinearClampSampler : register(s1);
 cbuffer Compose : register(b0) {
   uint4 p; uint4 q; uint4 r; float4 camera;
   float4x4 invViewProj;
 };
 float4 Load4(uint index, int2 pixel) {
   if (index == 0u) return float4(0,0,0,0);
-  Texture2D<float4> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+  Texture2D<float4> texture = ResourceDescriptorHeap[index];
   return texture.Load(int3(pixel, 0));
+}
+float4 Sample4(uint index, float2 uv) {
+  if (index == 0u) return float4(0,0,0,0);
+  Texture2D<float4> texture = ResourceDescriptorHeap[index];
+  return texture.SampleLevel(CasimirLinearClampSampler, uv, 0);
 }
 float Load1(uint index, int2 pixel) {
   if (index == 0u) return 0.0f;
-  Texture2D<float> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+  Texture2D<float> texture = ResourceDescriptorHeap[index];
   return texture.Load(int3(pixel, 0));
 }
 ${ATROUS_PROTECTION_SHADER}
 [numthreads(8,8,1)] void ComposeMain(uint3 id : SV_DispatchThreadID) {
   if (id.x >= r.x || id.y >= r.y) return;
   int2 pixel = int2(id.xy);
+  float2 uv = (float2(id.xy) + 0.5f) / float2(r.x, r.y);
   float4 base = Load4(p.x, pixel);
   float depth = Load1(p.y, pixel);
   float4 normalRoughness = Load4(p.z, pixel);
-  RWTexture2D<float4> target =
-      ResourceDescriptorHeap[NonUniformResourceIndex(p.w)];
+  RWTexture2D<float4> target = ResourceDescriptorHeap[p.w];
   if (depth >= 0.999999f) { target[id.xy] = base; return; }
   float4 nr = normalRoughness;
   float4 am = Load4(q.x, pixel);
@@ -61,11 +67,11 @@ ${ATROUS_PROTECTION_SHADER}
   float roughness = saturate(nr.a);
   float3 albedo = am.rgb;
   float metalness = saturate(am.a);
-  float shadow = q.y != 0u ? saturate(Load4(q.y, pixel).x) : 1.0f;
-  float ao = q.z != 0u ? saturate(Load4(q.z, pixel).x) : 1.0f;
-  float3 di = Load4(q.w, pixel).rgb;
-  float3 gi = Load4(r.z, pixel).rgb;
-  float3 reflection = Load4(r.w, pixel).rgb;
+  float shadow = q.y != 0u ? saturate(Sample4(q.y, uv).x) : 1.0f;
+  float ao = q.z != 0u ? saturate(Sample4(q.z, uv).x) : 1.0f;
+  float3 di = Sample4(q.w, uv).rgb;
+  float3 gi = Sample4(r.z, uv).rgb;
+  float3 reflection = Sample4(r.w, uv).rgb;
   float peak = max(base.r, max(base.g, base.b));
   float protectEmissive = ATrousEmissiveProtection(peak);
   float shadowFactor = ATrousShadowFactor(shadow, protectEmissive);
@@ -80,7 +86,6 @@ ${ATROUS_PROTECTION_SHADER}
   float3 color = direct + gi * albedo * (1.0f - metalness) *
       lerp(0.5f, 1.0f, ao);
   if (r.w != 0u) {
-    float2 uv = (float2(id.xy) + 0.5f) / float2(r.x, r.y);
     float4 world = mul(invViewProj, float4(uv.x * 2.0f - 1.0f,
         1.0f - uv.y * 2.0f, depth, 1.0f));
     float3 view = normalize(camera.xyz - world.xyz / world.w);

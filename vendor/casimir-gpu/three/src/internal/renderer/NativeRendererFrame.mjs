@@ -1,5 +1,9 @@
-import { Vector3 } from '../../math.mjs';
+import { Frustum, Matrix4, Sphere, Vector3 } from '../../math.mjs';
 import { isForwardObject, materialsAreTransparent, materialsAreVisible } from './NativeRendererDraw.mjs';
+
+const _frustum = new Frustum();
+const _projScreenMatrix = new Matrix4();
+const _worldSphere = new Sphere();
 
 /** Records and submits one NativeRenderer frame. */
 export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
@@ -10,12 +14,34 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 	const frameDeltaSeconds = Math.max( 0, Number( deltaSeconds ) || 0 );
 	renderer._elapsedSeconds += frameDeltaSeconds;
 	scene.updateMatrixWorld(); camera.updateMatrixWorld();
+	_projScreenMatrix.multiplyMatrices( camera.projectionMatrix, camera.matrixWorldInverse );
+	_frustum.setFromProjectionMatrix( _projScreenMatrix );
 	renderer._toneMappingActive = false;
 	const objects = [], opaqueObjects = [], transparentObjects = [];
 	let sortObjects = false;
 	scene.traverseVisible( ( object ) => {
 
 		if ( ! isForwardObject( object ) || ! materialsAreVisible( object.material ) ) return;
+		if ( object.frustumCulled !== false && ! object.isInstancedMesh && ! object.isSkinnedMesh &&
+			! object.isMeshletMesh && object.geometry ) {
+
+			const posAttr = object.geometry.attributes?.position;
+			if ( object.geometry.boundingSphere === null && posAttr && ! posAttr.isStorageBufferAttribute &&
+				posAttr.array && posAttr.count > 0 && Number.isFinite( posAttr.array[ 0 ] ) ) {
+
+				object.geometry.computeBoundingSphere?.();
+
+			}
+
+			if ( object.geometry.boundingSphere && Number.isFinite( object.geometry.boundingSphere.radius ) ) {
+
+				_worldSphere.copy( object.geometry.boundingSphere ).applyMatrix4( object.matrixWorld );
+				if ( ! _frustum.intersectsSphere( _worldSphere ) ) return;
+
+			}
+
+		}
+
 		objects.push( object );
 		( materialsAreTransparent( object.material ) ? transparentObjects : opaqueObjects ).push( object );
 		sortObjects ||= Boolean( object.renderOrder );
@@ -75,6 +101,10 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 	const viewProj = projection.multiply( camera.matrixWorldInverse );
 	const cameraPos = camera.getWorldPosition( new Vector3() );
 	renderer.info.render.calls = 0; renderer.info.render.triangles = 0;
+	const needsGBuffer = renderer._needsGBuffer();
+	const needsFullGBuffer = renderer._needsFullGBuffer();
+	const useDepthOnlyGBuffer = needsGBuffer && ! needsFullGBuffer && renderer.gBufferMode !== 'rayquery';
+	const useSinglePassMrt = needsFullGBuffer && renderer._shouldUseSinglePassMrt( opaqueObjects );
 	renderer._currentFrame = { objects, opaqueObjects, transparentObjects, camera, scene,
 		lights: lights || { count: 0, srvIndex: 0 },
 		time: renderer._elapsedSeconds, deltaSeconds: frameDeltaSeconds,
@@ -82,6 +112,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		unjitteredViewProj: unjitteredViewProj.elements,
 		previousUnjitteredViewProj: renderer._previousUnjitteredViewProj?.elements || unjitteredViewProj.elements,
 		ambient: lights?.ambient || [ 0.06, 0.06, 0.06 ],
+		mrtActive: useSinglePassMrt,
 		textureIndexer: ( texture ) => renderer._textureIndex( texture ) };
 	renderer._packBuiltinUniforms( renderer._currentFrame );
 	renderer._renderState = {
@@ -90,7 +121,35 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		gBuffer: null, previousCamera: renderer._previousCamera,
 		jitter: [ ...( renderer.gBufferPipeline?._jitter || [ 0, 0 ] ) ],
 	};
-	if ( renderer._needsGBuffer() ) {
+	if ( useDepthOnlyGBuffer ) {
+
+		renderer.gBuffer = {
+			depth: renderer._depthTarget,
+			normalRoughness: null,
+			albedoMetallic: null,
+			motionVectors: null,
+			mode: 'depth-only',
+		};
+		renderer.gBufferPipeline.syncCameraMatrices( camera );
+		renderer.gBufferPipeline.disable();
+		renderer.rasterGBufferPipeline.disable();
+		renderer._renderState.gBuffer = renderer.gBuffer;
+
+	} else if ( useSinglePassMrt ) {
+
+		renderer.gBuffer = renderer._ensureMrtTargets();
+		renderer.gBufferPipeline.syncCameraMatrices( camera );
+		if ( renderer._hasRayTracingPass() ) {
+
+			renderer.gBufferPipeline.syncRayTracingScene( encoder, scene );
+
+		}
+
+		renderer.gBufferPipeline.disable();
+		renderer.rasterGBufferPipeline.disable();
+		renderer._renderState.gBuffer = renderer.gBuffer;
+
+	} else if ( needsGBuffer ) {
 
 		if ( renderer._shouldUseRasterGBuffer( scene ) ) {
 

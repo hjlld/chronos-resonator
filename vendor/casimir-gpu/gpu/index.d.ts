@@ -185,6 +185,77 @@ export const BlasFlags: Readonly<{ PREFER_FAST_BUILD: number; ALLOW_UPDATE: numb
  * Named numeric values exposed as FrameOpcode.
  */
 
+/** Numeric D3D12 resource states accepted by explicit resource barriers. */
+export const ResourceState: Readonly<{
+  COMMON: number; SHADER_READ_ALL: number; SHADER_READ_NON_PIXEL: number;
+  SHADER_READ_PIXEL: number; UNORDERED_ACCESS: number; RENDER_TARGET: number;
+  DEPTH_WRITE: number; DEPTH_READ: number; INDIRECT_ARGUMENT: number;
+  COPY_SRC: number; COPY_DST: number; VERTEX_AND_CBV: number; INDEX_BUFFER: number;
+}>;
+/** Explicit barrier kinds accepted by BinaryCommandEncoder.barrier. */
+export const BarrierKind: Readonly<{ TRANSITION: number; UAV: number; ALIASING: number }>;
+/** Resource kinds accepted by BinaryCommandEncoder.barrier. */
+export const BarrierResourceKind: Readonly<{ TEXTURE: number; BUFFER: number; TLAS: number }>;
+/** Static sampler register indices bound by the native bindless root signature. */
+export const StaticSampler: Readonly<{
+  LINEAR_WRAP: number; LINEAR_CLAMP: number; POINT_CLAMP: number;
+  ANISO16_WRAP: number; SHADOW_CMP: number;
+}>;
+
+/** Descriptor for one entry in a batched explicit resource barrier. */
+export interface ResourceBarrierEntry {
+  /** Barrier kind: transition, per-resource UAV, or aliasing. */
+  kind?: 'transition' | 'uav' | 'aliasing' | number;
+  /** Target GPU resource handle or wrapper. */
+  resource?: ResourceRef;
+  /** Target texture shorthand. */
+  texture?: ResourceRef<TextureResource>;
+  /** Target buffer shorthand. */
+  buffer?: ResourceRef<BufferResource>;
+  /** Target TLAS shorthand. */
+  tlas?: ResourceRef<TlasResource>;
+  /** Resource kind override for numeric handles. */
+  resourceKind?: 'texture' | 'buffer' | 'tlas' | number;
+  /** Optional prior resource state hint. */
+  stateBefore?: string | number;
+  /** Target D3D12 resource state after the transition. */
+  stateAfter?: string | number;
+  /** Alias for stateAfter. */
+  state?: string | number;
+  /** Optional subresource index (defaults to all subresources). */
+  subresource?: number;
+}
+
+/** Descriptor for a GPU-driven bindless DrawIndexed ExecuteIndirect command. */
+export interface ExecuteIndirectDrawIndexedDescriptor {
+  /** Bindless graphics pipeline compiled with bindless: true. */
+  pipeline: ResourceRef<PipelineResource>;
+  /** Index buffer bound for indirect draws. */
+  indexBuffer?: ResourceRef<BufferResource>;
+  /** Alias for indexBuffer. */
+  indexBufferHandle?: ResourceRef<BufferResource>;
+  /** Index element width ('uint16' or 'uint32'). */
+  indexFormat?: 'uint16' | 'uint32' | 0 | 1;
+  /** Byte offset into the index buffer. */
+  indexOffsetBytes?: number;
+  /** GPU argument buffer containing 24-byte (drawId + DrawIndexedArgs) entries. */
+  argsBuffer: ResourceRef<BufferResource>;
+  /** Byte offset into the argument buffer. */
+  argsOffsetBytes?: number;
+  /** Upper bound on executed indirect commands. */
+  maxCommandCount?: number;
+  /** Optional GPU buffer holding the live command count at countOffsetBytes. */
+  countBuffer?: ResourceRef<BufferResource>;
+  /** Byte offset into the count buffer. */
+  countOffsetBytes?: number;
+  /** Up to 64 uint32 root constants (slot 63 is overwritten per draw with drawId). */
+  constants?: Uint32Array | ArrayLike<number>;
+  /** Skips implicit executor barrier scans when caller emitted explicit barriers. */
+  explicitSync?: boolean;
+  /** Synchronization mode ('implicit' or 'explicit'). */
+  sync?: 'implicit' | 'explicit';
+}
+
 /** Numeric command opcodes embedded in the native binary stream. */
 export const FrameOpcode: Readonly<{
   CREATE_BLAS: 7;
@@ -212,6 +283,10 @@ export const FrameOpcode: Readonly<{
   RUN_RESTIR_GI: 16;
   SET_REFLEX_MODE: 46;
   STEP_VIDEO_TEXTURE: 47;
+  SET_FRAME_GENERATION_INPUTS: 50;
+  RESOURCE_BARRIER: 51;
+  CLEAR_UAV_UINT: 52;
+  EXECUTE_INDIRECT_DRAW_INDEXED: 53;
 }>;
 /**
  * Named numeric values exposed as CompositeMode.
@@ -2650,6 +2725,27 @@ export class BinaryCommandEncoder {
    * @returns {this} Returns this instance for method chaining.
    */
   executeIndirect(descriptor: ExecuteIndirectDescriptor): this;
+  /**
+   * Encodes an explicit batch of resource transition, per-resource UAV, or aliasing barriers.
+   * @param {ReadonlyArray<ResourceBarrierEntry>} entries - Barrier descriptors.
+   * @param {{ queue?: 'direct' | 'compute' | 'async' | 0 | 1 }} [options] - Target queue hint.
+   * @returns {this} Returns this instance for method chaining.
+   */
+  barrier(entries: ReadonlyArray<ResourceBarrierEntry>, options?: { queue?: 'direct' | 'compute' | 'async' | 0 | 1 }): this;
+  /**
+   * Zero-CPU GPU clear of a raw bindless UAV buffer.
+   * @param {ResourceRef<BufferResource>} buffer - Raw bindless storage buffer.
+   * @param {ReadonlyArray<number>} [values] - Four uint32 clear values.
+   * @param {{ queue?: 'direct' | 'compute' | 'async' | 0 | 1 }} [options] - Target queue hint.
+   * @returns {this} Returns this instance for method chaining.
+   */
+  clearUavUint(buffer: ResourceRef<BufferResource>, values?: ReadonlyArray<number>, options?: { queue?: 'direct' | 'compute' | 'async' | 0 | 1 }): this;
+  /**
+   * Encodes a GPU-driven bindless DrawIndexed ExecuteIndirect command.
+   * @param {ExecuteIndirectDrawIndexedDescriptor} descriptor - Indirect draw configuration.
+   * @returns {this} Returns this instance for method chaining.
+   */
+  executeIndirectDrawIndexed(descriptor: ExecuteIndirectDrawIndexedDescriptor): this;
   /**
    * Enqueues a monotonic fence signal on a device queue.
    * @param {'direct' | 'compute' | 'async' | 0 | 1} queue - Queue that performs the synchronization operation.

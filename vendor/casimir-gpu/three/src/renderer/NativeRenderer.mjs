@@ -1,5 +1,5 @@
 import {
-	CompositeMode, requestNativeDevice,
+	CompositeMode, TextureUsage, requestNativeDevice,
 } from '@casimir-gpu/gpu';
 import { BuiltinPipelines } from './BuiltinPipelines.mjs';
 import { GpuResourceCache } from './GpuResourceCache.mjs';
@@ -67,6 +67,11 @@ export class NativeRenderer {
 		this._uniformRingCapacity = 0; this._uniformStride = 256;
 		this._uniformOffsets = new WeakMap(); this._builtinVariants = new WeakMap();
 		this._builtinVertexBuffers = new WeakMap(); this._frameGeometryRecords = new WeakMap();
+		this._previousModels = new WeakMap();
+		this._cameraMotionBuffer = null; this._cameraMotionData = new Float32Array( 64 );
+		this._prevModelRingBuffer = null; this._prevModelFloatView = null; this._prevModelUintView = null;
+		this._prevModelRingCapacity = 0; this._prevModelOffsets = new WeakMap();
+		this._mrtNormalRoughness = null; this._mrtAlbedoMetallic = null; this._mrtMotion = null;
 		this._hasVideoTextures = false;
 		this._uniformPackResources = { renderer: this, cache: this.cache, variantFlags: 0, geometryRecord: null, skeletonIndex: 0 };
 		this._uniformRingDrawCount = 0;
@@ -244,6 +249,13 @@ export class NativeRenderer {
 			entry.enabled && entry.pass?.enabled !== false && entry.pass?.needsGBuffer === true );
 
 	}
+	_needsFullGBuffer() {
+
+		return this.gBufferEnabled || this.renderGraph.passes.some( ( entry ) =>
+			entry.enabled && entry.pass?.enabled !== false &&
+			entry.pass?.needsGBuffer === true && entry.pass?.needsDepthOnly !== true );
+
+	}
 	_mayNeedGBuffer() {
 
 		return this.gBufferEnabled || this.renderGraph.passes.some( ( entry ) => {
@@ -261,9 +273,62 @@ export class NativeRenderer {
 			( entry.pass?.isRayTracingPass === true || entry.pass?.type === 'PathTracingPass' ) );
 
 	}
+	_ensureMrtTargets() {
+
+		if ( this._mrtNormalRoughness?.handle && this._mrtAlbedoMetallic?.handle &&
+			this._mrtMotion?.handle &&
+			this._mrtNormalRoughness.width === this.renderWidth &&
+			this._mrtNormalRoughness.height === this.renderHeight ) {
+
+			return {
+				depth: this._depthTarget,
+				normalRoughness: this._mrtNormalRoughness,
+				albedoMetallic: this._mrtAlbedoMetallic,
+				motionVectors: this._mrtMotion,
+				mode: 'mrt',
+			};
+
+		}
+
+		for ( const res of [ this._mrtNormalRoughness, this._mrtAlbedoMetallic, this._mrtMotion ] ) {
+
+			if ( res?.handle ) this._retiredTargets.push( { resource: res, afterFrame: this.info.render.frame + 2 } );
+
+		}
+
+		const width = this.renderWidth || this.viewport.width;
+		const height = this.renderHeight || this.viewport.height;
+		const usage = TextureUsage.RENDER_ATTACHMENT | TextureUsage.SAMPLED;
+		this._mrtNormalRoughness = this.device.createTexture( {
+			width, height, format: 'rgba16float', usage, bindless: true, label: 'MRT normalRoughness',
+		} );
+		this._mrtAlbedoMetallic = this.device.createTexture( {
+			width, height, format: 'rgba8unorm', usage, bindless: true, label: 'MRT albedoMetallic',
+		} );
+		this._mrtMotion = this.device.createTexture( {
+			width, height, format: 'rg16float', usage, bindless: true, label: 'MRT motionVectors',
+		} );
+		return {
+			depth: this._depthTarget,
+			normalRoughness: this._mrtNormalRoughness,
+			albedoMetallic: this._mrtAlbedoMetallic,
+			motionVectors: this._mrtMotion,
+			mode: 'mrt',
+		};
+
+	}
+	_shouldUseSinglePassMrt( opaqueObjects ) {
+
+		if ( this.gBufferMode === 'rayquery' || this.gBufferMode === 'raster-separate' ) return false;
+		if ( ! this.builtins.hasMrt() ) return false;
+		if ( ! Array.isArray( opaqueObjects ) || opaqueObjects.length === 0 ) return true;
+		// Verify at least one builtin opaque object exists or scene is empty; custom opaque objects draw in a loadOp=load follow-up pass.
+		return true;
+
+	}
 	_shouldUseRasterGBuffer( scene ) {
 
-		if ( this.gBufferMode === 'rayquery' || this._hasRayTracingPass() || ! scene?.traverseVisible ) return false;
+		if ( this.gBufferMode === 'rayquery' || ! scene?.traverseVisible ) return false;
 		let eligible = true;
 		scene.traverseVisible( ( object ) => {
 

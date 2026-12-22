@@ -1,3 +1,4 @@
+import { BarrierKind, BarrierResourceKind, ResourceState } from '@casimir-gpu/gpu';
 import { RTPassBase } from './RTPassBase.mjs';
 import { ATROUS_COMPOSE_SHADER, ATROUS_COPY_SHADER } from './ATrousDenoiseShader.mjs';
 import { waitNextFrame, waitShaderDiagnostic } from '../../src/renderer/UniformPacker.mjs';
@@ -172,26 +173,54 @@ export class ATrousDenoisePass extends RTPassBase {
 		this.outputResource = source.outputResource;
 		if ( this.compose && context.frameTarget?.handle && this._auxiliary ) {
 
-			const gpu = this._device, target = context.frameTarget;
+			const gpu = this._device, target = context.renderState?.colorTarget || context.frameTarget;
+			const composeOut = context.renderState ? this._frameSnapshot : target;
 			const descriptor = ( resource, view ) => resource?.handle
 				? gpu.getDescriptorIndex( resource, view ) : 0;
-			const copy = new Uint32Array( 16 );
-			copy.set( [ descriptor( target, 'srv' ),
-				descriptor( this._frameSnapshot, 'uav' ), this.width, this.height ] );
-			encoder.dispatchCompute( { pipeline: this._auxiliary.copy.pipeline,
-				workgroups: [ Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 ],
-				constants: copy } );
-			const constants = new Uint32Array( 64 );
-			const floats = new Float32Array( constants.buffer );
 			const channel = ( key ) => active[ key ] ? descriptor(
 				active[ key ] === active.inputPass ? this.outputResource :
 					active[ key ].outputResource, 'srv' ) : 0;
+			const srv = ( resource ) => ( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource,
+				stateBefore: ResourceState.UNORDERED_ACCESS, stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+			} );
+			const uav = ( resource ) => ( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource,
+				stateBefore: ResourceState.SHADER_READ_NON_PIXEL, stateAfter: ResourceState.UNORDERED_ACCESS,
+			} );
+			let baseTex = target;
+			if ( ! context.renderState ) {
+
+				encoder.barrier?.( [ srv( target ), uav( this._frameSnapshot ) ] );
+				const copy = new Uint32Array( 16 );
+				copy.set( [ descriptor( target, 'srv' ),
+					descriptor( this._frameSnapshot, 'uav' ), this.width, this.height ] );
+				encoder.dispatchCompute( { pipeline: this._auxiliary.copy.pipeline,
+					workgroups: [ Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 ],
+					constants: copy, explicitSync: true } );
+				baseTex = this._frameSnapshot;
+
+			}
+
+			const composeBarriers = [ srv( baseTex ), uav( composeOut ) ];
+			for ( const key of [ 'shadowPass', 'aoPass', 'reflectionPass', 'restirDiPass', 'restirGiPass' ] ) {
+
+				const res = active[ key ] === active.inputPass ? this.outputResource : active[ key ]?.outputResource;
+				if ( res?.handle ) composeBarriers.push( srv( res ) );
+
+			}
+
+			encoder.barrier?.( composeBarriers );
+			const fullWidth = renderer.renderWidth || renderer.viewport.width;
+			const fullHeight = renderer.renderHeight || renderer.viewport.height;
+			const constants = new Uint32Array( 64 );
+			const floats = new Float32Array( constants.buffer );
 			constants.set( [
-				descriptor( this._frameSnapshot, 'srv' ), descriptor( renderer.gBuffer.depth, 'srv' ),
-				descriptor( renderer.gBuffer.normalRoughness, 'srv' ), descriptor( target, 'uav' ),
+				descriptor( baseTex, 'srv' ), descriptor( renderer.gBuffer.depth, 'srv' ),
+				descriptor( renderer.gBuffer.normalRoughness, 'srv' ), descriptor( composeOut, 'uav' ),
 				descriptor( renderer.gBuffer.albedoMetallic, 'srv' ),
 				channel( 'shadowPass' ), channel( 'aoPass' ), channel( 'restirDiPass' ),
-				this.width, this.height, channel( 'restirGiPass' ),
+				fullWidth, fullHeight, channel( 'restirGiPass' ),
 				channel( 'reflectionPass' ),
 			] );
 			if ( renderer.gBufferPipeline._cameraPosition ) {
@@ -207,8 +236,9 @@ export class ATrousDenoisePass extends RTPassBase {
 			}
 
 			encoder.dispatchCompute( { pipeline: this._auxiliary.compose.pipeline,
-				workgroups: [ Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 ],
-				constants } );
+				workgroups: [ Math.ceil( fullWidth / 8 ), Math.ceil( fullHeight / 8 ), 1 ],
+				constants, explicitSync: true } );
+			if ( context.renderState ) context.renderState.colorTarget = composeOut;
 
 		}
 

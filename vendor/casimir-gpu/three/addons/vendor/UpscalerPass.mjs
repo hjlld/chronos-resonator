@@ -75,7 +75,7 @@ export class UpscalerPass {
 	/**
 		* Registers the pass with a renderer and applies its resolution scale.
 		* @param {import('@casimir-gpu/three').NativeRenderer} renderer - NativeRenderer instance.
-		* @param {{ before?: string }} [options] - Insertion target within the render graph.
+		* @param {Parameters<import('@casimir-gpu/three/addons/vendor/UpscalerPass').UpscalerPass['attach']>[1]} [options] - Insertion target within the render graph.
 		* @returns {this} This pass.
 		* @throws {TypeError} When the renderer is invalid.
 		* @throws {Error} When the required adapter feature is unavailable.

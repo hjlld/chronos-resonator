@@ -305,9 +305,9 @@ export class EnvironmentMapCache {
 				prepared?.version === version ? prepared.texture : texture );
 			if ( source ) {
 
-				const resource = this.device.createTexture( { width: 256, height: 128, format: 'rgba16float',
-					mipLevelCount: 6, usage: this.usage, bindless: true,
-					label: texture.name || 'GPU Environment IBL' } );
+				const resource = this.device.createTexture( { width: 128, height: 128, format: 'rgba16float',
+					mipLevelCount: 6, arrayLayers: 6, isCube: true, usage: this.usage, bindless: true,
+					label: texture.name || 'GPU Environment Cube IBL' } );
 				if ( resource?.handle ) {
 
 					this.gpu.generate( source, resource );

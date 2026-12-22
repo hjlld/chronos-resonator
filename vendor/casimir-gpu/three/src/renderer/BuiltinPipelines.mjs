@@ -4,7 +4,8 @@ import {
 import { waitNextFrame, waitShaderDiagnostic } from './UniformPacker.mjs';
 import { packBuiltinDraw, packLegacyBuiltinUniforms } from './BuiltinUniformEncoder.mjs';
 import {
-	BASIC_PS, BASIC_WITH_HELPER, COMMON, DEPTH_PS, NORMAL_PS, STANDARD_PS, STANDARD_WITH_HELPER,
+	BASIC_MRT_PS, BASIC_MRT_WITH_HELPER, BASIC_PS, BASIC_WITH_HELPER, COMMON, DEPTH_PS,
+	MRT_PRELUDE, NORMAL_PS, STANDARD_MRT_PS, STANDARD_MRT_WITH_HELPER, STANDARD_PS, STANDARD_WITH_HELPER,
 } from './BuiltinPipelineShaders.mjs';
 
 /** @typedef {{ key: string; stride: number }} PipelineVariant */
@@ -120,13 +121,16 @@ export class BuiltinPipelines {
 	}
 	async _pipeline( vs, fs, variant, state, label ) {
 
-		const errorBefore = Number( this.device.getLastError?.()?.seq ?? 0 ); const pipeline = this.device.createGraphicsPipeline( {
+		const errorBefore = Number( this.device.getLastError?.()?.seq ?? 0 );
+		const desc = {
 			vertexShader: vs.shader, fragmentShader: fs.shader,
 			inputStreams: variant.streams.map( ( { attributeName: _attributeName, ...stream } ) => stream ),
 			colorFormat: GpuTextureFormat.RGBA16_FLOAT, depthFormat: GpuTextureFormat.D32_FLOAT,
 			depthTest: 1, depthWrite: 1, depthFunc: DepthFunc.LESS_EQUAL,
 			cullMode: state.cullMode ?? CullMode.BACK, blendMode: state.blendMode ?? BlendMode.OPAQUE,
-		} );
+		};
+		if ( Array.isArray( state.colorFormats ) ) desc.colorFormats = state.colorFormats;
+		const pipeline = this.device.createGraphicsPipeline( desc );
 		await waitNextFrame( this.device ); const lastError = this.device.getLastError?.();
 		if ( ! pipeline?.handle || Number( lastError?.seq ?? 0 ) > errorBefore ) {
 
@@ -150,7 +154,9 @@ export class BuiltinPipelines {
 
 			const basic = await this._shader( BASIC_WITH_HELPER + BASIC_PS, 'fragment', 'PSMain', 'Basic fragment' );
 			const standard = await this._shader( STANDARD_WITH_HELPER + STANDARD_PS, 'fragment', 'PSMain', 'Standard fragment' );
-			this._compiled = { basic, standard, variants: new Map(), pipelines: new Map() };
+			const basicMrt = await this._shader( BASIC_MRT_WITH_HELPER + BASIC_MRT_PS, 'fragment', 'PSMain', 'Basic MRT fragment' );
+			const standardMrt = await this._shader( STANDARD_MRT_WITH_HELPER + STANDARD_MRT_PS, 'fragment', 'PSMain', 'Standard MRT fragment' );
+			this._compiled = { basic, standard, basicMrt, standardMrt, variants: new Map(), pipelines: new Map() };
 			this._compiled.normal = await this._shader( NORMAL_PS, 'fragment', 'PSMain', 'Normal fragment' );
 			this._compiled.depth = await this._shader( DEPTH_PS, 'fragment', 'PSMain', 'Depth fragment' );
 			return this._compiled;
@@ -167,10 +173,13 @@ export class BuiltinPipelines {
 		}
 
 	}
-	async _ensureVariant( variant ) {
+	async _ensureVariant( variant, includeMrt = false ) {
 
-		const compiled = await this.compile(); if ( compiled.variants.has( variant.key ) ) return compiled.variants.get( variant.key );
-		if ( this._variantPromises.has( variant.key ) ) return this._variantPromises.get( variant.key );
+		const compiled = await this.compile();
+		const existing = compiled.variants.get( variant.key );
+		if ( existing && ( ! includeMrt || existing.mrtReady ) ) return existing;
+		const promiseKey = includeMrt ? `${variant.key}:mrt` : variant.key;
+		if ( this._variantPromises.has( promiseKey ) ) return this._variantPromises.get( promiseKey );
 		const promise = ( async () => {
 
 			const defines = `${variant.positionFloat4 ? '#define BUILTIN_POSITION_FLOAT4 1\n' : ''}` +
@@ -179,46 +188,85 @@ export class BuiltinPipelines {
 			`${variant.flags & VERTEX_FLAGS.HAS_UV ? '#define BUILTIN_HAS_UV 1\n' : ''}` +
 			`${variant.flags & VERTEX_FLAGS.HAS_VERTEX_COLOR ? '#define BUILTIN_HAS_COLOR 1\n' : ''}` +
 			`${variant.flags & VERTEX_FLAGS.HAS_SKIN ? '#define BUILTIN_HAS_SKIN 1\n' : ''}`;
-			const vs = await this._shader( defines + COMMON, 'vertex', 'VSMain', 'Builtin vertex' );
-			const descriptions = {
-				basic: [ compiled.basic, BlendMode.OPAQUE, 'Basic' ],
-				basicTransparent: [ compiled.basic, BlendMode.ALPHA, 'Basic transparent' ],
-				basicAdditive: [ compiled.basic, BlendMode.ADDITIVE, 'Basic additive' ],
-				standard: [ compiled.standard, BlendMode.OPAQUE, 'Standard' ],
-				transparent: [ compiled.standard, BlendMode.ALPHA, 'Transparent' ],
-				standardAdditive: [ compiled.standard, BlendMode.ADDITIVE, 'Standard additive' ],
-				normal: [ compiled.normal, BlendMode.OPAQUE, 'Normal' ],
-				depth: [ compiled.depth, BlendMode.OPAQUE, 'Depth' ],
-			};
-			const pipelines = {};
-			for ( const [ kind, description ] of Object.entries( descriptions ) ) {
+			const base = existing || ( async () => {
 
-				const [ fragment, blendMode, label ] = description;
+				const vs = await this._shader( defines + COMMON, 'vertex', 'VSMain', 'Builtin vertex' );
+				const descriptions = {
+					basic: [ compiled.basic, BlendMode.OPAQUE, 'Basic' ],
+					basicTransparent: [ compiled.basic, BlendMode.ALPHA, 'Basic transparent' ],
+					basicAdditive: [ compiled.basic, BlendMode.ADDITIVE, 'Basic additive' ],
+					standard: [ compiled.standard, BlendMode.OPAQUE, 'Standard' ],
+					transparent: [ compiled.standard, BlendMode.ALPHA, 'Transparent' ],
+					standardAdditive: [ compiled.standard, BlendMode.ADDITIVE, 'Standard additive' ],
+					normal: [ compiled.normal, BlendMode.OPAQUE, 'Normal' ],
+					depth: [ compiled.depth, BlendMode.OPAQUE, 'Depth' ],
+				};
+				const pipelines = {};
+				for ( const [ kind, description ] of Object.entries( descriptions ) ) {
 
-				for ( const cullMode of [ CullMode.BACK, CullMode.FRONT, CullMode.NONE ] ) {
+					const [ fragment, blendMode, label ] = description;
 
-					const pipeline = await this._pipeline( vs, fragment, variant, { blendMode, cullMode }, `${label} cull=${cullMode}` );
-					const key = `${variant.key}:${kind}:${cullMode}`;
-					compiled.pipelines.set( key, pipeline );
-					if ( cullMode === CullMode.BACK ) pipelines[ kind ] = pipeline;
+					for ( const cullMode of [ CullMode.BACK, CullMode.FRONT, CullMode.NONE ] ) {
+
+						const pipeline = await this._pipeline( vs, fragment, variant, { blendMode, cullMode }, `${label} cull=${cullMode}` );
+						const key = `${variant.key}:${kind}:${cullMode}`;
+						compiled.pipelines.set( key, pipeline );
+						if ( cullMode === CullMode.BACK ) pipelines[ kind ] = pipeline;
+
+					}
 
 				}
 
+				const created = { ...variant, vs, pipelines, mrtReady: false, mrtVs: null };
+				compiled.variants.set( variant.key, created );
+				return created;
+
+			} )();
+			const result = await base;
+			if ( includeMrt && ! result.mrtReady ) {
+
+				const mrtVs = await this._shader( MRT_PRELUDE + defines + COMMON, 'vertex', 'VSMain', 'Builtin MRT vertex' );
+				const mrtFormats = [
+					GpuTextureFormat.RGBA16_FLOAT,
+					GpuTextureFormat.RGBA16_FLOAT,
+					GpuTextureFormat.RGBA8_UNORM,
+					GpuTextureFormat.RG16_FLOAT,
+				];
+				const mrtDescs = {
+					basicMrt: [ compiled.basicMrt, BlendMode.OPAQUE, 'Basic MRT' ],
+					standardMrt: [ compiled.standardMrt, BlendMode.OPAQUE, 'Standard MRT' ],
+				};
+				for ( const [ kind, description ] of Object.entries( mrtDescs ) ) {
+
+					const [ fragment, blendMode, label ] = description;
+					for ( const cullMode of [ CullMode.BACK, CullMode.FRONT, CullMode.NONE ] ) {
+
+						const pipeline = await this._pipeline( mrtVs, fragment, variant,
+							{ blendMode, cullMode, colorFormats: mrtFormats }, `${label} cull=${cullMode}` );
+						const key = `${variant.key}:${kind}:${cullMode}`;
+						compiled.pipelines.set( key, pipeline );
+						if ( cullMode === CullMode.BACK ) result.pipelines[ kind ] = pipeline;
+
+					}
+
+				}
+
+				result.mrtVs = mrtVs;
+				result.mrtReady = true;
+
 			}
 
-			const result = { ...variant, vs, pipelines };
-			compiled.variants.set( variant.key, result );
 			return result;
 
 		} )();
-		this._variantPromises.set( variant.key, promise );
+		this._variantPromises.set( promiseKey, promise );
 		try {
 
 			return await promise;
 
 		} finally {
 
-			this._variantPromises.delete( variant.key );
+			this._variantPromises.delete( promiseKey );
 
 		}
 
@@ -226,12 +274,14 @@ export class BuiltinPipelines {
 	/**
 		* Compiles every unique geometry variant.
 		* @param {ReadonlyArray<PipelineVariant>} [variants] - Variant descriptors.
+		* @param {Record<string, boolean>} [options] - Optional MRT compilation toggle.
 		* @returns {Promise<import('@casimir-gpu/three').CompiledBuiltinPipelines>} Compiled built-in state.
 		*/
-	async prepare( variants = [] ) {
+	async prepare( variants = [], options = {} ) {
 
 		await this.compile(); const unique = new Map( variants.map( ( variant ) => [ variant.key, variant ] ) );
-		for ( const variant of unique.values() ) await this._ensureVariant( variant );
+		const includeMrt = options.includeMrt === true;
+		for ( const variant of unique.values() ) await this._ensureVariant( variant, includeMrt );
 		return this._compiled;
 
 	}
@@ -254,6 +304,22 @@ export class BuiltinPipelines {
 	ready() {
 
 		return this._compiled;
+
+	}
+	/**
+		* Whether single-pass MRT variants are compiled and ready for all prepared geometry layouts.
+		* @returns {boolean} True when every prepared variant has MRT pipelines compiled.
+		*/
+	hasMrt() {
+
+		if ( ! this._compiled?.standardMrt ) return false;
+		for ( const variant of this._compiled.variants.values() ) {
+
+			if ( ! variant.mrtReady ) return false;
+
+		}
+
+		return true;
 
 	}
 	/**
@@ -316,8 +382,19 @@ export class BuiltinPipelines {
 
 		if ( ! this._compiled ) return;
 		for ( const p of this._compiled.pipelines.values() ) this.device.destroy( p );
-		for ( const variant of this._compiled.variants.values() ) this.device.destroy( variant.vs.shader );
-		for ( const s of [ this._compiled.basic, this._compiled.standard, this._compiled.normal, this._compiled.depth ] ) this.device.destroy( s.shader );
+		for ( const variant of this._compiled.variants.values() ) {
+
+			this.device.destroy( variant.vs.shader );
+			if ( variant.mrtVs?.shader ) this.device.destroy( variant.mrtVs.shader );
+
+		}
+
+		for ( const s of [ this._compiled.basic, this._compiled.standard, this._compiled.basicMrt,
+			this._compiled.standardMrt, this._compiled.normal, this._compiled.depth ] ) {
+
+			if ( s?.shader ) this.device.destroy( s.shader );
+
+		}
 		this._compiled = null; this._variantPromises.clear();
 
 	}

@@ -66,30 +66,78 @@ export function isBasicRasterMaterial( material ) {
 export function forwardPass( renderer, encoder, bucket ) {
 
 	const frame = renderer._currentFrame; if ( ! frame ) return;
-	const target = renderer._frameTarget;
+	const target = bucket === 'transparent'
+		? ( renderer._renderState?.colorTarget || renderer._frameTarget )
+		: renderer._frameTarget;
 	const targetWidth = renderer.renderWidth || target?.width || renderer.viewport.width;
 	const targetHeight = renderer.renderHeight || target?.height || renderer.viewport.height;
 	const scaleX = targetWidth / Math.max( 1, renderer.viewport.width );
 	const scaleY = targetHeight / Math.max( 1, renderer.viewport.height );
-	const renderPass = { colors: [ { texture: target, loadOp: bucket === 'opaque' ? 'clear' : 'load',
-		clear: rgba( renderer.clearColor, renderer.clearAlpha ) } ], depth: { texture: renderer._depthTarget,
-		loadOp: bucket === 'opaque' ? 'clear' : 'load', clear: 1 } };
-	const shadingRate = renderer._shadingRate;
-	if ( shadingRate ) {
-
-		renderPass.vrs = { texture: shadingRate.image || shadingRate.texture,
-			baseRate: shadingRate.baseRate, combiner: shadingRate.combiner };
-
-	}
-
-	encoder.beginRenderPass( renderPass );
-	encoder.setViewportScissor( { x: renderer.viewport.x * scaleX, y: renderer.viewport.y * scaleY,
+	const vp = { x: renderer.viewport.x * scaleX, y: renderer.viewport.y * scaleY,
 		width: renderer.viewport.width * scaleX, height: renderer.viewport.height * scaleY,
 		scissorLeft: renderer.scissor.x * scaleX, scissorTop: renderer.scissor.y * scaleY,
 		scissorRight: ( renderer.scissor.x + renderer.scissor.width ) * scaleX,
-		scissorBottom: ( renderer.scissor.y + renderer.scissor.height ) * scaleY } );
+		scissorBottom: ( renderer.scissor.y + renderer.scissor.height ) * scaleY };
+	const shadingRate = renderer._shadingRate;
+	const vrs = shadingRate ? { texture: shadingRate.image || shadingRate.texture,
+		baseRate: shadingRate.baseRate, combiner: shadingRate.combiner } : null;
 	const bucketObjects = bucket === 'transparent' ? frame.transparentObjects : frame.opaqueObjects;
-	for ( const object of bucketObjects ) drawObject( renderer, encoder, object, frame );
+
+	if ( bucket === 'opaque' && frame.mrtActive && renderer.gBuffer?.mode === 'mrt' ) {
+
+		const g = renderer.gBuffer;
+		const mrtObjects = [];
+		const customObjects = [];
+		for ( const object of bucketObjects ) {
+
+			const mat = firstVisibleMaterial( object.material );
+			const canMrt = ! object.isMeshletMesh && mat && isBasicRasterMaterial( mat ) &&
+				! mat.isNodeMaterial && ! mat.isHLSLMaterial && ! mat.isSpriteMaterial &&
+				! mat.isMeshNormalMaterial && ! mat.isMeshDepthMaterial;
+			if ( canMrt ) mrtObjects.push( object );
+			else customObjects.push( object );
+
+		}
+
+		const mrtPass = {
+			colors: [
+				{ texture: target, loadOp: 'clear', clear: rgba( renderer.clearColor, renderer.clearAlpha ) },
+				{ texture: g.normalRoughness, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
+				{ texture: g.albedoMetallic, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
+				{ texture: g.motionVectors, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
+			],
+			depth: { texture: renderer._depthTarget, loadOp: 'clear', clear: 1 },
+			...( vrs ? { vrs } : {} ),
+		};
+		encoder.beginRenderPass( mrtPass );
+		encoder.setViewportScissor( vp );
+		for ( const object of mrtObjects ) drawObject( renderer, encoder, object, frame, true );
+		encoder.endRenderPass();
+
+		if ( customObjects.length > 0 ) {
+
+			const customPass = {
+				colors: [ { texture: target, loadOp: 'load', clear: rgba( renderer.clearColor, renderer.clearAlpha ) } ],
+				depth: { texture: renderer._depthTarget, loadOp: 'load', clear: 1 },
+				...( vrs ? { vrs } : {} ),
+			};
+			encoder.beginRenderPass( customPass );
+			encoder.setViewportScissor( vp );
+			for ( const object of customObjects ) drawObject( renderer, encoder, object, frame, false );
+			encoder.endRenderPass();
+
+		}
+
+		return;
+
+	}
+
+	const renderPass = { colors: [ { texture: target, loadOp: bucket === 'opaque' ? 'clear' : 'load',
+		clear: rgba( renderer.clearColor, renderer.clearAlpha ) } ], depth: { texture: renderer._depthTarget,
+		loadOp: bucket === 'opaque' ? 'clear' : 'load', clear: 1 }, ...( vrs ? { vrs } : {} ) };
+	encoder.beginRenderPass( renderPass );
+	encoder.setViewportScissor( vp );
+	for ( const object of bucketObjects ) drawObject( renderer, encoder, object, frame, false );
 	encoder.endRenderPass();
 
 }
@@ -102,12 +150,18 @@ export function textureIndex( renderer, texture ) {
 
 }
 
-export function environmentIndex( renderer, texture ) {
+export function environmentInfo( renderer, texture ) {
 
-	if ( ! texture?.isTexture ) return 0xffffffff;
+	if ( ! texture?.isTexture ) return { index: 0xffffffff, isCube: false };
 	const pyramid = renderer.cache.ensureEnvironmentMap( texture );
 	const resource = pyramid || renderer.cache.ensureTexture( texture );
-	return renderer.cache.getDescriptorIndex( resource, 'srv' );
+	return { index: renderer.cache.getDescriptorIndex( resource, 'srv' ), isCube: resource?.isCube === true };
+
+}
+
+export function environmentIndex( renderer, texture ) {
+
+	return environmentInfo( renderer, texture ).index;
 
 }
 
@@ -143,8 +197,40 @@ export function packBuiltinUniforms( renderer, frame ) {
 
 	if ( frame.environmentMapIndex === undefined ) {
 
-		frame.environmentMapIndex = frame.scene.environment ? environmentIndex( renderer,
-			frame.scene.environment ) : 0xffffffff;
+		const env = frame.scene.environment ? environmentInfo( renderer, frame.scene.environment )
+			: { index: 0xffffffff, isCube: false };
+		frame.environmentMapIndex = env.index;
+		frame.environmentMapIsCube = env.isCube;
+
+	}
+
+	const mrtActive = frame.mrtActive === true;
+	if ( mrtActive ) {
+
+		if ( ! renderer._cameraMotionBuffer ) {
+
+			renderer._cameraMotionBuffer = renderer.device.createBuffer( {
+				sizeBytes: 256, usage: BufferUsage.STORAGE | BufferUsage.COPY_DST, label: 'MRT camera motion CB',
+			} );
+
+		}
+
+		renderer._cameraMotionData.set( frame.unjitteredViewProj, 0 );
+		renderer._cameraMotionData.set( frame.previousUnjitteredViewProj, 16 );
+		renderer.device.writeBuffer( renderer._cameraMotionBuffer, 0,
+			new Uint8Array( renderer._cameraMotionData.buffer, 0, 128 ) );
+
+		if ( ! renderer._prevModelRingBuffer ) {
+
+			const cap = Math.max( 512, renderer._uniformRingCapacity || 512 );
+			renderer._prevModelRingBuffer = renderer.device.createBuffer( {
+				sizeBytes: cap * 256, usage: BufferUsage.STORAGE | BufferUsage.COPY_DST, label: 'MRT prevModel ring',
+			} );
+			renderer._prevModelRingCapacity = cap;
+			renderer._prevModelFloatView = new Float32Array( cap * 64 );
+			renderer._prevModelUintView = new Uint32Array( renderer._prevModelFloatView.buffer );
+
+		}
 
 	}
 
@@ -183,6 +269,38 @@ export function packBuiltinUniforms( renderer, frame ) {
 		renderer.builtins.packInto( renderer._uniformFloatView, renderer._uniformUintView,
 			baseWordOffset, object, material, frame, renderer._uniformPackResources );
 		renderer._uniformOffsets.set( object, baseWordOffset * 4 );
+		if ( mrtActive ) {
+
+			if ( drawIndex >= renderer._prevModelRingCapacity ) {
+
+				const prevBuf = renderer._prevModelFloatView;
+				let cap = renderer._prevModelRingCapacity * 2;
+				while ( drawIndex >= cap ) cap *= 2;
+				const buf = renderer.device.createBuffer( {
+					sizeBytes: cap * 256, usage: BufferUsage.STORAGE | BufferUsage.COPY_DST, label: 'MRT prevModel ring',
+				} );
+				renderer.device.destroy( renderer._prevModelRingBuffer );
+				renderer._prevModelRingBuffer = buf; renderer._prevModelRingCapacity = cap;
+				renderer._prevModelFloatView = new Float32Array( cap * 64 );
+				renderer._prevModelFloatView.set( prevBuf );
+				renderer._prevModelUintView = new Uint32Array( renderer._prevModelFloatView.buffer );
+
+			}
+
+			const pOff = drawIndex * 64;
+			const prevM = renderer._previousModels.get( object ) || object.matrixWorld.elements;
+			for ( let k = 0; k < 16; k ++ ) renderer._prevModelFloatView[ pOff + k ] = prevM[ k ];
+			renderer._prevModelUintView[ pOff + 16 ] = 0;
+			renderer._prevModelUintView[ pOff + 17 ] = 0;
+			renderer._prevModelUintView[ pOff + 18 ] = 0;
+			renderer._prevModelUintView[ pOff + 19 ] = 0;
+			renderer._prevModelOffsets.set( object, pOff * 4 );
+			let stored = renderer._previousModels.get( object );
+			if ( ! stored ) { stored = new Float32Array( 16 ); renderer._previousModels.set( object, stored ); }
+			stored.set( object.matrixWorld.elements );
+
+		}
+
 		drawIndex ++;
 
 	}
@@ -196,9 +314,16 @@ export function packBuiltinUniforms( renderer, frame ) {
 
 	}
 
+	if ( mrtActive && renderer._prevModelRingBuffer ) {
+
+		renderer.device.writeBuffer( renderer._prevModelRingBuffer, 0,
+			new Uint8Array( renderer._prevModelFloatView.buffer, 0, drawIndex * 256 ) );
+
+	}
+
 }
 
-export function drawObject( renderer, encoder, object, frame ) {
+export function drawObject( renderer, encoder, object, frame, useMrt = false ) {
 
 	if ( object.isMeshletMesh ) {
 
@@ -242,22 +367,32 @@ export function drawObject( renderer, encoder, object, frame ) {
 		const basic = material.isMeshBasicMaterial || material.isLineBasicMaterial ||
 			material.isLineDashedMaterial || material.isPointsMaterial;
 		const additive = material.blending === 2;
-		const kind = basic ? ( additive ? 'basicAdditive' : material.transparent ? 'basicTransparent' : 'basic' ) :
-			material.isMeshNormalMaterial ? 'normal' : material.isMeshDepthMaterial ? 'depth' :
-				additive ? 'standardAdditive' : material.transparent ? 'transparent' : 'standard';
+		const kind = useMrt ? ( basic ? 'basicMrt' : 'standardMrt' ) : (
+			basic ? ( additive ? 'basicAdditive' : material.transparent ? 'basicTransparent' : 'basic' ) :
+				material.isMeshNormalMaterial ? 'normal' : material.isMeshDepthMaterial ? 'depth' :
+					additive ? 'standardAdditive' : material.transparent ? 'transparent' : 'standard' );
 		const variant = builtinVariantFor( renderer, object, geometry );
 		pipeline = renderer.builtins.pipeline( variant, kind, builtinCullMode( object, material ) );
 		if ( ! pipeline ) throw new Error( `Builtin pipeline variant is not ready; await renderer.ready(scene)` );
 		vertexInputs = variant.streams;
 		uniformRingOffset = renderer._uniformOffsets.get( object ) ?? 0;
 		uniformRingSize = renderer._uniformStride;
+		const prevOffset = useMrt ? ( renderer._prevModelOffsets.get( object ) ?? 0 ) : 0;
 		builtinVariantKey = variant;
 		const cached = renderer._builtinVertexBuffers.get( object );
-		if ( cached?.geometry === geometry && cached.pipeline === pipeline && cached.variant === variant ) {
+		if ( cached?.geometry === geometry && cached.pipeline === pipeline && cached.variant === variant && cached.useMrt === useMrt ) {
 
 			reuseDraw = cached; cbvHandles = cached.cbvHandles;
 			cbvHandles[ 0 ] = renderer._uniformRingBuffer;
+			if ( useMrt ) {
+
+				cbvHandles[ 1 ] = renderer._cameraMotionBuffer;
+				cbvHandles[ 2 ] = renderer._prevModelRingBuffer;
+
+			}
+
 			cbvOffsets = cached.cbvOffsets; cbvOffsets[ 0 ] = uniformRingOffset;
+			if ( useMrt ) { cbvOffsets[ 1 ] = 0; cbvOffsets[ 2 ] = prevOffset; }
 			cbvSizes = cached.cbvSizes; cbvSizes[ 0 ] = uniformRingSize;
 			vertexBufferHandles = cached.vertexBufferHandles;
 			vertexBufferOffsets = cached.vertexBufferOffsets;
@@ -265,7 +400,10 @@ export function drawObject( renderer, encoder, object, frame ) {
 
 		} else {
 
-			cbvHandles = [ renderer._uniformRingBuffer ]; cacheBuiltinDraw = true;
+			cbvHandles = useMrt
+				? [ renderer._uniformRingBuffer, renderer._cameraMotionBuffer, renderer._prevModelRingBuffer ]
+				: [ renderer._uniformRingBuffer ];
+			cacheBuiltinDraw = true;
 
 		}
 
@@ -321,13 +459,18 @@ export function drawObject( renderer, encoder, object, frame ) {
 		} );
 		if ( cacheBuiltinDraw ) {
 
-			cbvOffsets = [ uniformRingOffset, 0, 0, 0, 0, 0, 0, 0 ];
-			cbvSizes = [ uniformRingSize, 0, 0, 0, 0, 0, 0, 0 ];
+			const prevOff = useMrt ? ( renderer._prevModelOffsets.get( object ) ?? 0 ) : 0;
+			cbvOffsets = useMrt
+				? [ uniformRingOffset, 0, prevOff, 0, 0, 0, 0, 0 ]
+				: [ uniformRingOffset, 0, 0, 0, 0, 0, 0, 0 ];
+			cbvSizes = useMrt
+				? [ uniformRingSize, 256, 256, 0, 0, 0, 0, 0 ]
+				: [ uniformRingSize, 0, 0, 0, 0, 0, 0, 0 ];
 			vertexBufferHandles = vertexBuffers.map( ( entry ) => entry.buffer );
 			vertexBufferOffsets = vertexBuffers.map( ( entry ) => entry.offset );
 			vertexBufferStrides = vertexBuffers.map( ( entry ) => entry.stride );
 			renderer._builtinVertexBuffers.set( object, {
-				geometry, pipeline, variant: builtinVariantKey, vertexBuffers, cbvHandles,
+				geometry, pipeline, variant: builtinVariantKey, useMrt, vertexBuffers, cbvHandles,
 				cbvOffsets, cbvSizes, vertexBufferHandles, vertexBufferOffsets, vertexBufferStrides,
 			} );
 

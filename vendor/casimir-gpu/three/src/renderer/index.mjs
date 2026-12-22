@@ -5,3 +5,4 @@ export { BuiltinPipelines } from './BuiltinPipelines.mjs';
 export { HLSLMaterial } from './HLSLMaterial.mjs';
 export { StorageBuffer } from './StorageBuffer.mjs';
 export { ComputePass } from './ComputePass.mjs';
+export { GpuSceneBatcher } from './GpuSceneBatcher.mjs';

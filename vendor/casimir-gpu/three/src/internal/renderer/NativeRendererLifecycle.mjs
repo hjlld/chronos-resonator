@@ -33,12 +33,17 @@ export function allocateRendererTargets( renderer ) {
 	const height = Math.max( 1, Math.round( displayHeight * renderer.renderScale ) );
 	renderer.renderWidth = width; renderer.renderHeight = height;
 	renderer._lastPresentedTarget = null;
-	for ( const resource of [ renderer._frameTarget, renderer._displayTarget, renderer._depthTarget ] ) {
+	for ( const resource of [ renderer._frameTarget, renderer._displayTarget, renderer._depthTarget,
+		renderer._mrtNormalRoughness, renderer._mrtAlbedoMetallic, renderer._mrtMotion ] ) {
 
 		if ( resource?.handle ) renderer._retiredTargets.push( {
 			resource, afterFrame: renderer.info.render.frame + 2 } );
 
 	}
+
+	renderer._mrtNormalRoughness = null;
+	renderer._mrtAlbedoMetallic = null;
+	renderer._mrtMotion = null;
 
 	renderer._displayTarget = renderer.device.createTexture( { width: displayWidth, height: displayHeight,
 		format: 'rgba16float', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.SAMPLED |
@@ -116,7 +121,8 @@ export async function prepareRenderer( renderer, scene ) {
 
 		}
 
-		await renderer.builtins.prepare( variants );
+		const wantMrt = renderer._mayNeedGBuffer() && renderer.gBufferMode !== 'rayquery';
+		await renderer.builtins.prepare( variants, { includeMrt: wantMrt } );
 		await preparePrimitivePipelines( renderer, primitiveVariants );
 		await pumpUploadBudget( renderer, true );
 		if ( scene.environment?.isTexture ) await renderer.cache.prepareEnvironmentMap( scene.environment );
@@ -140,11 +146,13 @@ export async function prepareRenderer( renderer, scene ) {
 
 		if ( renderer._mayNeedGBuffer() ) {
 
-			await renderer.rasterGBufferPipeline.compile( scene );
-			const adapterFeatures = renderer.device.getAdapterInfo?.()?.features || {};
-			if ( ! renderer._shouldUseRasterGBuffer( scene ) || adapterFeatures.dxr === true ) {
+			if ( renderer.gBufferMode === 'rayquery' ) {
 
 				await renderer.gBufferPipeline.compile();
+
+			} else if ( ! wantMrt ) {
+
+				await renderer.rasterGBufferPipeline.compile( scene );
 
 			}
 
@@ -194,6 +202,11 @@ export function disposeRenderer( renderer ) {
 	renderer._retiredTargets.length = 0;
 	if ( renderer._displayTarget ) renderer.device.destroy( renderer._displayTarget ); renderer._displayTarget = null;
 	if ( renderer._depthTarget ) renderer.device.destroy( renderer._depthTarget ); renderer._depthTarget = null;
+	if ( renderer._mrtNormalRoughness ) renderer.device.destroy( renderer._mrtNormalRoughness ); renderer._mrtNormalRoughness = null;
+	if ( renderer._mrtAlbedoMetallic ) renderer.device.destroy( renderer._mrtAlbedoMetallic ); renderer._mrtAlbedoMetallic = null;
+	if ( renderer._mrtMotion ) renderer.device.destroy( renderer._mrtMotion ); renderer._mrtMotion = null;
+	if ( renderer._cameraMotionBuffer ) renderer.device.destroy( renderer._cameraMotionBuffer ); renderer._cameraMotionBuffer = null;
+	if ( renderer._prevModelRingBuffer ) renderer.device.destroy( renderer._prevModelRingBuffer ); renderer._prevModelRingBuffer = null;
 	renderer._lastPresentedTarget = null;
 	if ( renderer._lightsBuffer ) renderer.device.destroy( renderer._lightsBuffer ); renderer._lightsBuffer = null;
 

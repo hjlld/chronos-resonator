@@ -120,6 +120,58 @@ export const GpuTextureFormat = Object.freeze( {
 } );
 
 /**
+		* Explicit D3D12 resource states accepted by resource barriers.
+		* @type {typeof import('@casimir-gpu/gpu').ResourceState}
+		*/
+export const ResourceState = Object.freeze( {
+	COMMON: 0,
+	SHADER_READ_ALL: 1,
+	SHADER_READ_NON_PIXEL: 2,
+	SHADER_READ_PIXEL: 3,
+	UNORDERED_ACCESS: 4,
+	RENDER_TARGET: 5,
+	DEPTH_WRITE: 6,
+	DEPTH_READ: 7,
+	INDIRECT_ARGUMENT: 8,
+	COPY_SRC: 9,
+	COPY_DST: 10,
+	VERTEX_AND_CBV: 11,
+	INDEX_BUFFER: 12,
+} );
+
+/**
+		* Explicit barrier kinds accepted by BinaryCommandEncoder.barrier.
+		* @type {typeof import('@casimir-gpu/gpu').BarrierKind}
+		*/
+export const BarrierKind = Object.freeze( {
+	TRANSITION: 0,
+	UAV: 1,
+	ALIASING: 2,
+} );
+
+/**
+		* Resource categories accepted by BinaryCommandEncoder.barrier.
+		* @type {typeof import('@casimir-gpu/gpu').BarrierResourceKind}
+		*/
+export const BarrierResourceKind = Object.freeze( {
+	TEXTURE: 0,
+	BUFFER: 1,
+	TLAS: 2,
+} );
+
+/**
+		* Static sampler register slots bound on the bindless root signature.
+		* @type {typeof import('@casimir-gpu/gpu').StaticSampler}
+		*/
+export const StaticSampler = Object.freeze( {
+	LINEAR_WRAP: 0,
+	LINEAR_CLAMP: 1,
+	POINT_CLAMP: 2,
+	ANISO16_WRAP: 3,
+	SHADOW_CMP: 4,
+} );
+
+/**
 		* Operation identifiers used by the native command stream.
 		* @type {typeof import('@casimir-gpu/gpu').FrameOpcode}
 		*/
@@ -150,4 +202,7 @@ export const FrameOpcode = Object.freeze( {
 	SET_REFLEX_MODE: 46,
 	STEP_VIDEO_TEXTURE: 47,
 	SET_FRAME_GENERATION_INPUTS: 50,
+	RESOURCE_BARRIER: 51,
+	CLEAR_UAV_UINT: 52,
+	EXECUTE_INDIRECT_DRAW_INDEXED: 53,
 } );

@@ -137,11 +137,19 @@ groupshared float sLog[256];
 }`;
 
 /**
- * HLSL source for bloom downsampling.
+ * HLSL source for Jimenez / CoD hardware-bilinear bloom downsampling with optional Karis prefilter.
  * @type {string}
  */
 export const DOWNSAMPLE_SOURCE = `${POST_PRELUDE}
 cbuffer Params : register(b0) { uint4 gParams[16]; };
+float3 BloomPrefilter(float3 c, float threshold, float softKnee) {
+  float peak = max(c.r, max(c.g, c.b));
+  float perceptualLuma = max(Luma(c), peak * 0.6f);
+  float knee = clamp(perceptualLuma - threshold + softKnee, 0.0f, 2.0f * softKnee);
+  float soft = knee * knee / max(4.0f * softKnee, 1.0e-5f);
+  float response = max(soft, perceptualLuma - threshold);
+  return c * (response / max(perceptualLuma, 1.0e-4f));
+}
 [numthreads(8, 8, 1)] void CSMain(uint3 id : SV_DispatchThreadID) {
   uint2 ResolvedScreenSize = uint2(gParams[0].z, gParams[0].w);
   Texture2D<float4> ResolvedInputTexture = ResourceDescriptorHeap[gParams[0].x];
@@ -149,38 +157,37 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   if (any(id.xy >= ScreenSize)) return;
   uint inW = 1u, inH = 1u;
   ResolvedInputTexture.GetDimensions(inW, inH);
+  float2 texel = 1.0f / float2(max(inW, 1u), max(inH, 1u));
   float2 uv = (float2(id.xy) + 0.5f) / float2(ScreenSize);
-  int2 q = clamp(int2(uv * float2(inW, inH)), int2(0, 0), int2(inW, inH) - 1);
-  int radius = (int)round(max(2.0f, 2.0f + smoothstep(1280.0f, 3840.0f,
-    float(max(inW, inH))) * max(asfloat(gParams[5].x), 0.0f)));
-  int outer = clamp(radius, 2, 4);
-  int inner = max(1, outer / 2);
-  const int2 o[13] = { int2(0,0),
-    int2(-outer,0), int2(outer,0), int2(0,-outer), int2(0,outer),
-    int2(-inner,-inner), int2(inner,-inner), int2(-inner,inner), int2(inner,inner),
-    int2(-outer,-outer), int2(outer,-outer), int2(-outer,outer), int2(outer,outer) };
-  float3 sum = 0.0; float threshold = asfloat(gParams[4].x);
+  float threshold = asfloat(gParams[4].x);
   float softKnee = max(asfloat(gParams[4].y), 1.0e-5f);
-  for (int i=0;i<13;i++) {
-    int2 p = clamp(q + o[i], int2(0, 0), int2(inW, inH) - 1);
-    float3 c = SanitizeHdr3(ResolvedInputTexture.Load(int3(p, 0)).rgb);
-    float weight = i == 0 ? 1.0f : 0.25f;
-    if (threshold > 0.0f) {
-      float peak = max(c.r, max(c.g, c.b));
-      float perceptualLuma = max(Luma(c), peak * 0.6f);
-      float knee = clamp(perceptualLuma - threshold + softKnee,
-        0.0f, 2.0f * softKnee);
-      float soft = knee * knee / max(4.0f * softKnee, 1.0e-5f);
-      float response = max(soft, perceptualLuma - threshold);
-      weight *= response / max(perceptualLuma, 1.0e-4f);
-    }
-    sum += c * weight;
+  float3 c0 = SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv, 0).rgb);
+  float3 c1 = SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv + float2(-texel.x, -texel.y), 0).rgb);
+  float3 c2 = SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv + float2( texel.x, -texel.y), 0).rgb);
+  float3 c3 = SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv + float2(-texel.x,  texel.y), 0).rgb);
+  float3 c4 = SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv + float2( texel.x,  texel.y), 0).rgb);
+  float3 outColor;
+  if (threshold > 0.0f) {
+    // Karis-weighted 5-tap bilinear prefilter prevents single-pixel firefly aliasing.
+    c0 = BloomPrefilter(c0, threshold, softKnee);
+    c1 = BloomPrefilter(c1, threshold, softKnee);
+    c2 = BloomPrefilter(c2, threshold, softKnee);
+    c3 = BloomPrefilter(c3, threshold, softKnee);
+    c4 = BloomPrefilter(c4, threshold, softKnee);
+    float w0 = 0.5f / (1.0f + Luma(c0));
+    float w1 = 0.125f / (1.0f + Luma(c1));
+    float w2 = 0.125f / (1.0f + Luma(c2));
+    float w3 = 0.125f / (1.0f + Luma(c3));
+    float w4 = 0.125f / (1.0f + Luma(c4));
+    outColor = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1.0e-5f);
+  } else {
+    outColor = c0 * 0.5f + (c1 + c2 + c3 + c4) * 0.125f;
   }
-  OutputTexture[id.xy] = float4(SanitizeHdr3(sum / 4.0f), 1.0f);
+  OutputTexture[id.xy] = float4(SanitizeHdr3(outColor), 1.0f);
 }`;
 
 /**
- * HLSL source for the separable bloom prefilter blur.
+ * HLSL source for the separable bloom prefilter blur (kept for compatibility).
  * @type {string}
  */
 export const SEPARABLE_BLUR_SOURCE = `${POST_PRELUDE}
@@ -190,21 +197,17 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   Texture2D<float4> ResolvedInputTexture = ResourceDescriptorHeap[gParams[0].x];
   RWTexture2D<float4> ResolvedOutputTexture = ResourceDescriptorHeap[gParams[0].y];
   if (any(id.xy >= ScreenSize)) return;
-  uint inW = 1u, inH = 1u;
-  ResolvedInputTexture.GetDimensions(inW, inH);
-  int2 direction = int2(round(float2(asfloat(gParams[4].x), asfloat(gParams[4].y))));
-  int2 p = clamp(int2(id.xy), int2(0, 0), int2(inW, inH) - 1);
-  int2 lo = int2(0, 0), hi = int2(inW, inH) - 1;
-  float3 c = SanitizeHdr3(ResolvedInputTexture.Load(int3(p, 0)).rgb) * 6.0f;
-  c += SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(p + direction, lo, hi), 0)).rgb) * 4.0f;
-  c += SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(p - direction, lo, hi), 0)).rgb) * 4.0f;
-  c += SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(p + direction * 2, lo, hi), 0)).rgb);
-  c += SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(p - direction * 2, lo, hi), 0)).rgb);
-  OutputTexture[id.xy] = float4(SanitizeHdr3(c / 16.0f), 1.0f);
+  float2 texel = 1.0f / float2(max(ScreenSize.x, 1u), max(ScreenSize.y, 1u));
+  float2 dir = float2(asfloat(gParams[4].x), asfloat(gParams[4].y)) * texel;
+  float2 uv = (float2(id.xy) + 0.5f) / float2(ScreenSize);
+  float3 c = SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv, 0).rgb) * 0.375f;
+  c += SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv + dir * 1.2f, 0).rgb) * 0.3125f;
+  c += SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv - dir * 1.2f, 0).rgb) * 0.3125f;
+  OutputTexture[id.xy] = float4(SanitizeHdr3(c), 1.0f);
 }`;
 
 /**
- * HLSL source for bloom upsampling.
+ * HLSL source for 4-tap hardware-bilinear tent bloom upsampling.
  * @type {string}
  */
 export const UPSAMPLE_SOURCE = `${POST_PRELUDE}
@@ -215,26 +218,18 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   RWTexture2D<float4> ResolvedOutputTexture = ResourceDescriptorHeap[gParams[0].y];
   Texture2D<float4> AccumTexture = ResourceDescriptorHeap[gParams[2].x];
   if (any(id.xy >= ScreenSize)) return;
-  float radius = max(asfloat(gParams[4].x), 1.0);
-  int2 q = clamp(int2((float2(id.xy) + 0.5) * float2(gParams[2].z, gParams[2].w) /
-    float2(ScreenSize)), int2(0,0), int2(gParams[2].z, gParams[2].w)-1);
-  int2 stepRadius = int2(round(radius), round(radius));
-  int2 lowerMax = int2(gParams[2].z, gParams[2].w) - 1;
-  #define LoadLower(offset) SanitizeHdr3(ResolvedInputTexture.Load(int3(clamp(q + (offset), int2(0,0), lowerMax),0)).rgb)
-  float3 c = LoadLower(int2(0,0)) * 4.0;
-  c += LoadLower(int2(-stepRadius.x,0)) * 2.0;
-  c += LoadLower(int2(stepRadius.x,0)) * 2.0;
-  c += LoadLower(int2(0,-stepRadius.y)) * 2.0;
-  c += LoadLower(int2(0,stepRadius.y)) * 2.0;
-  c += LoadLower(int2(-stepRadius.x,-stepRadius.y));
-  c += LoadLower(int2(stepRadius.x,-stepRadius.y));
-  c += LoadLower(int2(-stepRadius.x,stepRadius.y));
-  c += LoadLower(int2(stepRadius.x,stepRadius.y));
-  #undef LoadLower
-  float3 previousHighResMip = SanitizeHdr3(AccumTexture.Load(int3(id.xy,0)).rgb);
-  float3 tentUpsampled = c / 16.0;
+  float radius = max(asfloat(gParams[4].x), 0.5f);
+  float2 lowerTexel = 1.0f / float2(max(gParams[2].z, 1u), max(gParams[2].w, 1u));
+  float2 d = lowerTexel * (0.5f * radius);
+  float2 uv = (float2(id.xy) + 0.5f) / float2(ScreenSize);
+  float3 tent =
+    SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv + float2(-d.x, -d.y), 0).rgb) +
+    SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv + float2( d.x, -d.y), 0).rgb) +
+    SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv + float2(-d.x,  d.y), 0).rgb) +
+    SanitizeHdr3(ResolvedInputTexture.SampleLevel(CasimirLinearClampSampler, uv + float2( d.x,  d.y), 0).rgb);
+  float3 previousHighResMip = SanitizeHdr3(AccumTexture.Load(int3(id.xy, 0)).rgb);
   OutputTexture[id.xy] = float4(SanitizeHdr3(previousHighResMip +
-    tentUpsampled * max(asfloat(gParams[4].y), 0.0)), 1.0);
+    (tent * 0.25f) * max(asfloat(gParams[4].y), 0.0f)), 1.0f);
 }`;
 
 /**
@@ -257,55 +252,160 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
 }`;
 
 /**
- * HLSL source for depth-of-field filtering.
+ * HLSL source for Stage 1 of Half-Res Tile Max-CoC Depth of Field:
+ * Downsamples scene color + computes signed CoC + reduces 8x8 tile max |CoC| in groupshared memory.
  * @type {string}
  */
-export const DOF_SOURCE = `${POST_PRELUDE}
+export const DOF_PREFILTER_SOURCE = `${POST_PRELUDE}
+cbuffer Params : register(b0) { uint4 gParams[16]; };
+groupshared float sMaxCoc[64];
+float ComputeSignedCoc(float d, float focus, float focal, float fstop, float maxBlur, float nearP, float farP, float fullH) {
+  float linearZ = (d >= 0.999999f) ? farP : (nearP * farP) / max(farP - d * (farP - nearP), 1.0e-5f);
+  float raw = ((linearZ - focus) / max(linearZ, 1.0e-3f)) *
+    ((focal * focal) / max(fstop * max(focus - focal, 1.0e-3f), 1.0e-5f)) *
+    (fullH / 0.024f);
+  float mag = clamp(max(0.0f, abs(raw) - 0.5f), 0.0f, maxBlur);
+  return raw < 0.0f ? -mag : mag;
+}
+[numthreads(8, 8, 1)] void CSMain(uint3 id : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gindex : SV_GroupIndex) {
+  uint2 halfSize = uint2(gParams[0].z, gParams[0].w);
+  Texture2D<float4> ColorTex = ResourceDescriptorHeap[gParams[0].x];
+  RWTexture2D<float4> HalfOut = ResourceDescriptorHeap[gParams[0].y];
+  Texture2D<float> SceneDepth = ResourceDescriptorHeap[gParams[1].z];
+  RWTexture2D<float> TileMaxOut = ResourceDescriptorHeap[gParams[1].w];
+  float localAbsCoc = 0.0f;
+  if (all(id.xy < halfSize)) {
+    uint fullW = max(gParams[2].x, 1u), fullH = max(gParams[2].y, 1u);
+    float2 uv = (float2(id.xy) + 0.5f) / float2(halfSize);
+    float3 col = SanitizeHdr3(ColorTex.SampleLevel(CasimirLinearClampSampler, uv, 0).rgb);
+    uint depthW = 1u, depthH = 1u;
+    SceneDepth.GetDimensions(depthW, depthH);
+    int2 dBase = clamp(int2(uv * float2(depthW, depthH)), int2(0, 0), int2(int(depthW) - 1, int(depthH) - 1));
+    int2 dMax = int2(int(depthW) - 1, int(depthH) - 1);
+    float d0 = SceneDepth.Load(int3(dBase, 0));
+    float d1 = SceneDepth.Load(int3(min(dBase + int2(1, 0), dMax), 0));
+    float d2 = SceneDepth.Load(int3(min(dBase + int2(0, 1), dMax), 0));
+    float d3 = SceneDepth.Load(int3(min(dBase + int2(1, 1), dMax), 0));
+    float focus = asfloat(gParams[4].x), focal = asfloat(gParams[4].y);
+    float fstop = max(asfloat(gParams[4].z), 0.1f), maxBlur = max(asfloat(gParams[4].w), 0.0f);
+    float nearP = max(asfloat(gParams[5].x), 1.0e-5f), farP = max(asfloat(gParams[5].y), nearP + 1.0e-5f);
+    float c0 = ComputeSignedCoc(d0, focus, focal, fstop, maxBlur, nearP, farP, float(fullH));
+    float c1 = ComputeSignedCoc(d1, focus, focal, fstop, maxBlur, nearP, farP, float(fullH));
+    float c2 = ComputeSignedCoc(d2, focus, focal, fstop, maxBlur, nearP, farP, float(fullH));
+    float c3 = ComputeSignedCoc(d3, focus, focal, fstop, maxBlur, nearP, farP, float(fullH));
+    float coc = c0;
+    if (abs(c1) > abs(coc)) coc = c1;
+    if (abs(c2) > abs(coc)) coc = c2;
+    if (abs(c3) > abs(coc)) coc = c3;
+    localAbsCoc = abs(coc);
+    HalfOut[id.xy] = float4(col, coc);
+  }
+  sMaxCoc[gindex] = localAbsCoc;
+  GroupMemoryBarrierWithGroupSync();
+  if (gindex < 32u) sMaxCoc[gindex] = max(sMaxCoc[gindex], sMaxCoc[gindex + 32u]);
+  GroupMemoryBarrierWithGroupSync();
+  if (gindex < 16u) sMaxCoc[gindex] = max(sMaxCoc[gindex], sMaxCoc[gindex + 16u]);
+  GroupMemoryBarrierWithGroupSync();
+  if (gindex < 8u)  sMaxCoc[gindex] = max(sMaxCoc[gindex], sMaxCoc[gindex + 8u]);
+  GroupMemoryBarrierWithGroupSync();
+  if (gindex < 4u)  sMaxCoc[gindex] = max(sMaxCoc[gindex], sMaxCoc[gindex + 4u]);
+  GroupMemoryBarrierWithGroupSync();
+  if (gindex < 2u)  sMaxCoc[gindex] = max(sMaxCoc[gindex], sMaxCoc[gindex + 2u]);
+  GroupMemoryBarrierWithGroupSync();
+  if (gindex == 0u) {
+    TileMaxOut[gid.xy] = max(sMaxCoc[0], sMaxCoc[1]);
+  }
+}`;
+
+/**
+ * HLSL source for Stage 2 of Half-Res Tile Max-CoC Depth of Field:
+ * Tile-rejected 16-tap precomputed Vogel-disk bilinear Bokeh (zero trig in loop, zero work on sharp tiles).
+ * @type {string}
+ */
+export const DOF_BOKEH_SOURCE = `${POST_PRELUDE}
+cbuffer Params : register(b0) { uint4 gParams[16]; };
+static const float2 kDisk16[16] = {
+  float2( 0.176777f,  0.000000f), float2(-0.225929f,  0.207139f),
+  float2( 0.032989f, -0.394115f), float2( 0.320892f,  0.340147f),
+  float2(-0.527077f, -0.056776f), float2( 0.434292f, -0.393215f),
+  float2(-0.088267f,  0.631196f), float2(-0.371217f, -0.575267f),
+  float2( 0.720605f,  0.146288f), float2(-0.692978f,  0.354746f),
+  float2( 0.303702f, -0.761613f), float2( 0.273832f,  0.802719f),
+  float2(-0.779657f, -0.422792f), float2( 0.892056f, -0.256241f),
+  float2(-0.562564f,  0.769594f), float2(-0.085328f, -0.980614f)
+};
+[numthreads(8, 8, 1)] void CSMain(uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID) {
+  uint2 halfSize = uint2(gParams[0].z, gParams[0].w);
+  if (any(id.xy >= halfSize)) return;
+  Texture2D<float4> HalfIn = ResourceDescriptorHeap[gParams[0].x];
+  RWTexture2D<float4> BokehOut = ResourceDescriptorHeap[gParams[0].y];
+  Texture2D<float> TileMax = ResourceDescriptorHeap[gParams[1].z];
+  uint tileW = 1u, tileH = 1u;
+  TileMax.GetDimensions(tileW, tileH);
+  int2 tMax = int2(int(tileW) - 1, int(tileH) - 1);
+  int2 tc = int2(gid.xy);
+  float maxTileCoc = 0.0f;
+  [unroll] for (int ty = -1; ty <= 1; ty++) {
+    [unroll] for (int tx = -1; tx <= 1; tx++) {
+      maxTileCoc = max(maxTileCoc, TileMax.Load(int3(clamp(tc + int2(tx, ty), int2(0, 0), tMax), 0)));
+    }
+  }
+  float4 center = HalfIn.Load(int3(id.xy, 0));
+  float centerCoc = center.a;
+  float absCenterCoc = abs(centerCoc);
+  if (maxTileCoc <= 0.25f) {
+    BokehOut[id.xy] = float4(center.rgb, absCenterCoc);
+    return;
+  }
+  float blurRadius = max(absCenterCoc, maxTileCoc * 0.5f) * 0.5f; // half-res texel radius
+  float2 uv = (float2(id.xy) + 0.5f) / float2(halfSize);
+  float2 invHalf = 1.0f / float2(halfSize);
+  float angle = IgnNoise(float2(id.xy)) * 6.28318530718f;
+  float ca = cos(angle), sa = sin(angle);
+  float3 sum = center.rgb;
+  float totalW = 1.0f;
+  float outCoc = absCenterCoc;
+  [unroll] for (int i = 0; i < 16; i++) {
+    float2 d = kDisk16[i];
+    float2 rot = float2(d.x * ca - d.y * sa, d.x * sa + d.y * ca);
+    float2 suv = uv + rot * blurRadius * invHalf;
+    float4 s = HalfIn.SampleLevel(CasimirLinearClampSampler, suv, 0);
+    float sAbsCoc = abs(s.a);
+    // Prevent sharp foreground from bleeding background, while allowing foreground bokeh spill.
+    float fgGuard = (s.a < centerCoc) ? saturate((sAbsCoc + 0.5f) / max(absCenterCoc, 1.0f)) : 1.0f;
+    float radiusCoverage = saturate((sAbsCoc * 0.5f) / max(length(rot * blurRadius), 0.25f));
+    float w = fgGuard * max(radiusCoverage, 0.08f);
+    sum += s.rgb * w;
+    totalW += w;
+    if (s.a < 0.0f) outCoc = max(outCoc, sAbsCoc * 0.5f);
+  }
+  BokehOut[id.xy] = float4(sum / max(totalW, 1.0e-4f), outCoc);
+}`;
+
+/**
+ * HLSL source for Stage 3 of Half-Res Depth of Field: full-res bilinear composite.
+ * @type {string}
+ */
+export const DOF_COMPOSITE_SOURCE = `${POST_PRELUDE}
 cbuffer Params : register(b0) { uint4 gParams[16]; };
 [numthreads(8, 8, 1)] void CSMain(uint3 id : SV_DispatchThreadID) {
   uint2 ResolvedScreenSize = uint2(gParams[0].z, gParams[0].w);
   Texture2D<float4> ResolvedInputTexture = ResourceDescriptorHeap[gParams[0].x];
   RWTexture2D<float4> ResolvedOutputTexture = ResourceDescriptorHeap[gParams[0].y];
-  Texture2D<float> SceneDepth = ResourceDescriptorHeap[gParams[1].z];
+  Texture2D<float4> BokehTexture = ResourceDescriptorHeap[gParams[1].z];
   if (any(id.xy >= ScreenSize)) return;
-  uint depthW = 0u, depthH = 0u;
-  SceneDepth.GetDimensions(depthW, depthH);
-  int2 p = int2(id.xy);
-  int2 depthCoordP = clamp(int2((float2(p) + 0.5f) * float2(depthW, depthH) /
-    float2(ScreenSize)), int2(0, 0), int2(int(depthW) - 1, int(depthH) - 1));
-  float d = SceneDepth.Load(int3(depthCoordP,0));
-  float focus=asfloat(gParams[4].x), focal=asfloat(gParams[4].y);
-  float fstop=max(asfloat(gParams[4].z),0.1), maxBlur=max(asfloat(gParams[4].w),0.0);
-  float nearP=max(asfloat(gParams[5].x),1.0e-5), farP=max(asfloat(gParams[5].y),nearP+1.0e-5);
-  float linearZ=(d >= 0.999999) ? farP : (nearP * farP) / max(farP - d * (farP - nearP), 1.0e-5);
-  float cocSigned=((linearZ-focus)/max(linearZ,1.0e-3f))*
-    ((focal*focal)/max(fstop*max(focus-focal,1.0e-3f),1.0e-5f))*
-    (float(ScreenSize.y)/0.024f);
-  float coc=clamp(max(0.0f,abs(cocSigned)-0.5f),0.0f,maxBlur);
-  if (coc <= 0.01f) { OutputTexture[id.xy] = float4(PostLoad(p).rgb, 1.0f); return; }
-  float3 sum=PostLoad(p).rgb; float weight=1.0;
-  float perPixelJitter=IgnNoise(float2(id.xy));
-  for(int i=0;i<24;i++) {
-    float sampleRadius=sqrt((float(i)+0.5f)/24.0f)*coc;
-    float angle=float(i)*2.39996323f+perPixelJitter*6.28318530718f;
-    float2 offset=float2(cos(angle),sin(angle))*sampleRadius;
-    int2 q=p+int2(round(offset));
-    q=clamp(q,int2(0,0),int2(ScreenSize)-1);
-    int2 depthCoordQ = clamp(int2((float2(q) + 0.5f) * float2(depthW, depthH) /
-      float2(ScreenSize)), int2(0, 0), int2(int(depthW) - 1, int(depthH) - 1));
-    float qd=SceneDepth.Load(int3(depthCoordQ,0));
-    float qLinearZ=(qd >= 0.999999) ? farP : (nearP * farP) / max(farP - qd * (farP - nearP), 1.0e-5);
-    float qSigned=((qLinearZ-focus)/max(qLinearZ,1.0e-3f))*
-      ((focal*focal)/max(fstop*max(focus-focal,1.0e-3f),1.0e-5f))*
-      (float(ScreenSize.y)/0.024f);
-    float qCoc=clamp(max(0.0f,abs(qSigned)-0.5f),0.0f,maxBlur);
-    // Background samples never bleed across a sharp foreground silhouette.
-    float foregroundGuard=qLinearZ < linearZ ? saturate((qCoc+0.5f)/max(coc,1.0f)) : 1.0f;
-    float w=foregroundGuard*exp(-sampleRadius/max(coc,1.0f));
-    sum+=PostLoad(q).rgb*w; weight+=w;
-  }
-  OutputTexture[id.xy]=float4(sum/weight,1.0);
+  float3 sharp = SanitizeHdr3(PostLoad(int2(id.xy)).rgb);
+  float2 uv = (float2(id.xy) + 0.5f) / float2(ScreenSize);
+  float4 bokeh = BokehTexture.SampleLevel(CasimirLinearClampSampler, uv, 0);
+  float blend = smoothstep(0.25f, 1.75f, bokeh.a);
+  OutputTexture[id.xy] = float4(lerp(sharp, SanitizeHdr3(bokeh.rgb), blend), 1.0f);
 }`;
+
+/**
+ * Alias retained for legacy reference; DepthOfFieldPass uses the 3-stage half-res tile bokeh shaders above.
+ * @type {string}
+ */
+export const DOF_SOURCE = DOF_COMPOSITE_SOURCE;
 
 /**
  * HLSL source for velocity-based motion blur.

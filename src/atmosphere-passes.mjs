@@ -6,9 +6,12 @@
  */
 
 import {
+	BarrierKind,
+	BarrierResourceKind,
 	BlendMode,
 	BufferUsage,
 	GpuTextureFormat,
+	ResourceState,
 	TextureUsage,
 	VertexFormat,
 } from '@casimir-gpu/gpu';
@@ -322,8 +325,8 @@ float CraneFallbackVisibility( float3 p ) {
 [numthreads( 8, 8, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( id.x >= u1.x || id.y >= u1.y ) return;
-	RWTexture2D<float4> output = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
-	Texture2D<float> depthTexture = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
+	RWTexture2D<float4> output = ResourceDescriptorHeap[ u0.y ];
+	Texture2D<float> depthTexture = ResourceDescriptorHeap[ u0.z ];
 	float2 uv = ( float2( id.xy ) + 0.5 ) / float2( u1.x, u1.y );
 	uint depthW = 0u, depthH = 0u;
 	depthTexture.GetDimensions( depthW, depthH );
@@ -346,8 +349,8 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	h *= 3266489917u;
 	h ^= h >> 16u;
 	float noise = float( h & 0xffffu ) / 65536.0;
-	const uint STEP_COUNT = 64u;
-	float stepLength = rayLength / 64.0;
+	const uint STEP_COUNT = 24u;
+	float stepLength = rayLength / 24.0;
 	float startDistance = noise * stepLength;
 	float3 inScatter = 0.0;
 	float transmittance = 1.0;
@@ -369,13 +372,12 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 				float airNoise = 0.78 + 0.44 * FlowNoise( p * 0.72, time * 0.18 );
 				float visibility = 1.0;
 				if ( useDxr && cone > 0.001 ) {
-					RaytracingAccelerationStructure tlas =
-						ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
+					RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[ u0.w ];
 					float maxDistance = max( 0.05, ( 10.75 - p.y ) / max( sunDir.y, 0.25 ) );
 					RayDesc ray = { p + sunDir * 0.015, 0.05, sunDir, maxDistance };
-					RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE> query;
+					RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
 					query.TraceRayInline( tlas,
-						RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE,
+						RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
 						0x02u, ray );
 					query.Proceed();
 					if ( query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ) visibility = 0.0;
@@ -442,7 +444,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 const VOLUMETRIC_BLUR_HLSL = `
 cbuffer BlurParams : register( b0 ) {
 	uint4 u0; // sourceSrv, destinationUav, depthSrv, unused
-	uint4 u1; // halfWidth, halfHeight, directionX, directionY
+	uint4 u1; // qWidth, qHeight, directionX, directionY
 	float4 cameraPos;
 	float4 invCol0;
 	float4 invCol1;
@@ -450,52 +452,31 @@ cbuffer BlurParams : register( b0 ) {
 	float4 invCol3;
 };
 
-float3 ReconstructWorld( float depth, float2 uv ) {
-	float2 ndc = float2( uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0 );
-	float4 w = invCol0 * ndc.x + invCol1 * ndc.y + invCol2 * depth + invCol3;
-	return w.xyz / max( abs( w.w ), 1.0e-6 );
-}
-
-float RayDistance( float depth, float2 uv ) {
-	float3 surface = ReconstructWorld( depth, uv );
-	float3 rayDelta = surface - cameraPos.xyz;
-	if ( depth >= 0.99999 ) {
-		rayDelta = normalize( rayDelta + float3( 0.0, 1.0e-5, 0.0 ) ) * 32.0;
-	}
-	return min( max( length( rayDelta ), 0.05 ), 30.0 );
-}
-
 [numthreads( 8, 8, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( id.x >= u1.x || id.y >= u1.y ) return;
-	Texture2D<float4> source = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.x ) ];
-	RWTexture2D<float4> destination = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
-	Texture2D<float> depthTexture = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
+	Texture2D<float4> source = ResourceDescriptorHeap[ u0.x ];
+	RWTexture2D<float4> destination = ResourceDescriptorHeap[ u0.y ];
+	Texture2D<float> depthTexture = ResourceDescriptorHeap[ u0.z ];
 	uint depthW = 0u, depthH = 0u;
 	depthTexture.GetDimensions( depthW, depthH );
-	float2 halfSize = float2( u1.x, u1.y );
-	float2 centerUv = ( float2( id.xy ) + 0.5 ) / halfSize;
-	int2 centerDepthPx = clamp( int2( centerUv * float2( depthW, depthH ) ),
-		int2( 0, 0 ), int2( int( depthW ) - 1, int( depthH ) - 1 ) );
-	float centerDepth = depthTexture.Load( int3( centerDepthPx, 0 ) );
-	float centerDist = RayDistance( centerDepth, centerUv );
+	float2 qSize = float2( u1.x, u1.y );
+	int2 dMax = int2( int( depthW ) - 1, int( depthH ) - 1 );
+	float2 centerUv = ( float2( id.xy ) + 0.5 ) / qSize;
+	float centerDepth = depthTexture.Load( int3( clamp( int2( centerUv * float2( depthW, depthH ) ), int2( 0, 0 ), dMax ), 0 ) );
 	int2 blurDir = int2( int( u1.z ), int( u1.w ) );
+	int2 qMax = int2( int( u1.x ) - 1, int( u1.y ) - 1 );
+	static const float kw[5] = { 0.12f, 0.22f, 0.32f, 0.22f, 0.12f };
 	float3 weightedScatter = 0.0;
 	float weightedTransmittance = 0.0;
 	float totalWeight = 0.0;
 	[unroll]
-	for ( int k = -4; k <= 4; k ++ ) {
-		int2 samplePx = clamp( int2( id.xy ) + blurDir * k,
-			int2( 0, 0 ), int2( int( u1.x ) - 1, int( u1.y ) - 1 ) );
-		float2 sampleUv = ( float2( samplePx ) + 0.5 ) / halfSize;
-		int2 depthPx = clamp( int2( sampleUv * float2( depthW, depthH ) ),
-			int2( 0, 0 ), int2( int( depthW ) - 1, int( depthH ) - 1 ) );
-		float sampleDepth = depthTexture.Load( int3( depthPx, 0 ) );
-		float sampleDist = RayDistance( sampleDepth, sampleUv );
-		float relDiff = abs( sampleDist - centerDist ) / max( centerDist, 0.8 );
-		float wSpatial = exp( -float( k * k ) / ( 2.0 * 2.2 * 2.2 ) );
-		float wDepth = exp( -( relDiff * relDiff ) / ( 0.06 * 0.06 ) );
-		float w = wSpatial * wDepth;
+	for ( int k = -2; k <= 2; k ++ ) {
+		int2 samplePx = clamp( int2( id.xy ) + blurDir * k, int2( 0, 0 ), qMax );
+		float2 sampleUv = ( float2( samplePx ) + 0.5 ) / qSize;
+		float sampleDepth = depthTexture.Load( int3( clamp( int2( sampleUv * float2( depthW, depthH ) ), int2( 0, 0 ), dMax ), 0 ) );
+		float wDepth = exp( -abs( sampleDepth - centerDepth ) * 160.0 );
+		float w = kw[ k + 2 ] * wDepth;
 		float4 value = source.Load( int3( samplePx, 0 ) );
 		weightedScatter += value.rgb * w;
 		weightedTransmittance += value.a * w;
@@ -511,9 +492,10 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 `;
 
 const VOLUMETRIC_UPSAMPLE_HLSL = `
+SamplerState CasimirLinearClampSampler : register( s1 );
 cbuffer UpsampleParams : register( b0 ) {
 	uint4 u0; // sourceColorSrv, filteredSrv, outputUav, depthSrv
-	uint4 u1; // width, height, halfWidth, halfHeight
+	uint4 u1; // width, height, qWidth, qHeight
 	float4 cameraPos;
 	float4 invCol0;
 	float4 invCol1;
@@ -521,86 +503,19 @@ cbuffer UpsampleParams : register( b0 ) {
 	float4 invCol3;
 };
 
-float3 ReconstructWorld( float depth, float2 uv ) {
-	float2 ndc = float2( uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0 );
-	float4 w = invCol0 * ndc.x + invCol1 * ndc.y + invCol2 * depth + invCol3;
-	return w.xyz / max( abs( w.w ), 1.0e-6 );
-}
-
-float RayDistance( float depth, float2 uv ) {
-	float3 surface = ReconstructWorld( depth, uv );
-	float3 rayDelta = surface - cameraPos.xyz;
-	if ( depth >= 0.99999 ) {
-		rayDelta = normalize( rayDelta + float3( 0.0, 1.0e-5, 0.0 ) ) * 32.0;
-	}
-	return min( max( length( rayDelta ), 0.05 ), 30.0 );
-}
-
 [numthreads( 8, 8, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( id.x >= u1.x || id.y >= u1.y ) return;
-	Texture2D<float4> source = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.x ) ];
-	Texture2D<float4> filtered = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
-	RWTexture2D<float4> output = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
-	Texture2D<float> depthTexture = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
+	Texture2D<float4> source = ResourceDescriptorHeap[ u0.x ];
+	Texture2D<float4> filtered = ResourceDescriptorHeap[ u0.y ];
+	RWTexture2D<float4> output = ResourceDescriptorHeap[ u0.z ];
 	float4 sourceColor = source.Load( int3( id.xy, 0 ) );
 	if ( any( isnan( sourceColor ) ) || any( isinf( sourceColor ) ) ) sourceColor = 0.0;
 	float2 uv = ( float2( id.xy ) + 0.5 ) / float2( u1.x, u1.y );
-	uint depthW = 0u, depthH = 0u;
-	depthTexture.GetDimensions( depthW, depthH );
-	int2 depthPx = clamp( int2( uv * float2( depthW, depthH ) ),
-		int2( 0, 0 ), int2( int( depthW ) - 1, int( depthH ) - 1 ) );
-	float centerDepth = depthTexture.Load( int3( depthPx, 0 ) );
-	float centerDist = RayDistance( centerDepth, uv );
-	float2 hCoord = uv * float2( u1.z, u1.w ) - 0.5;
-	int2 base = int2( floor( hCoord ) );
-	float2 f = saturate( hCoord - float2( base ) );
-	float2 offsets[ 4 ] = {
-		float2( 0.0, 0.0 ), float2( 1.0, 0.0 ),
-		float2( 0.0, 1.0 ), float2( 1.0, 1.0 )
-	};
-	float bilinearWeights[ 4 ] = {
-		( 1.0 - f.x ) * ( 1.0 - f.y ), f.x * ( 1.0 - f.y ),
-		( 1.0 - f.x ) * f.y, f.x * f.y
-	};
-	float3 bilateralScatter = 0.0;
-	float bilateralTransmittance = 0.0;
-	float bilateralWeight = 0.0;
-	float3 bilinearScatter = 0.0;
-	float bilinearTransmittance = 0.0;
-	[unroll]
-	for ( uint i = 0u; i < 4u; i ++ ) {
-		int2 samplePx = clamp( base + int2( offsets[ i ] ),
-			int2( 0, 0 ), int2( int( u1.z ) - 1, int( u1.w ) - 1 ) );
-		float2 sampleUv = ( float2( samplePx ) + 0.5 ) / float2( u1.z, u1.w );
-		int2 sampleDepthPx = clamp( int2( sampleUv * float2( depthW, depthH ) ),
-			int2( 0, 0 ), int2( int( depthW ) - 1, int( depthH ) - 1 ) );
-		float sampleDepth = depthTexture.Load( int3( sampleDepthPx, 0 ) );
-		float sampleDist = RayDistance( sampleDepth, sampleUv );
-		float relDiff = abs( sampleDist - centerDist ) / max( centerDist, 0.8 );
-		float wDepth = exp( -( relDiff * relDiff ) / ( 0.05 * 0.05 ) );
-		float wBilinear = bilinearWeights[ i ];
-		float w = wBilinear * wDepth;
-		float4 value = filtered.Load( int3( samplePx, 0 ) );
-		bilateralScatter += value.rgb * w;
-		bilateralTransmittance += value.a * w;
-		bilateralWeight += w;
-		bilinearScatter += value.rgb * wBilinear;
-		bilinearTransmittance += value.a * wBilinear;
-	}
-	float3 filteredScatter = bilateralScatter;
-	float filteredTransmittance = bilateralTransmittance;
-	if ( bilateralWeight < 1.0e-5 ) {
-		filteredScatter = bilinearScatter;
-		filteredTransmittance = bilinearTransmittance;
-	} else {
-		filteredScatter /= bilateralWeight;
-		filteredTransmittance /= bilateralWeight;
-	}
-	float3 color = sourceColor.rgb * filteredTransmittance + filteredScatter;
-	float3 finalColor = color;
-	finalColor = float3(isfinite(finalColor.r) ? clamp(finalColor.r, 0.0f, 65504.0f) : 0.0f, isfinite(finalColor.g) ? clamp(finalColor.g, 0.0f, 65504.0f) : 0.0f, isfinite(finalColor.b) ? clamp(finalColor.b, 0.0f, 65504.0f) : 0.0f);
-	output[ id.xy ] = float4( finalColor, sourceColor.a );
+	float4 vol = filtered.SampleLevel( CasimirLinearClampSampler, uv, 0.0 );
+	float3 color = sourceColor.rgb * saturate( vol.a ) + max( vol.rgb, 0.0 );
+	color = float3(isfinite(color.r) ? clamp(color.r, 0.0f, 65504.0f) : 0.0f, isfinite(color.g) ? clamp(color.g, 0.0f, 65504.0f) : 0.0f, isfinite(color.b) ? clamp(color.b, 0.0f, 65504.0f) : 0.0f);
+	output[ id.xy ] = float4( color, sourceColor.a );
 }
 `;
 
@@ -612,6 +527,7 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 		name: options.name || 'ChronosVolumetricAtmosphere',
 		enabled: options.enabled !== false,
 		needsGBuffer: options.enabled !== false,
+		needsDepthOnly: true,
 		dependencies: [ 'TransparentForwardPass' ],
 		isRayTracingPass: false,
 		shaftDensity: Number( options.shaftDensity ?? 0.48 ),
@@ -693,8 +609,8 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 		_ensureOutput( width, height ) {
 
-			const halfW = Math.max( 1, ( width + 1 ) >> 1 );
-			const halfH = Math.max( 1, ( height + 1 ) >> 1 );
+			const halfW = Math.max( 1, ( width + 3 ) >> 2 );
+			const halfH = Math.max( 1, ( height + 3 ) >> 2 );
 			if ( this._output?.handle && this._halfPing?.handle && this._halfPong?.handle &&
 				this._width === width && this._height === height ) return;
 			for ( const texture of [ this._output, this._halfPing, this._halfPong ] ) {
@@ -823,12 +739,23 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			integrateFloats[ 38 ] = pitTint[ 2 ];
 			integrateFloats[ 39 ] = forge ? 1 : 0;
 
+			const srv = ( res ) => ( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: res,
+				stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+			} );
+			const uav = ( res ) => ( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: res,
+				stateAfter: ResourceState.UNORDERED_ACCESS,
+			} );
 			const halfWorkgroups = [ Math.ceil( this._halfW / 8 ), Math.ceil( this._halfH / 8 ), 1 ];
+			encoder.barrier?.( [ srv( gBuffer.depth ), uav( this._halfPing ) ] );
 			this._compute.record( encoder, {
 				workgroups: halfWorkgroups,
 				constants: integrateConstants,
+				explicitSync: true,
 			} );
 
+			encoder.barrier?.( [ srv( this._halfPing ), uav( this._halfPong ) ] );
 			const horizontal = makeFilterConstants( 1, 0 );
 			horizontal.values[ 0 ] = halfPingSrv;
 			horizontal.values[ 1 ] = halfPongUav;
@@ -836,8 +763,10 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			this._blurCompute.record( encoder, {
 				workgroups: halfWorkgroups,
 				constants: horizontal.values,
+				explicitSync: true,
 			} );
 
+			encoder.barrier?.( [ srv( this._halfPong ), uav( this._halfPing ) ] );
 			const vertical = makeFilterConstants( 0, 1 );
 			vertical.values[ 0 ] = halfPongSrv;
 			vertical.values[ 1 ] = halfPingUav;
@@ -845,7 +774,10 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			this._blurCompute.record( encoder, {
 				workgroups: halfWorkgroups,
 				constants: vertical.values,
+				explicitSync: true,
 			} );
+
+			encoder.barrier?.( [ srv( target ), srv( this._halfPing ), uav( this._output ) ] );
 
 			const upsampleConstants = new Uint32Array( 28 );
 			const upsampleFloats = new Float32Array( upsampleConstants.buffer );
@@ -864,6 +796,7 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 			this._upsampleCompute.record( encoder, {
 				workgroups: [ Math.ceil( width / 8 ), Math.ceil( height / 8 ), 1 ],
 				constants: upsampleConstants,
+				explicitSync: true,
 			} );
 
 			state.colorTarget = this._output;

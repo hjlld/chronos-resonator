@@ -14,6 +14,7 @@ function textureResource( raw, handle, descriptor ) {
 			Number( descriptor.mipLevelCount ?? descriptor.mipLevels ?? 1 ) || 1,
 		) ),
 		format: descriptor.format,
+		isCube: descriptor.isCube === true,
 	};
 	for ( const [ key, value ] of Object.entries( metadata ) ) {
 

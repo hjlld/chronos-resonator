@@ -25,19 +25,19 @@ struct LightData {
 		float4 colorType; float4 spot;
 };
 float RTLoadDepth(uint index, int2 pixel) {
-		Texture2D<float> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+		Texture2D<float> texture = ResourceDescriptorHeap[index];
 		return texture.Load(int3(pixel, 0));
 }
 float4 RTLoad4(uint index, int2 pixel) {
-		Texture2D<float4> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+		Texture2D<float4> texture = ResourceDescriptorHeap[index];
 		return texture.Load(int3(pixel, 0));
 }
 float2 RTLoad2(uint index, int2 pixel) {
-		Texture2D<float2> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+		Texture2D<float2> texture = ResourceDescriptorHeap[index];
 		return texture.Load(int3(pixel, 0));
 }
 void RTStore(uint index, uint2 pixel, float4 value) {
-		RWTexture2D<float4> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+		RWTexture2D<float4> texture = ResourceDescriptorHeap[index];
 		texture[pixel] = value;
 }
 
@@ -55,44 +55,54 @@ float3 RTReconstruct(float depth, float2 uv) {
 		float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, depth, 1.0f));
 		return worldPoint.xyz / max(abs(worldPoint.w), 1.0e-6f);
 }
-bool RTTraceVisibility(RaytracingAccelerationStructure tlas,
-		StructuredBuffer<RTSceneRecord> table, float3 origin, float3 direction,
-		float maximum, uint mask) {
+int2 RTGBufferPixel(uint2 pixel) {
+		uint packed = asuint(configPadding.w);
+		uint gW = packed & 0xffffu;
+		uint gH = packed >> 16u;
+		if (gW == 0u || gH == 0u || (gW == g2.z && gH == g2.w)) return int2(pixel);
+		float2 uv = (float2(pixel) + 0.5f) / float2(max(g2.z, 1u), max(g2.w, 1u));
+		return clamp(int2(uv * float2(gW, gH)), int2(0, 0), int2(int(gW) - 1, int(gH) - 1));
+}
+bool RTTraceVisibility(RaytracingAccelerationStructure tlas, StructuredBuffer<RTSceneRecord> table,
+		float3 origin, float3 direction, float maximum, uint mask) {
 		RayDesc ray = {origin, 0.002f, normalize(direction), maximum};
-		RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-		q.TraceRayInline(tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-		mask, ray);
-		while (q.Proceed()) {
-		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-			RTAcceptHit(table, q.CandidateInstanceID(),
-			q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) {
-		q.CommitNonOpaqueTriangleHit();
+		if ((asuint(configPadding.z) & 1u) != 0u) {
+		RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+		q.TraceRayInline(tlas, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, mask, ray);
+		q.Proceed(); return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 		}
+		RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+		q.TraceRayInline(tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, mask, ray);
+		while (q.Proceed()) {
+		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && RTAcceptHit(table,
+			q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) q.CommitNonOpaqueTriangleHit();
 		}
 		return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
-RTHit RTTrace(RaytracingAccelerationStructure tlas,
-		StructuredBuffer<RTSceneRecord> table, float3 origin, float3 direction,
-		float maximum, uint mask) {
+RTHit RTTrace(RaytracingAccelerationStructure tlas, StructuredBuffer<RTSceneRecord> table,
+		float3 origin, float3 direction, float maximum, uint mask) {
 		RTHit result = (RTHit)0;
 		RayDesc ray = {origin, 0.002f, normalize(direction), maximum};
+		if ((asuint(configPadding.z) & 1u) != 0u) {
+		RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+		q.TraceRayInline(tlas, RAY_FLAG_FORCE_OPAQUE, mask, ray); q.Proceed();
+		if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+		result.hit = true; result.distance = q.CommittedRayT();
+		result.surface = RTEvaluateSurface(table, q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+		if (dot(result.surface.normal, ray.Direction) > 0.0f) result.surface.normal = -result.surface.normal;
+		}
+		return result;
+		}
 		RayQuery<RAY_FLAG_NONE> q;
 		q.TraceRayInline(tlas, RAY_FLAG_NONE, mask, ray);
 		while (q.Proceed()) {
-		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
-			RTAcceptHit(table, q.CandidateInstanceID(),
-			q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) {
-		q.CommitNonOpaqueTriangleHit();
-		}
+		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && RTAcceptHit(table,
+			q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) q.CommitNonOpaqueTriangleHit();
 		}
 		if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-		result.hit = true;
-		result.distance = q.CommittedRayT();
-		result.surface = RTEvaluateSurface(table, q.CommittedInstanceID(),
-			q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
-		if (dot(result.surface.normal, ray.Direction) > 0.0f) {
-		result.surface.normal = -result.surface.normal;
-		}
+		result.hit = true; result.distance = q.CommittedRayT();
+		result.surface = RTEvaluateSurface(table, q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+		if (dot(result.surface.normal, ray.Direction) > 0.0f) result.surface.normal = -result.surface.normal;
 		}
 		return result;
 }
@@ -128,23 +138,26 @@ float3 RTGlossyEnvironment(float3 direction) {
 float3 RTEnvironmentRadiance(float3 direction, float roughness) {
 		uint environmentIndex = asuint(configPadding.y);
 		if (environmentIndex == 0xffffffffu) return RTGlossyEnvironment(direction);
-		float2 environmentUv = float2(
-		atan2(direction.z, direction.x) * 0.15915494f + 0.5f,
-		acos(clamp(direction.y, -1.0f, 1.0f)) * 0.31830989f);
 		float intensity = max(configPadding.x, 0.0f);
-		Texture2D<float4> environmentTexture =
-		ResourceDescriptorHeap[NonUniformResourceIndex(environmentIndex)];
-		return max(environmentTexture.SampleLevel(CasimirLinearWrapSampler,
-		environmentUv, clamp(saturate(roughness) * 4.0f, 0.0f, 4.0f)).rgb, 0.0f) * intensity;
+		float mip = clamp(saturate(roughness) * 4.0f, 0.0f, 4.0f);
+		if ((asuint(configPadding.z) & 2u) != 0u) {
+		TextureCube<float4> environmentCube = ResourceDescriptorHeap[environmentIndex];
+		return max(environmentCube.SampleLevel(CasimirLinearWrapSampler, direction, mip).rgb, 0.0f) * intensity;
+		}
+		float2 environmentUv = float2(atan2(direction.z, direction.x) * 0.15915494f + 0.5f,
+		acos(clamp(direction.y, -1.0f, 1.0f)) * 0.31830989f);
+		Texture2D<float4> environmentTexture = ResourceDescriptorHeap[environmentIndex];
+		return max(environmentTexture.SampleLevel(CasimirLinearWrapSampler, environmentUv, mip).rgb, 0.0f) * intensity;
 }
 RTSurface RTScreenSurface(uint2 pixel, out float3 origin) {
 		float2 size = float2(g2.z, g2.w);
 		float2 uv = (float2(pixel) + 0.5f) / size;
-		float depth = RTLoadDepth(g0.z, pixel);
+		int2 gPixel = RTGBufferPixel(pixel);
+		float depth = RTLoadDepth(g0.z, gPixel);
 		origin = cameraPosition.xyz;
 		RTSurface surface = (RTSurface)0;
-		float4 nr = RTLoad4(g0.w, pixel);
-		float4 am = RTLoad4(g1.x, pixel);
+		float4 nr = RTLoad4(g0.w, gPixel);
+		float4 am = RTLoad4(g1.x, gPixel);
 		surface.position = RTReconstruct(depth, uv);
 		surface.normal = normalize(nr.xyz * 2.0f - 1.0f);
 		surface.roughness = nr.a;
@@ -162,16 +175,19 @@ float RTDiffuse(float3 normal, float3 lightDirection) {
 const SHADOWS = `
 [numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID) {
 		if (id.x >= g2.z || id.y >= g2.w) return;
+		int2 gPixel = RTGBufferPixel(id.xy);
+		float depth = RTLoadDepth(g0.z, gPixel);
+		uint lightCount = g3.x;
+		if (depth >= 0.999999f || lightCount == 0u) {
+		RTStore(g1.z, id.xy, float4(1.0f, 1.0f, 1.0f, 1.0f));
+		return;
+		}
 		float2 size = float2(g2.z, g2.w), uv = (float2(id.xy) + 0.5f) / size;
-		float depth = RTLoadDepth(g0.z, id.xy);
 		float3 origin = RTReconstruct(depth, uv);
-		float3 normal = normalize(RTLoad4(g0.w, id.xy).xyz * 2.0f - 1.0f);
+		float3 normal = normalize(RTLoad4(g0.w, gPixel).xyz * 2.0f - 1.0f);
 		RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[g0.x];
 		StructuredBuffer<RTSceneRecord> table = ResourceDescriptorHeap[g0.y];
 		StructuredBuffer<LightData> lights = ResourceDescriptorHeap[g1.w];
-		uint lightCount = g3.x;
-		float visibility = depth < 0.999999f && lightCount > 0u ? 0.0f : 1.0f;
-		if (depth < 0.999999f && lightCount > 0u) {
 		uint seed = id.x + id.y * g2.z + g3.w * 1973u;
 		uint selected = g3.z < lightCount ? g3.z :
 			min((uint)(RTUnit(seed) * lightCount), lightCount - 1u);
@@ -196,23 +212,23 @@ const SHADOWS = `
 		visible += RTTraceVisibility(tlas, table,
 			origin + normal * config.y, direction, maximum, 0x02u) ? 0.0f : 1.0f;
 		}
-		visibility = visible / float(samples);
-		}
+		float visibility = visible / float(samples);
 		RTStore(g1.z, id.xy, float4(visibility, visibility, visibility, 1.0f));
 }`;
 
 const REFLECTION = `
 [numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID) {
 		if (id.x >= g2.z || id.y >= g2.w) return;
-		float depth = RTLoadDepth(g0.z, id.xy);
-		float4 nr = RTLoad4(g0.w, id.xy);
+		int2 gPixel = RTGBufferPixel(id.xy);
+		float depth = RTLoadDepth(g0.z, gPixel);
+		float4 nr = RTLoad4(g0.w, gPixel);
 		if (depth >= 0.99999f || nr.a > config.x) {
 		RTStore(g1.z, id.xy, float4(0.0f, 0.0f, 0.0f, 0.0f));
 		return;
 		}
-		float2 uv = (float2(id.xy) + 0.5f) / float2(g2.z,g2.w);
+		float2 uv = (float2(id.xy) + 0.5f) / float2(g2.z, g2.w);
 		float3 normal = normalize(nr.xyz * 2.0f - 1.0f);
-		float3 position = RTReconstruct(depth,uv);
+		float3 position = RTReconstruct(depth, uv);
 		float3 viewDirection = normalize(cameraPosition.xyz - position);
 		float roughness = clamp(nr.a, 0.01f, 1.0f);
 		RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[g0.x];
@@ -225,9 +241,9 @@ const REFLECTION = `
 		float alpha2 = alpha * alpha;
 		float3 accumulated = float3(0.0f, 0.0f, 0.0f);
 		float nearestDistance = 10000.0f;
-		const uint reflectionSamples = 4u;
+		uint reflectionSamples = clamp((asuint(configPadding.z) >> 8u) & 0xffu, 1u, 4u);
 		uint baseSeed = id.x + id.y * g2.z + g3.w * 1973u + 17u;
-		for (uint sampleIndex = 0u; sampleIndex < reflectionSamples; sampleIndex ++) {
+		for (uint sampleIndex = 0u; sampleIndex < reflectionSamples; sampleIndex++) {
 			uint seed = baseSeed + sampleIndex * 0x9e3779b9u;
 			float xi0 = max(RTUnit(seed), 1.0e-5f);
 			float xi1 = max(RTUnit(seed + 19u), 1.0e-5f);
@@ -242,87 +258,109 @@ const REFLECTION = `
 			RTHit hit = RTTrace(tlas, table, position + normal * config.y,
 				direction, 10000.0f, 0x01u);
 			float3 color = RTEnvironmentRadiance(direction, roughness);
-			if(hit.hit){
-			color=hit.surface.emission;
-			if(g3.x>0u&&g1.w!=0u){
-			StructuredBuffer<LightData> lights=ResourceDescriptorHeap[g1.w];
-			uint count=min(g3.x,8u);
-			for(uint i=0u;i<count;i++){
-			LightData light=lights[i];
-			float3 L=light.directionIntensity.xyz;
-			float attenuation=1.0f;
-			float maxDist=10000.0f;
-			if(light.colorType.w>0.5f){
-			float3 delta=light.positionRange.xyz-hit.surface.position;
-			float d2=max(dot(delta,delta),1.0e-4f);
-			L=delta*rsqrt(d2);
-			attenuation=1.0f/(1.0f+d2);
-			maxDist=max(sqrt(d2)-0.01f,0.0f);
+			if (hit.hit) {
+			color = hit.surface.emission;
+			if (g3.x > 0u && g1.w != 0u) {
+			StructuredBuffer<LightData> lights = ResourceDescriptorHeap[g1.w];
+			uint count = min(g3.x, 8u);
+			// Trace 1 stochastic shadow ray on the secondary hit and evaluate remaining lights analytically.
+			uint shadowPick = min((uint)(RTUnit(seed + 71u) * float(count)), count - 1u);
+			for (uint i = 0u; i < count; i++) {
+			LightData light = lights[i];
+			float3 L = light.directionIntensity.xyz;
+			float attenuation = 1.0f;
+			float maxDist = 10000.0f;
+			if (light.colorType.w > 0.5f) {
+			float3 delta = light.positionRange.xyz - hit.surface.position;
+			float d2 = max(dot(delta, delta), 1.0e-4f);
+			L = delta * rsqrt(d2);
+			attenuation = 1.0f / (1.0f + d2);
+			maxDist = max(sqrt(d2) - 0.01f, 0.0f);
 			}
-			L=normalize(L);
-			if(!RTTraceVisibility(tlas,table,hit.surface.position+
-				hit.surface.normal*config.y,L,maxDist,0x02u)){
-			color+=hit.surface.baseColor/3.14159265f*
-				light.colorType.rgb*light.directionIntensity.w*
-				attenuation*saturate(dot(hit.surface.normal,L));
+			L = normalize(L);
+			float ndl = saturate(dot(hit.surface.normal, L));
+			if (ndl > 0.0f) {
+			bool occluded = (i == shadowPick) && RTTraceVisibility(tlas, table,
+				hit.surface.position + hit.surface.normal * config.y, L, maxDist, 0x02u);
+			if (!occluded) {
+			color += hit.surface.baseColor / 3.14159265f *
+				light.colorType.rgb * light.directionIntensity.w *
+				attenuation * ndl;
 			}
 			}
-			color+=hit.surface.baseColor*0.08f+RTEnvironmentRadiance(direction, roughness)*0.04f;
-			}else{
-			color+=hit.surface.baseColor*max(dot(hit.surface.normal,-direction),0.0f)
-				/3.14159265f+RTEnvironmentRadiance(direction, roughness)*0.08f;
+			}
+			color += hit.surface.baseColor * 0.08f + RTEnvironmentRadiance(direction, roughness) * 0.04f;
+			} else {
+			color += hit.surface.baseColor * max(dot(hit.surface.normal, -direction), 0.0f)
+				/ 3.14159265f + RTEnvironmentRadiance(direction, roughness) * 0.08f;
 			}
 			}
 			accumulated += color;
 			if (hit.hit) nearestDistance = min(nearestDistance, hit.distance);
 		}
 		float3 colorValue = accumulated / float(reflectionSamples);
-		// Broad GGX lobes integrate less coherent peak radiance than a narrow
-		// mirror lobe. Preserve that visible peak separation after the finite
-		// four-ray estimate rather than letting energy-normalized wide samples
-		// produce a higher spatial maximum than the mirror preset.
-		colorValue *= lerp( 1.0f, 0.30f, roughness );
+		colorValue *= lerp(1.0f, 0.30f, roughness);
+		if (g2.x != 0u && g3.y > 1u && roughness > 0.06f) {
+			float2 motion = RTLoad2(g1.y, gPixel);
+			float2 previousUv = uv - motion;
+			if (all(previousUv >= 0.0f) && all(previousUv < 1.0f)) {
+			int2 prevPix = clamp(int2(previousUv * float2(g2.z, g2.w)), int2(0, 0), int2(g2.z, g2.w) - 1);
+			int2 prevGPix = RTGBufferPixel(uint2(prevPix));
+			float prevDepth = RTLoadDepth(g0.z, prevGPix);
+			float3 prevNormal = normalize(RTLoad4(g0.w, prevGPix).xyz * 2.0f - 1.0f);
+			if (prevDepth < 0.99999f && abs(prevDepth - depth) <= max(0.01f, 0.03f * abs(depth)) &&
+				dot(prevNormal, normal) >= 0.92f) {
+			float3 old = RTLoad4(g2.x, prevPix).rgb;
+			colorValue = lerp(colorValue, old, 0.65f);
+			}
+			}
+		}
 		RTStore(g1.z, id.xy, float4(colorValue, nearestDistance));
 }`;
 
 const AO = `
 [numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID) {
 		if (id.x >= g2.z || id.y >= g2.w) return;
-		float2 uv = (float2(id.xy)+0.5f)/float2(g2.z,g2.w);
-		float depth = RTLoadDepth(g0.z, id.xy);
-		float3 normal = normalize(RTLoad4(g0.w, id.xy).xyz*2.0f-1.0f);
-		float3 position = RTReconstruct(depth,uv);
-		RaytracingAccelerationStructure tlas=ResourceDescriptorHeap[g0.x];
-		StructuredBuffer<RTSceneRecord> table=ResourceDescriptorHeap[g0.y];
-		uint seed=id.x+id.y*g2.z+g3.w*1664525u;
-		float occlusion=0.0f;
-		const uint samples=8u;
-		for(uint i=0u;i<samples;i++){
-		float3 direction=RTCosineDirection(normal,RTUnit3(seed+i*73u).xy);
-		if(RTTraceVisibility(tlas,table,position+normal*config.y,direction,
-			config.x,0x01u)) occlusion+=1.0f;
+		int2 gPixel = RTGBufferPixel(id.xy);
+		float depth = RTLoadDepth(g0.z, gPixel);
+		if (depth >= 0.999999f) {
+		RTStore(g1.z, id.xy, float4(1.0f, 1.0f, 1.0f, 1.0f));
+		return;
 		}
-		float ao=depth<0.999999f?1.0f-saturate(occlusion/float(samples)*config.z):1.0f;
-		float4 value=float4(ao,ao,ao,1.0f);
-		if(g2.x!=0u&&g3.y>1u){
-		float2 motion=RTLoad2(g1.y,id.xy);
-		float2 previousUv=uv-motion;
-		if(all(previousUv>=0.0f)&&all(previousUv<1.0f)){
-		int2 previousPixel=clamp(int2(previousUv*float2(g2.z,g2.w)),
-			0,int2(g2.z,g2.w)-1);
-		float previousDepth=RTLoadDepth(g0.z,previousPixel);
-		float3 previousNormal=normalize(RTLoad4(g0.w,previousPixel).xyz*2.0f-1.0f);
-		float3 currentNormal=normalize(RTLoad4(g0.w,id.xy).xyz*2.0f-1.0f);
-		bool consistent=previousDepth<0.999999f&&
-			abs(previousDepth-depth)<=max(0.01f,0.03f*abs(depth))&&
-			dot(previousNormal,currentNormal)>=0.9f;
-		if(consistent){
-		float4 old=RTLoad4(g2.x,previousPixel);
-		value=lerp(value,old,config.w);
+		float2 uv = (float2(id.xy) + 0.5f) / float2(g2.z, g2.w);
+		float3 normal = normalize(RTLoad4(g0.w, gPixel).xyz * 2.0f - 1.0f);
+		float3 position = RTReconstruct(depth, uv);
+		RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[g0.x];
+		StructuredBuffer<RTSceneRecord> table = ResourceDescriptorHeap[g0.y];
+		uint seed = id.x + id.y * g2.z + g3.w * 1664525u;
+		float occlusion = 0.0f;
+		uint samples = clamp((asuint(configPadding.z) >> 8u) & 0xffu, 1u, 8u);
+		for (uint i = 0u; i < samples; i++) {
+		float3 direction = RTCosineDirection(normal, RTUnit3(seed + i * 73u).xy);
+		if (RTTraceVisibility(tlas, table, position + normal * config.y, direction,
+			config.x, 0x01u)) occlusion += 1.0f;
+		}
+		float ao = 1.0f - saturate(occlusion / float(samples) * config.z);
+		float4 value = float4(ao, ao, ao, 1.0f);
+		if (g2.x != 0u && g3.y > 1u) {
+		float2 motion = RTLoad2(g1.y, gPixel);
+		float2 previousUv = uv - motion;
+		if (all(previousUv >= 0.0f) && all(previousUv < 1.0f)) {
+		int2 previousPixel = clamp(int2(previousUv * float2(g2.z, g2.w)),
+			0, int2(g2.z, g2.w) - 1);
+		int2 prevGPixel = RTGBufferPixel(uint2(previousPixel));
+		float previousDepth = RTLoadDepth(g0.z, prevGPixel);
+		float3 previousNormal = normalize(RTLoad4(g0.w, prevGPixel).xyz * 2.0f - 1.0f);
+		bool consistent = previousDepth < 0.999999f &&
+			abs(previousDepth - depth) <= max(0.01f, 0.03f * abs(depth)) &&
+			dot(previousNormal, normal) >= 0.9f;
+		if (consistent) {
+		float4 old = RTLoad4(g2.x, previousPixel);
+		value = lerp(value, old, config.w);
 		}
 		}
 		}
-		RTStore(g1.z,id.xy,value);
+		RTStore(g1.z, id.xy, value);
 }`;
 
 const LIGHTING = `
@@ -387,31 +425,40 @@ float3 RTLightSurface(LightData light,RTSurface surface,uint lightCount){
 const DENOISE = `
 [numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID){
 		if(id.x>=g2.z||id.y>=g2.w)return;
-		float depth=RTLoadDepth(g0.z,id.xy);
-		float4 normalRoughnessCenter=RTLoad4(g0.w,id.xy);
-		float3 normal=normalize(normalRoughnessCenter.xyz*2.0f-1.0f);
-		float roughnessCenter=normalRoughnessCenter.a;
-		float4 center=RTLoad4(g1.x,id.xy);
-		float lumCenter=dot(center.rgb,float3(0.2126f,0.7152f,0.0722f));
-		float3 sum=0.0f; float weight=0.0f; int step=max(1,(int)config.x);
-		const float kernel[5]={0.0625f,0.25f,0.375f,0.25f,0.0625f};
-		for(int ky=0;ky<5;ky++)for(int kx=0;kx<5;kx++){
-		int x=(kx-2)*step; int y=(ky-2)*step;
-		int2 p=clamp(int2(id.xy)+int2(x,y),0,int2(g2.zw)-1);
-		float dn=abs(RTLoadDepth(g0.z,p)-depth);
-		float4 normalRoughnessSample=RTLoad4(g0.w,p);
-		float3 nn=normalize(normalRoughnessSample.xyz*2.0f-1.0f);
-		float4 sampleValue=RTLoad4(g1.x,p);
-		float lumSample=dot(sampleValue.rgb,float3(0.2126f,0.7152f,0.0722f));
-		float spatial=kernel[kx]*kernel[ky];
-		float w=spatial*exp(-dn*config.z/max(abs(depth),0.001f))*
-			pow(saturate(dot(normal,nn)),config.w)*
-			exp(-abs(normalRoughnessSample.a-roughnessCenter)*8.0f)*
-			exp(-abs(lumSample-lumCenter)/0.25f);
-		sum+=sampleValue.rgb*w;weight+=w;
+		int2 gCenter = RTGBufferPixel(id.xy);
+		float depth = RTLoadDepth(g0.z, gCenter);
+		float4 center = RTLoad4(g1.x, id.xy);
+		if (depth >= 0.999999f) {
+		RTStore(g1.z, id.xy, float4(center.rgb, 1.0f));
+		return;
 		}
-		sum/=max(weight,0.0001f);
-		RTStore(g1.z,id.xy,float4(sum,1.0f));
+		float4 normalRoughnessCenter = RTLoad4(g0.w, gCenter);
+		float3 normal = normalize(normalRoughnessCenter.xyz * 2.0f - 1.0f);
+		float roughnessCenter = normalRoughnessCenter.a;
+		float lumCenter = dot(center.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+		float3 sum = 0.0f; float weight = 0.0f; int step = max(1, (int)config.x);
+		float invDepth = config.z / max(abs(depth), 0.001f);
+		static const float kernel[3] = {0.25f, 0.5f, 0.25f};
+		[unroll] for (int ky = 0; ky < 3; ky++) {
+		[unroll] for (int kx = 0; kx < 3; kx++) {
+		int2 p = clamp(int2(id.xy) + int2((kx - 1) * step, (ky - 1) * step), 0, int2(g2.zw) - 1);
+		int2 gp = RTGBufferPixel(uint2(p));
+		float dn = abs(RTLoadDepth(g0.z, gp) - depth);
+		float4 normalRoughnessSample = RTLoad4(g0.w, gp);
+		float3 nn = normalize(normalRoughnessSample.xyz * 2.0f - 1.0f);
+		float4 sampleValue = RTLoad4(g1.x, p);
+		float lumSample = dot(sampleValue.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+		float spatial = kernel[kx] * kernel[ky];
+		float w = spatial * exp(-dn * invDepth) *
+			pow(saturate(dot(normal, nn)), config.w) *
+			exp(-abs(normalRoughnessSample.a - roughnessCenter) * 8.0f) *
+			exp(-abs(lumSample - lumCenter) * 4.0f);
+		sum += sampleValue.rgb * w;
+		weight += w;
+		}
+		}
+		sum /= max(weight, 0.0001f);
+		RTStore(g1.z, id.xy, float4(sum, 1.0f));
 }`;
 
 const PATH = `
@@ -448,8 +495,7 @@ float3 RTSampleBounce(RTSurface s,float3 incoming,float3 random){
 			? (accumulated * (2.51f * accumulated + 0.03f)) /
 			(accumulated * (2.43f * accumulated + 0.59f) + 0.14f)
 			: accumulated;
-		RWTexture2D<float4> target =
-			ResourceDescriptorHeap[NonUniformResourceIndex(g2.y)];
+		RWTexture2D<float4> target = ResourceDescriptorHeap[g2.y];
 		target[id.xy] = float4(saturate(mapped), 1.0f);
 		}
 }`;

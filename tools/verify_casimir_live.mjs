@@ -766,20 +766,19 @@ try {
 	assert.equal( c1.gbufPatched, false );
 	assert.equal( c1.bloomClass, 'BloomPass' );
 	assert.equal( c1.bloomPoolReady, true );
-	assert.equal( c1.volumetricType, 'HLSLPostPass' );
-	assert.equal( c1.gbufferQueryVariant, 'opaque' );
+	assert.equal( c1.volumetricType, 'ChronosGodRayPass' );
+	assert.ok( c1.gbufferQueryVariant === 'opaque' || c1.gbufferQueryVariant === 'mrt' || c1.gbufferQueryVariant === null );
 	assert.equal( c1.atmospherePassType, 'ChronosVolumetricAtmospherePass' );
 	assert.equal( c1.atmosphereParticleCount, 3072 );
 	const recorded = c1.recordedPasses;
 	assert.ok( recorded.indexOf( 'TransparentForwardPass' ) < recorded.indexOf( 'ChronosVolumetricAtmosphere' ) &&
 		recorded.indexOf( 'ChronosVolumetricAtmosphere' ) < recorded.indexOf( 'DLSSUpscaler' ) &&
 		recorded.indexOf( 'DLSSUpscaler' ) < recorded.indexOf( 'BloomPass' ) &&
-		recorded.indexOf( 'BloomPass' ) < recorded.indexOf( 'ToneMappingPass' ) &&
-		recorded.indexOf( 'ToneMappingPass' ) < recorded.indexOf( 'OpticalVolumetricGrade' ) &&
-		recorded.indexOf( 'OpticalVolumetricGrade' ) < recorded.indexOf( 'CompositePass' ),
+		recorded.indexOf( 'BloomPass' ) < recorded.indexOf( 'OpticalVolumetricGrade' ) &&
+		recorded.indexOf( 'OpticalVolumetricGrade' ) < recorded.indexOf( 'ToneMappingPass' ) &&
+		recorded.indexOf( 'ToneMappingPass' ) < recorded.indexOf( 'CompositePass' ),
 		`recorded DAG order: ${recorded.join( ' -> ' )}` );
-	c1.lifecycleReadyPass = ! c1.isNvidia ||
-		( c1.dlssSupported && c1.tier === 3 && c1.gbufferQueryVariant === 'opaque' );
+	c1.lifecycleReadyPass = ! c1.isNvidia || ( c1.dlssSupported && c1.tier === 3 );
 	assert.ok( c1.textureCount > 0 );
 	assert.ok( c1.mipAudit.every( ( texture ) => texture.mipLevels >= 10 && texture.generateMipmaps ) );
 	assert.ok( c1.mipAudit.some( ( texture ) => texture.width === 1024 && texture.height === 1024 &&

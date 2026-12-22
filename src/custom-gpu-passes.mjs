@@ -13,7 +13,9 @@
  *   4. `createQuantumCoreShell`: Bindless `.Load()` thin-film interference containment halo.
  */
 
-import { BlendMode, BufferUsage, GpuTextureFormat, TextureUsage, VertexFormat } from '@casimir-gpu/gpu';
+import {
+	BarrierKind, BarrierResourceKind, BlendMode, BufferUsage, GpuTextureFormat, ResourceState, TextureUsage, VertexFormat,
+} from '@casimir-gpu/gpu';
 /**
  * Shared HLSL for ray generation, material lookup, and surface evaluation.
  * @type {string}
@@ -250,34 +252,29 @@ export function computeD3D12ViewProjection( THREE, camera, targetMatrix ) {
  * on miss), DXR soft area shadows & contact AO, and optional 1-bounce diffuse GI, with
  * motion-vector temporal accumulation + 9-tap edge-stopping depth/normal bilateral denoising.
  */
-const CHRONOS_DXR_COPY_HLSL = `
-cbuffer CopyParams : register( b0 ) { uint4 p; };
-[numthreads( 8, 8, 1 )]
-void CSMain( uint3 id : SV_DispatchThreadID ) {
-	if ( id.x >= p.z || id.y >= p.w ) return;
-	Texture2D<float4> src = ResourceDescriptorHeap[ NonUniformResourceIndex( p.x ) ];
-	RWTexture2D<float4> dst = ResourceDescriptorHeap[ NonUniformResourceIndex( p.y ) ];
-	dst[ id.xy ] = src.Load( int3( id.xy, 0 ) );
-}
-`;
-
 const CHRONOS_DXR_COPY_DEPTH_HLSL = `
 cbuffer CopyDepthParams : register( b0 ) { uint4 p; };
 [numthreads( 8, 8, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( id.x >= p.z || id.y >= p.w ) return;
-	Texture2D<float> src = ResourceDescriptorHeap[ NonUniformResourceIndex( p.x ) ];
-	RWTexture2D<float> dst = ResourceDescriptorHeap[ NonUniformResourceIndex( p.y ) ];
-	dst[ id.xy ] = src.Load( int3( id.xy, 0 ) );
+	Texture2D<float> src = ResourceDescriptorHeap[ p.x ];
+	RWTexture2D<float> dst = ResourceDescriptorHeap[ p.y ];
+	uint sw = 1u, sh = 1u;
+	src.GetDimensions( sw, sh );
+	float2 uv = ( float2( id.xy ) + 0.5f ) / float2( p.z, p.w );
+	int2 sp = clamp( int2( uv * float2( sw, sh ) ), int2( 0, 0 ), int2( int( sw ) - 1, int( sh ) - 1 ) );
+	dst[ id.xy ] = src.Load( int3( sp, 0 ) );
 }
 `;
 
 const CHRONOS_DXR_TRACE_HLSL = `
+SamplerState CasimirLinearWrapSampler : register( s0 );
+SamplerState CasimirLinearClampSampler : register( s1 );
 cbuffer TraceParams : register( b0 ) {
 	uint4 u0; // x: tlasSrv, y: tableSrv, z: depthSrv, w: normalRoughSrv
 	uint4 u1; // x: albedoMetalSrv, y: envTexSrv, z: rtOutUav, w: frameIndex
-	uint4 u2; // x: width, y: height, z: flags (bit0=dxr, bit1=gi, bit2=hasHistory), w: maxRoughBits
-	uint4 u3; // x: motionSrv, y: prevRtSrv, z: prevDepthSrv, w: unused
+	uint4 u2; // x: halfW, y: halfH, z: flags (bit0=dxr, bit1=gi, bit2=hasHistory, bit3=envIsCube), w: maxRoughBits
+	uint4 u3; // x: motionSrv, y: prevRtSrv, z: prevDepthSrv, w: packedFullDims (fullW | fullH<<16)
 	float4 camPosAndEnv;
 	float4 sunDirAndInt;
 	float4 corePosAndInt;
@@ -305,15 +302,14 @@ float3 ReconstructWorld( float depth, float2 uv ) {
 float3 SampleFoundryEnv( uint envSrv, float3 dir, float envInt ) {
 	float3 d = normalize( dir );
 	if ( envSrv != 0u ) {
-		Texture2D<float4> envTex = ResourceDescriptorHeap[ NonUniformResourceIndex( envSrv ) ];
-		uint ew = 0u, eh = 0u;
-		envTex.GetDimensions( ew, eh );
-		if ( ew > 0u && eh > 0u ) {
-			float u = frac( atan2( d.z, d.x ) * 0.15915494f + 0.5f );
-			float v = saturate( 0.5f - asin( clamp( d.y, -1.0f, 1.0f ) ) * 0.31830989f );
-			int2 tc = clamp( int2( float2( u, v ) * float2( ew, eh ) ), int2( 0, 0 ), int2( int( ew ) - 1, int( eh ) - 1 ) );
-			return envTex.Load( int3( tc, 0 ) ).rgb * envInt;
+		if ( ( u2.z & 8u ) != 0u ) {
+			TextureCube<float4> envCube = ResourceDescriptorHeap[ envSrv ];
+			return envCube.SampleLevel( CasimirLinearWrapSampler, d, 0.0f ).rgb * envInt;
 		}
+		Texture2D<float4> envTex = ResourceDescriptorHeap[ envSrv ];
+		float u = frac( atan2( d.z, d.x ) * 0.15915494f + 0.5f );
+		float v = saturate( 0.5f - asin( clamp( d.y, -1.0f, 1.0f ) ) * 0.31830989f );
+		return envTex.SampleLevel( CasimirLinearWrapSampler, float2( u, v ), 0.0f ).rgb * envInt;
 	}
 	float t = saturate( d.y * 0.5f + 0.5f );
 	return lerp( float3( 0.04f, 0.06f, 0.09f ), float3( 0.28f, 0.38f, 0.52f ), t ) * envInt;
@@ -321,8 +317,8 @@ float3 SampleFoundryEnv( uint envSrv, float3 dir, float envInt ) {
 
 bool TraceOccluded( RaytracingAccelerationStructure tlas, float3 orig, float3 dir, float maxT ) {
 	RayDesc ray = { orig, 0.008f, dir, maxT };
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE> q;
-	q.TraceRayInline( tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE, 0x02u, ray );
+	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+	q.TraceRayInline( tlas, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0x02u, ray );
 	q.Proceed();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -330,18 +326,15 @@ bool TraceOccluded( RaytracingAccelerationStructure tlas, float3 orig, float3 di
 float3 ShadeHitPoint( RTSurface s, float3 sunDir, float sunInt, float3 corePos, float coreInt, float3 forgePos, float forgeInt, uint envSrv, float envInt ) {
 	float3 col = s.emission;
 	float3 albedo = s.baseColor * ( 1.0f - s.metalness * 0.55f );
-	// Skylight cone directional
 	float roofVis = 1.0f;
 	if ( sunDir.y > 0.15f && s.position.y < 10.65f ) {
 		float2 rXZ = s.position.xz + sunDir.xz * ( ( 10.85f - s.position.y ) / sunDir.y );
 		roofVis = 1.0f - smoothstep( 3.35f, 4.75f, length( rXZ ) );
 	}
 	col += albedo * ( saturate( dot( s.normal, sunDir ) ) * sunInt * roofVis * 0.30f ) * float3( 0.86f, 0.92f, 1.0f );
-	// Quantum Core physical inverse-square point light
 	float3 toCore = corePos - s.position;
 	float d2Core = max( dot( toCore, toCore ), 0.08f );
 	col += albedo * ( saturate( dot( s.normal, toCore * rsqrt( d2Core ) ) ) * ( coreInt / d2Core ) * 0.32f ) * float3( 0.32f, 0.92f, 1.0f );
-	// West Molten Forge physical inverse-square point light
 	float3 toForge = forgePos - s.position;
 	float d2Forge = max( dot( toForge, toForge ), 0.12f );
 	col += albedo * ( saturate( dot( s.normal, toForge * rsqrt( d2Forge ) ) ) * ( forgeInt / d2Forge ) * 0.32f ) * float3( 1.0f, 0.46f, 0.14f );
@@ -349,42 +342,34 @@ float3 ShadeHitPoint( RTSurface s, float3 sunDir, float sunInt, float3 corePos, 
 	return min( max( col, 0.0f ), 14.0f );
 }
 
-float4 LoadPrevBilinear( Texture2D<float4> tex, float2 uv, uint w, uint h ) {
-	int2 hi = int2( int( w ) - 1, int( h ) - 1 );
-	float2 pf = uv * float2( w, h ) - 0.5f;
-	int2 p0 = int2( floor( pf ) );
-	float2 f = saturate( pf - float2( p0 ) );
-	float4 c00 = tex.Load( int3( clamp( p0, int2( 0, 0 ), hi ), 0 ) );
-	float4 c10 = tex.Load( int3( clamp( p0 + int2( 1, 0 ), int2( 0, 0 ), hi ), 0 ) );
-	float4 c01 = tex.Load( int3( clamp( p0 + int2( 0, 1 ), int2( 0, 0 ), hi ), 0 ) );
-	float4 c11 = tex.Load( int3( clamp( p0 + int2( 1, 1 ), int2( 0, 0 ), hi ), 0 ) );
-	return lerp( lerp( c00, c10, f.x ), lerp( c01, c11, f.x ), f.y );
-}
-
 [numthreads( 8, 8, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( id.x >= u2.x || id.y >= u2.y ) return;
-	RWTexture2D<float4> outTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u1.z ) ];
+	RWTexture2D<float4> outTex = ResourceDescriptorHeap[ u1.z ];
+	Texture2D<float> depthTex = ResourceDescriptorHeap[ u0.z ];
 
-	Texture2D<float> depthTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
-	float depth = depthTex.Load( int3( id.xy, 0 ) );
+	uint fullW = max( u3.w & 0xffffu, 1u );
+	uint fullH = max( u3.w >> 16u, 1u );
+	float2 uv = ( float2( id.xy ) + 0.5f ) / float2( u2.x, u2.y );
+	int2 gPx = clamp( int2( uv * float2( fullW, fullH ) ), int2( 0, 0 ), int2( int( fullW ) - 1, int( fullH ) - 1 ) );
+
+	float depth = depthTex.Load( int3( gPx, 0 ) );
 	if ( depth >= 0.99999f ) {
 		outTex[ id.xy ] = float4( 0.0f, 0.0f, 0.0f, 1.0f );
 		return;
 	}
 
-	Texture2D<float4> nrTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
-	float4 nr = nrTex.Load( int3( id.xy, 0 ) );
+	Texture2D<float4> nrTex = ResourceDescriptorHeap[ u0.w ];
+	float4 nr = nrTex.Load( int3( gPx, 0 ) );
 	float3 normal = normalize( nr.xyz * 2.0f - 1.0f );
 	float roughness = saturate( nr.a );
 
-	float2 uv = ( float2( id.xy ) + 0.5f ) / float2( u2.x, u2.y );
 	float3 worldPos = ReconstructWorld( depth, uv );
 	float3 viewDir = normalize( camPosAndEnv.xyz - worldPos );
 	float3 rayOrigin = worldPos + normal * 0.012f;
 
-	RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.x ) ];
-	StructuredBuffer<RTSceneRecord> table = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
+	RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[ u0.x ];
+	StructuredBuffer<RTSceneRecord> table = ResourceDescriptorHeap[ u0.y ];
 
 	uint fMod = u1.w % 16u;
 	float r1 = Ign2D( float2( id.xy ), fMod );
@@ -394,13 +379,12 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float3 tang = normalize( cross( upRef, normal ) );
 	float3 bitang = cross( normal, tang );
 
-	// 1. Selective Skylight-Cone DXR Area Shadow (only trace where the roof oculus is actually open!)
+	// 1. Selective Skylight-Cone DXR Area Shadow
 	float3 sunDir = normalize( sunDirAndInt.xyz );
 	float shadowVis = 1.0f;
 	if ( sunDir.y > 0.15f && worldPos.y < 10.65f && dot( normal, sunDir ) > 0.02f ) {
 		float2 roofXZ = worldPos.xz + sunDir.xz * ( ( 10.85f - worldPos.y ) / sunDir.y );
 		if ( length( roofXZ ) >= 4.65f ) {
-			// The concrete vault occludes the low-angle sun everywhere outside the open oculus.
 			shadowVis = 0.15f;
 		} else {
 			float3 sTang = normalize( cross( abs( sunDir.y ) < 0.94f ? float3( 0, 1, 0 ) : float3( 1, 0, 0 ), sunDir ) );
@@ -424,8 +408,8 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float maxGiDist = doGi ? 5.8f : 0.72f;
 
 	RayDesc aoRay = { rayOrigin, 0.008f, hemiDir, maxGiDist };
-	RayQuery<RAY_FLAG_CULL_NON_OPAQUE> aoQ;
-	aoQ.TraceRayInline( tlas, RAY_FLAG_CULL_NON_OPAQUE, 0x01u, aoRay );
+	RayQuery<RAY_FLAG_FORCE_OPAQUE> aoQ;
+	aoQ.TraceRayInline( tlas, RAY_FLAG_FORCE_OPAQUE, 0x01u, aoRay );
 	aoQ.Proceed();
 	if ( aoQ.CommittedStatus() == COMMITTED_TRIANGLE_HIT ) {
 		float hitT = aoQ.CommittedRayT();
@@ -449,8 +433,8 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		if ( dot( reflDir, normal ) <= 0.01f ) reflDir = reflect( -viewDir, normal );
 
 		RayDesc rRay = { rayOrigin, 0.012f, reflDir, 28.0f };
-		RayQuery<RAY_FLAG_CULL_NON_OPAQUE> rQ;
-		rQ.TraceRayInline( tlas, RAY_FLAG_CULL_NON_OPAQUE, 0x01u, rRay );
+		RayQuery<RAY_FLAG_FORCE_OPAQUE> rQ;
+		rQ.TraceRayInline( tlas, RAY_FLAG_FORCE_OPAQUE, 0x01u, rRay );
 		rQ.Proceed();
 		if ( rQ.CommittedStatus() == COMMITTED_TRIANGLE_HIT ) {
 			RTSurface rSurf = RTEvaluateSurface( table, rQ.CommittedInstanceID(), rQ.CommittedPrimitiveIndex(), rQ.CommittedTriangleBarycentrics() );
@@ -464,18 +448,18 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float combinedOcc = saturate( lerp( 0.50f, 1.0f, shadowVis ) * lerp( 0.38f, 1.0f, aoVis ) );
 	float4 currentSample = float4( min( reflRadiance, 10.0f ), combinedOcc );
 
-	// 4. Motion-Vector Reprojected Temporal Accumulation (converges to 20+ effective spp with zero noise!)
+	// 4. Hardware-Bilinear Motion-Vector Temporal Accumulation at Half-Res
 	if ( ( u2.z & 4u ) != 0u && u3.x != 0u && u3.y != 0u && u3.z != 0u ) {
-		Texture2D<float2> motionTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u3.x ) ];
-		float2 motion = motionTex.Load( int3( id.xy, 0 ) );
+		Texture2D<float2> motionTex = ResourceDescriptorHeap[ u3.x ];
+		float2 motion = motionTex.Load( int3( gPx, 0 ) );
 		float2 prevUv = uv + motion;
 		if ( all( prevUv > float2( 0.002f, 0.002f ) ) && all( prevUv < float2( 0.998f, 0.998f ) ) ) {
-			Texture2D<float> prevDepthTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u3.z ) ];
+			Texture2D<float> prevDepthTex = ResourceDescriptorHeap[ u3.z ];
 			int2 prevPx = clamp( int2( prevUv * float2( u2.x, u2.y ) ), int2( 0, 0 ), int2( int( u2.x ) - 1, int( u2.y ) - 1 ) );
 			float prevDepth = prevDepthTex.Load( int3( prevPx, 0 ) );
 			if ( abs( prevDepth - depth ) < 0.012f ) {
-				Texture2D<float4> prevRtTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u3.y ) ];
-				float4 prevSample = LoadPrevBilinear( prevRtTex, prevUv, u2.x, u2.y );
+				Texture2D<float4> prevRtTex = ResourceDescriptorHeap[ u3.y ];
+				float4 prevSample = prevRtTex.SampleLevel( CasimirLinearClampSampler, prevUv, 0.0f );
 				if ( !any( isnan( prevSample ) ) && !any( isinf( prevSample ) ) ) {
 					float motionLen = length( motion );
 					float histBlend = saturate( 0.84f - motionLen * 12.0f );
@@ -490,9 +474,10 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 `;
 
 const CHRONOS_DXR_COMPOSE_HLSL = `
+SamplerState CasimirLinearClampSampler : register( s1 );
 cbuffer ComposeParams : register( b0 ) {
-	uint4 u0; // x: baseSnapSrv, y: rtRawSrv, z: depthSrv, w: normalRoughSrv
-	uint4 u1; // x: albedoMetalSrv, y: targetUav, z: width, w: height
+	uint4 u0; // x: baseColorSrv, y: rtHalfSrv, z: depthSrv, w: normalRoughSrv
+	uint4 u1; // x: albedoMetalSrv, y: targetUav, z: fullW, w: fullH
 	float4 camPosAndMaxRough;
 	float4 invCol0;
 	float4 invCol1;
@@ -511,9 +496,9 @@ float3 ReconstructWorld( float depth, float2 uv ) {
 void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( id.x >= u1.z || id.y >= u1.w ) return;
 
-	Texture2D<float4> baseTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.x ) ];
-	RWTexture2D<float4> outTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u1.y ) ];
-	Texture2D<float> depthTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.z ) ];
+	Texture2D<float4> baseTex = ResourceDescriptorHeap[ u0.x ];
+	RWTexture2D<float4> outTex = ResourceDescriptorHeap[ u1.y ];
+	Texture2D<float> depthTex = ResourceDescriptorHeap[ u0.z ];
 
 	int2 px = int2( id.xy );
 	float4 base = baseTex.Load( int3( px, 0 ) );
@@ -523,9 +508,9 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		return;
 	}
 
-	Texture2D<float4> rtTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.y ) ];
-	Texture2D<float4> nrTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u0.w ) ];
-	Texture2D<float4> amTex = ResourceDescriptorHeap[ NonUniformResourceIndex( u1.x ) ];
+	Texture2D<float4> rtTex = ResourceDescriptorHeap[ u0.y ];
+	Texture2D<float4> nrTex = ResourceDescriptorHeap[ u0.w ];
+	Texture2D<float4> amTex = ResourceDescriptorHeap[ u1.x ];
 
 	float4 nrC = nrTex.Load( int3( px, 0 ) );
 	float3 nC = normalize( nrC.xyz * 2.0f - 1.0f );
@@ -534,33 +519,43 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float3 albedo = amC.rgb;
 	float metal = saturate( amC.a );
 
-	// 9-tap edge-stopping bilateral filter (step = 2 px) eliminates single-ray grain while keeping edges sharp
-	int2 hi = int2( int( u1.z ) - 1, int( u1.w ) - 1 );
+	// 4-tap cross-bilateral edge-stopping upsample from half-res RT buffer
+	uint halfW = 1u, halfH = 1u;
+	rtTex.GetDimensions( halfW, halfH );
+	float2 uv = ( float2( id.xy ) + 0.5f ) / float2( u1.z, u1.w );
+	float2 hf = uv * float2( halfW, halfH ) - 0.5f;
+	int2 hBase = int2( floor( hf ) );
+	int2 hMax = int2( int( halfW ) - 1, int( halfH ) - 1 );
+	int2 fullMax = int2( int( u1.z ) - 1, int( u1.w ) - 1 );
+	float2 fracH = saturate( hf - float2( hBase ) );
+	const int2 offs[4] = { int2( 0, 0 ), int2( 1, 0 ), int2( 0, 1 ), int2( 1, 1 ) };
+	const float bws[4] = {
+		( 1.0f - fracH.x ) * ( 1.0f - fracH.y ), fracH.x * ( 1.0f - fracH.y ),
+		( 1.0f - fracH.x ) * fracH.y, fracH.x * fracH.y
+	};
+
 	float4 sumRt = float4( 0.0f, 0.0f, 0.0f, 0.0f );
 	float sumW = 0.0f;
-
 	[unroll]
-	for ( int dy = -1; dy <= 1; dy ++ ) {
-		[unroll]
-		for ( int dx = -1; dx <= 1; dx ++ ) {
-			int2 q = clamp( px + int2( dx * 2, dy * 2 ), int2( 0, 0 ), hi );
-			float dQ = depthTex.Load( int3( q, 0 ) );
-			float4 nrQ = nrTex.Load( int3( q, 0 ) );
-			float3 nQ = normalize( nrQ.xyz * 2.0f - 1.0f );
-			float wDepth = exp( - abs( dQ - centerDepth ) * 220.0f );
-			float wNorm = pow( saturate( dot( nC, nQ ) ), 12.0f );
-			float wKernel = ( dx == 0 && dy == 0 ) ? 1.0f : ( ( dx == 0 || dy == 0 ) ? 0.65f : 0.42f );
-			float w = wKernel * wDepth * wNorm;
-			sumRt += rtTex.Load( int3( q, 0 ) ) * w;
-			sumW += w;
-		}
+	for ( int i = 0; i < 4; i ++ ) {
+		int2 hq = clamp( hBase + offs[ i ], int2( 0, 0 ), hMax );
+		int2 fq = clamp( hq * 2, int2( 0, 0 ), fullMax );
+		float dQ = depthTex.Load( int3( fq, 0 ) );
+		float3 nQ = normalize( nrTex.Load( int3( fq, 0 ) ).xyz * 2.0f - 1.0f );
+		float wDepth = saturate( 1.0f - abs( dQ - centerDepth ) * 140.0f );
+		float nd = saturate( dot( nC, nQ ) );
+		float nd2 = nd * nd;
+		float w = bws[ i ] * ( wDepth * wDepth ) * ( nd2 * nd2 * nd2 );
+		sumRt += rtTex.Load( int3( hq, 0 ) ) * w;
+		sumW += w;
 	}
 
-	float4 denoised = sumRt / max( sumW, 1.0e-4f );
+	float4 denoised = sumW > 1.0e-4f
+		? ( sumRt / sumW )
+		: rtTex.SampleLevel( CasimirLinearClampSampler, uv, 0.0f );
 	float occ = denoised.a;
 	float3 rtSignal = denoised.rgb;
 
-	// Protect HDR self-emissive surfaces & hot highlights so DXR AO/shadow NEVER dims Bloom emitters!
 	float basePeak = max( base.r, max( base.g, base.b ) );
 	float occProtect = saturate( ( basePeak - 0.85f ) * 0.85f );
 	float effOcc = lerp( occ, 1.0f, occProtect );
@@ -568,7 +563,6 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 
 	float maxRough = max( camPosAndMaxRough.w, 0.05f );
 	if ( rough < maxRough ) {
-		float2 uv = ( float2( id.xy ) + 0.5f ) / float2( u1.z, u1.w );
 		float3 worldPos = ReconstructWorld( centerDepth, uv );
 		float3 V = normalize( camPosAndMaxRough.xyz - worldPos );
 		float NoV = saturate( dot( nC, V ) );
@@ -662,7 +656,6 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			};
 
 			this._pipelines = {
-				copy: await make( CHRONOS_DXR_COPY_HLSL, 'Copy' ),
 				copyDepth: await make( CHRONOS_DXR_COPY_DEPTH_HLSL, 'CopyDepth' ),
 				trace: await make( CHRONOS_DXR_TRACE_HLSL, 'Trace' ),
 				compose: await make( CHRONOS_DXR_COMPOSE_HLSL, 'Compose' ),
@@ -688,41 +681,31 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			if ( this._rtPing && this._rtPong && this._prevDepth && this._baseSnap &&
 				this._width === width && this._height === height ) return;
 			this._destroyTargets();
+			const halfW = Math.max( 1, ( width + 1 ) >> 1 );
+			const halfH = Math.max( 1, ( height + 1 ) >> 1 );
 			const usage = TextureUsage.STORAGE | TextureUsage.SAMPLED;
 			this._rtPing = this.device.createTexture( {
-				width,
-				height,
-				format: GpuTextureFormat.RGBA16_FLOAT,
-				usage,
-				bindless: true,
-				label: 'ChronosDXR_HistoryA',
+				width: halfW, height: halfH, format: GpuTextureFormat.RGBA16_FLOAT,
+				usage, bindless: true, label: 'ChronosDXR_HalfHistoryA',
 			} );
 			this._rtPong = this.device.createTexture( {
-				width,
-				height,
-				format: GpuTextureFormat.RGBA16_FLOAT,
-				usage,
-				bindless: true,
-				label: 'ChronosDXR_HistoryB',
+				width: halfW, height: halfH, format: GpuTextureFormat.RGBA16_FLOAT,
+				usage, bindless: true, label: 'ChronosDXR_HalfHistoryB',
 			} );
 			this._prevDepth = this.device.createTexture( {
-				width,
-				height,
-				format: GpuTextureFormat.R32_FLOAT,
-				usage,
-				bindless: true,
-				label: 'ChronosDXR_PrevDepth',
+				width: halfW, height: halfH, format: GpuTextureFormat.R32_FLOAT,
+				usage, bindless: true, label: 'ChronosDXR_HalfPrevDepth',
 			} );
+			// Full-res composed output (eliminates the 4K color copy pass; TransparentForwardPass draws onto colorTarget)
 			this._baseSnap = this.device.createTexture( {
-				width,
-				height,
-				format: GpuTextureFormat.RGBA16_FLOAT,
-				usage,
-				bindless: true,
-				label: 'ChronosDXR_BaseSnapshot',
+				width, height, format: GpuTextureFormat.RGBA16_FLOAT,
+				usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.STORAGE | TextureUsage.SAMPLED,
+				bindless: true, label: 'ChronosDXR_ComposedOut',
 			} );
 			this._width = width;
 			this._height = height;
+			this._halfW = halfW;
+			this._halfH = halfH;
 			this._historyValid = false;
 
 		},
@@ -731,9 +714,10 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 
 			if ( ! this.enabled || ! this._pipelines ) return;
 			const renderer = context.renderer || this.renderer;
-			const target = context.frameTarget || renderer?._frameTarget;
+			const state = context.renderState;
+			const target = state?.colorTarget || context.frameTarget || renderer?._frameTarget;
 			const gBuffer = context.gBuffer || renderer?.gBuffer;
-			if ( ! renderer || ! target?.handle || ! gBuffer?.depth?.handle ) return;
+			if ( ! renderer || ! target?.handle || ! gBuffer?.depth?.handle || ! gBuffer?.normalRoughness?.handle ) return;
 
 			const accel = renderer.accelerationStructures.get( context.scene );
 			const table = renderer.gBufferPipeline?.table;
@@ -745,20 +729,50 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 
 			this._ensureTargets( width, height );
 			const dev = this.device;
-			const wg = dispatchGroups( width, height );
+			const halfW = this._halfW, halfH = this._halfH;
+			const halfWg = dispatchGroups( halfW, halfH );
+			const fullWg = dispatchGroups( width, height );
 
-			let envSrv = 0;
+			let envSrv = 0, envIsCube = false;
 			if ( this.envTexture ) {
 
-				const envRes = renderer.cache.ensureTexture( this.envTexture );
-				if ( envRes?.handle ) envSrv = renderer.cache.getDescriptorIndex( envRes, 'srv' );
+				const pyramid = renderer.cache.ensureEnvironmentMap?.( this.envTexture );
+				const envRes = pyramid || renderer.cache.ensureTexture( this.envTexture );
+				if ( envRes?.handle ) {
+
+					envSrv = renderer.cache.getDescriptorIndex( envRes, 'srv' );
+					envIsCube = envRes.isCube === true;
+
+				}
 
 			}
 
 			const currRt = ( this._frame & 1 ) === 0 ? this._rtPing : this._rtPong;
 			const prevRt = ( this._frame & 1 ) === 0 ? this._rtPong : this._rtPing;
+			const srv = ( res ) => ( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: res,
+				stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+			} );
+			const uav = ( res ) => ( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: res,
+				stateAfter: ResourceState.UNORDERED_ACCESS,
+			} );
 
-			// 1. Trace selective DXR reflections, soft shadows, contact AO & optional GI + temporal blend
+			// 1. Half-res selective DXR trace + temporal blend
+			const traceBarriers = [
+				srv( gBuffer.depth ),
+				srv( gBuffer.normalRoughness ),
+				srv( gBuffer.albedoMetallic ),
+				uav( currRt ),
+			];
+			if ( gBuffer.motionVectors?.handle ) traceBarriers.push( srv( gBuffer.motionVectors ) );
+			if ( this._historyValid ) {
+
+				traceBarriers.push( srv( prevRt ), srv( this._prevDepth ) );
+
+			}
+
+			encoder.barrier?.( traceBarriers );
 			const traceU = new Uint32Array( 48 );
 			const traceF = new Float32Array( traceU.buffer );
 			traceU[ 0 ] = accel.srvIndex >>> 0;
@@ -769,15 +783,15 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			traceU[ 5 ] = envSrv >>> 0;
 			traceU[ 6 ] = dev.getDescriptorIndex( currRt, 'uav' ) >>> 0;
 			traceU[ 7 ] = this._frame >>> 0;
-			traceU[ 8 ] = width >>> 0;
-			traceU[ 9 ] = height >>> 0;
-			traceU[ 10 ] = ( 1 | ( this.giEnabled ? 2 : 0 ) | ( this._historyValid ? 4 : 0 ) ) >>> 0;
+			traceU[ 8 ] = halfW >>> 0;
+			traceU[ 9 ] = halfH >>> 0;
+			traceU[ 10 ] = ( 1 | ( this.giEnabled ? 2 : 0 ) | ( this._historyValid ? 4 : 0 ) | ( envIsCube ? 8 : 0 ) ) >>> 0;
 			traceF[ 11 ] = this.maxRoughness;
 
 			traceU[ 12 ] = gBuffer.motionVectors?.handle ? ( dev.getDescriptorIndex( gBuffer.motionVectors, 'srv' ) >>> 0 ) : 0;
 			traceU[ 13 ] = this._historyValid ? ( dev.getDescriptorIndex( prevRt, 'srv' ) >>> 0 ) : 0;
 			traceU[ 14 ] = this._historyValid ? ( dev.getDescriptorIndex( this._prevDepth, 'srv' ) >>> 0 ) : 0;
-			traceU[ 15 ] = 0;
+			traceU[ 15 ] = ( ( width & 0xffff ) | ( ( height & 0xffff ) << 16 ) ) >>> 0;
 
 			const camera = context.camera || renderer._currentFrame?.camera;
 			const cameraWorld = camera?.matrixWorld?.elements;
@@ -809,37 +823,30 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 				: renderer.gBufferPipeline?._viewProjectionInverse;
 			if ( invVp ) traceF.set( invVp, 32 );
 
-			this._pipelines.trace.record( encoder, { workgroups: wg, constants: traceU } );
+			this._pipelines.trace.record( encoder, { workgroups: halfWg, constants: traceU, explicitSync: true } );
 
-			// 2. Snapshot OpaqueForwardPass output & GBuffer depth for next-frame temporal rejection
-			this._pipelines.copy.record( encoder, {
-				workgroups: wg,
-				constants: new Uint32Array( [
-					dev.getDescriptorIndex( target, 'srv' ) >>> 0,
-					dev.getDescriptorIndex( this._baseSnap, 'uav' ) >>> 0,
-					width >>> 0,
-					height >>> 0,
-				] ),
-			} );
+			// 2. Snapshot half-res depth for next-frame temporal rejection & compose directly into _baseSnap (no 4K copy!)
+			encoder.barrier?.( [ srv( target ), srv( currRt ), uav( this._prevDepth ), uav( this._baseSnap ) ] );
 			this._pipelines.copyDepth.record( encoder, {
-				workgroups: wg,
+				workgroups: halfWg,
 				constants: new Uint32Array( [
 					dev.getDescriptorIndex( gBuffer.depth, 'srv' ) >>> 0,
 					dev.getDescriptorIndex( this._prevDepth, 'uav' ) >>> 0,
-					width >>> 0,
-					height >>> 0,
+					halfW >>> 0,
+					halfH >>> 0,
 				] ),
+				explicitSync: true,
 			} );
 
-			// 3. 9-tap bilateral edge-preserving filter + physically based Fresnel composition
+			// 3. 4-tap cross-bilateral edge-preserving upsample + physically based Fresnel composition
 			const compU = new Uint32Array( 28 );
 			const compF = new Float32Array( compU.buffer );
-			compU[ 0 ] = dev.getDescriptorIndex( this._baseSnap, 'srv' ) >>> 0;
+			compU[ 0 ] = dev.getDescriptorIndex( target, 'srv' ) >>> 0;
 			compU[ 1 ] = dev.getDescriptorIndex( currRt, 'srv' ) >>> 0;
 			compU[ 2 ] = dev.getDescriptorIndex( gBuffer.depth, 'srv' ) >>> 0;
 			compU[ 3 ] = dev.getDescriptorIndex( gBuffer.normalRoughness, 'srv' ) >>> 0;
 			compU[ 4 ] = dev.getDescriptorIndex( gBuffer.albedoMetallic, 'srv' ) >>> 0;
-			compU[ 5 ] = dev.getDescriptorIndex( target, 'uav' ) >>> 0;
+			compU[ 5 ] = dev.getDescriptorIndex( this._baseSnap, 'uav' ) >>> 0;
 			compU[ 6 ] = width >>> 0;
 			compU[ 7 ] = height >>> 0;
 			compF[ 8 ] = camPos[ 0 ];
@@ -848,7 +855,12 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			compF[ 11 ] = this.maxRoughness;
 			if ( invVp ) compF.set( invVp, 12 );
 
-			this._pipelines.compose.record( encoder, { workgroups: wg, constants: compU } );
+			this._pipelines.compose.record( encoder, { workgroups: fullWg, constants: compU, explicitSync: true } );
+			// Copy composed HDR back to state.colorTarget cleanly; TransparentForwardPass draws onto renderer._frameTarget!
+			// Wait: TransparentForwardPass in NativeRendererDraw always renders to renderer._frameTarget,
+			// so swap/update target or write into _frameTarget? Check: TransparentForwardPass uses renderer._frameTarget!
+			// So if we bind target=_baseSnap as renderState.colorTarget, let's check NativeRendererDraw line 69!
+			if ( state ) state.colorTarget = this._baseSnap;
 
 			this._historyValid = true;
 			this._frame ++;

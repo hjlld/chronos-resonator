@@ -1,5 +1,6 @@
 import {
-	COMBINERS, COMPOSITE_MODES, OP, QUEUES, SHADING_RATES, constants, count, handle,
+	BARRIER_KINDS, BARRIER_RESOURCE_KINDS, COMBINERS, COMPOSITE_MODES, OP, QUEUES,
+	RESOURCE_STATES, SHADING_RATES, constants, count, handle,
 } from './binary-command-common.mjs';
 import { installBinaryCommandResourceMethods } from './binary-command-resource-methods.mjs';
 import { textureFormatEnum } from './src/helpers.mjs';
@@ -117,8 +118,65 @@ export class BinaryCommandEncoder {
 		for ( let index = 0; index < 8; index ++ ) payload._u32( handle( srvs[ index ] ) );
 		for ( let index = 0; index < 8; index ++ ) payload._u32( handle( uavs[ index ] ) );
 		payload._u32( count( workgroups[ 0 ], 1 ) )._u32( count( workgroups[ 1 ], 1 ) )._u32( count( workgroups[ 2 ], 1 ) );
-		constants( payload, desc.constants );
+		constants( payload, desc.constants, desc.explicitSync === true || desc.sync === 'explicit' );
 		return this._push( OP.DISPATCH_COMPUTE );
+
+	}
+
+	/**
+		* Encodes an explicit batch of resource transition, per-resource UAV, or aliasing barriers.
+		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["barrier"]>[0]} entries - Barrier descriptors.
+		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["barrier"]>[1]} [options] - Target queue hint.
+		* @returns {this} This encoder.
+		*/
+	barrier( entries = [], options = {} ) {
+
+		if ( ! Array.isArray( entries ) || entries.length === 0 ) return this;
+		const queue = QUEUES[ String( options.queue ?? 'direct' ).toLowerCase() ] ?? count( options.queue );
+		const limited = entries.length > 256 ? entries.slice( 0, 256 ) : entries;
+		const payload = this._begin( OP.RESOURCE_BARRIER )._u32( limited.length )._u32( queue );
+		for ( const entry of limited ) {
+
+			const kind = typeof entry.kind === 'number'
+				? entry.kind : ( BARRIER_KINDS[ String( entry.kind ?? 'transition' ).toLowerCase() ] ?? 0 );
+			const res = entry.resource ?? entry.texture ?? entry.buffer ?? entry.tlas;
+			let resKind = typeof entry.resourceKind === 'number'
+				? entry.resourceKind
+				: BARRIER_RESOURCE_KINDS[ String( entry.resourceKind ?? '' ).toLowerCase() ];
+			if ( resKind === undefined ) {
+
+				resKind = entry.buffer || res?.kind === 'buffer' || res?.isStorageBuffer ? 1
+					: ( entry.tlas || res?.kind === 'tlas' ? 2 : 0 );
+
+			}
+
+			const stateAfter = typeof entry.stateAfter === 'number'
+				? entry.stateAfter
+				: ( RESOURCE_STATES[ String( entry.stateAfter ?? entry.state ?? 'common' ).toLowerCase() ] ?? 0 );
+			const subresource = entry.subresource === undefined || entry.subresource === null
+				? 0xffffffff : count( entry.subresource );
+			payload._u32( kind )._u32( resKind )._u32( handle( res ) )
+				._u32( subresource )._u32( stateAfter )._u32( 0 );
+
+		}
+
+		return this._push( OP.RESOURCE_BARRIER );
+
+	}
+
+	/**
+		* Zero-CPU GPU clear of a raw bindless UAV buffer.
+		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["clearUavUint"]>[0]} buffer - Raw bindless storage buffer.
+		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["clearUavUint"]>[1]} [values] - Four uint32 clear values.
+		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["clearUavUint"]>[2]} [options] - Target queue hint.
+		* @returns {this} This encoder.
+		*/
+	clearUavUint( buffer, values = [ 0, 0, 0, 0 ], options = {} ) {
+
+		const queue = QUEUES[ String( options.queue ?? 'direct' ).toLowerCase() ] ?? count( options.queue );
+		const payload = this._begin( OP.CLEAR_UAV_UINT )._u32( handle( buffer ) )._u32( queue );
+		for ( let i = 0; i < 4; i ++ ) payload._u32( values?.[ i ] ?? 0 );
+		return this._push( OP.CLEAR_UAV_UINT );
 
 	}
 
@@ -218,7 +276,7 @@ export class BinaryCommandEncoder {
 		const workgroups = desc.workgroups || [ desc.x ?? 1, desc.y ?? 1, desc.z ?? 1 ];
 		const payload = this._begin( OP.DISPATCH_MESH )._u32( handle( desc.pipeline ) )
 			._u32( count( workgroups[ 0 ], 1 ) )._u32( count( workgroups[ 1 ], 1 ) )._u32( count( workgroups[ 2 ], 1 ) );
-		constants( payload, desc.constants );
+		constants( payload, desc.constants, desc.explicitSync === true || desc.sync === 'explicit' );
 		return this._push( OP.DISPATCH_MESH );
 
 	}
@@ -233,7 +291,7 @@ export class BinaryCommandEncoder {
 		const workgroups = desc.workgroups || [ desc.x ?? 1, desc.y ?? 1, desc.z ?? 1 ];
 		const payload = this._begin( OP.DISPATCH_ASYNC_COMPUTE )._u32( handle( desc.pipeline ) )
 			._u32( count( workgroups[ 0 ], 1 ) )._u32( count( workgroups[ 1 ], 1 ) )._u32( count( workgroups[ 2 ], 1 ) );
-		constants( payload, desc.constants );
+		constants( payload, desc.constants, desc.explicitSync === true || desc.sync === 'explicit' );
 		return this._push( OP.DISPATCH_ASYNC_COMPUTE );
 
 	}
@@ -249,25 +307,53 @@ export class BinaryCommandEncoder {
 		const outputHandle = output?.kind === 'buffer' || output?.isStorageBuffer ? 0 : handle( output );
 		const payload = this._begin( OP.DISPATCH_RAYS )._u32( handle( desc.pipeline ) )._u32( outputHandle )
 			._u32( count( desc.width ) )._u32( count( desc.height ) )._u32( count( desc.depth, 1 ) );
-		constants( payload, desc.constants );
+		constants( payload, desc.constants, desc.explicitSync === true || desc.sync === 'explicit' );
 		return this._push( OP.DISPATCH_RAYS );
 
 	}
 
 	/**
-		* Encodes an indirect draw or mesh dispatch.
+		* Encodes an indirect compute, mesh, or bindless indexed-draw dispatch.
 		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["executeIndirect"]>[0]} [desc] - Pipeline, argument buffer, and count buffer.
 		* @returns {this} This encoder.
 		*/
 	executeIndirect( desc = {} ) {
 
-		const kind = desc.kind === 'mesh' || desc.kind === 1 ? 1 : 0;
+		if ( desc.kind === 'drawIndexed' || desc.kind === 'draw' || desc.kind === 2 ) {
+
+			return this.executeIndirectDrawIndexed( desc );
+
+		}
+
+		const kind = desc.kind === 'mesh' || desc.kind === 'dispatchMesh' || desc.kind === 1 ? 1 : 0;
 		const payload = this._begin( OP.EXECUTE_INDIRECT )._u32( kind )._u32( handle( desc.pipeline ) )
 			._u32( handle( desc.argsBuffer ) )._u32( count( desc.argsOffsetBytes ) )
 			._u32( count( desc.maxCommandCount, 1 ) )._u32( handle( desc.countBuffer ) )
 			._u32( count( desc.countOffsetBytes ) );
-		constants( payload, desc.constants );
+		constants( payload, desc.constants, desc.explicitSync === true || desc.sync === 'explicit' );
 		return this._push( OP.EXECUTE_INDIRECT );
+
+	}
+
+	/**
+		* Encodes a GPU-driven bindless DrawIndexed ExecuteIndirect (24-byte stride: drawId + DrawIndexedArgs).
+		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["executeIndirectDrawIndexed"]>[0]} [desc] - Bindless graphics pipeline, index buffer, args/count buffers, and constants.
+		* @returns {this} This encoder.
+		*/
+	executeIndirectDrawIndexed( desc = {} ) {
+
+		const payload = this._begin( OP.EXECUTE_INDIRECT_DRAW_INDEXED )
+			._u32( handle( desc.pipeline ) )
+			._u32( handle( desc.indexBuffer ?? desc.indexBufferHandle ) )
+			._u32( desc.indexFormat === 1 || desc.indexFormat === 'uint32' ? 1 : 0 )
+			._u32( count( desc.indexOffsetBytes ) )
+			._u32( handle( desc.argsBuffer ) )
+			._u32( count( desc.argsOffsetBytes ) )
+			._u32( count( desc.maxCommandCount, 1 ) )
+			._u32( handle( desc.countBuffer ) )
+			._u32( count( desc.countOffsetBytes ) );
+		constants( payload, desc.constants, desc.explicitSync === true || desc.sync === 'explicit' );
+		return this._push( OP.EXECUTE_INDIRECT_DRAW_INDEXED );
 
 	}
 

@@ -1,6 +1,8 @@
-import { BufferUsage, GpuTextureFormat, TextureUsage } from '@casimir-gpu/gpu';
+import {
+	BarrierKind, BarrierResourceKind, BufferUsage, GpuTextureFormat, ResourceState, TextureUsage,
+} from '@casimir-gpu/gpu';
 import { waitNextFrame, waitShaderDiagnostic } from '../../src/renderer/UniformPacker.mjs';
-import { environmentIndex } from '../../src/internal/renderer/NativeRendererDraw.mjs';
+import { environmentInfo } from '../../src/internal/renderer/NativeRendererDraw.mjs';
 import { buildRTShader } from './RTShaderLibrary.mjs';
 
 function bindless( device, resource, view ) {
@@ -31,6 +33,8 @@ export class RTPassBase {
 			Math.max( 1, Math.trunc( Number( options.width ) ) ) : 0;
 		this.height = options.height ?
 			Math.max( 1, Math.trunc( Number( options.height ) ) ) : 0;
+		this.resolutionScale = Math.max( 0.25, Math.min( 1, Number( options.resolutionScale ?? 1 ) ) );
+		this.asyncCompute = options.asyncCompute === true;
 		this._autoSize = ! this.width || ! this.height;
 		this.output = options.output || null;
 		this.bias = Number( options.bias ?? 0.002 );
@@ -73,8 +77,8 @@ export class RTPassBase {
 		if ( this._compiled?.device === device ) return this;
 		this._device = device;
 		this._renderer = renderer;
-		this.width = this.width || renderer.renderWidth || renderer.viewport.width;
-		this.height = this.height || renderer.renderHeight || renderer.viewport.height;
+		this.width = this.width || Math.max( 1, Math.round( ( renderer.renderWidth || renderer.viewport.width ) * this.resolutionScale ) );
+		this.height = this.height || Math.max( 1, Math.round( ( renderer.renderHeight || renderer.viewport.height ) * this.resolutionScale ) );
 		const shader = device.createShaderModule( {
 			source: this._shaderSource?.() || buildRTShader( this._passKind ),
 			stage: 'compute',
@@ -205,8 +209,10 @@ export class RTPassBase {
 		if ( this.enabled === false ) return this;
 		if ( ! this._compiled ) throw new Error( `${this.name} must be compiled first` );
 		const renderer = this._renderer;
-		const width = renderer.renderWidth || renderer.viewport.width;
-		const height = renderer.renderHeight || renderer.viewport.height;
+		const fullWidth = renderer.renderWidth || renderer.viewport.width;
+		const fullHeight = renderer.renderHeight || renderer.viewport.height;
+		const width = Math.max( 1, Math.round( fullWidth * this.resolutionScale ) );
+		const height = Math.max( 1, Math.round( fullHeight * this.resolutionScale ) );
 		if ( this._autoSize && renderer?.viewport &&
 			( this.width !== width || this.height !== height ) ) {
 
@@ -317,15 +323,19 @@ export class RTPassBase {
 		constants[ 15 ] = this._frame;
 		floats.set( this._configuration(), 16 );
 		const environment = context.scene?.environment;
-		const environmentAvailable = this._passKind === 'reflection' &&
-			environment?.isTexture === true && environment.isCubeTexture !== true;
-		constants[ 21 ] = environmentAvailable
-			? environmentIndex( renderer, environment )
-			: 0xffffffff;
+		const environmentAvailable = this._passKind === 'reflection' && environment?.isTexture === true;
+		const env = environmentAvailable ? environmentInfo( renderer, environment ) : { index: 0xffffffff, isCube: false };
+		constants[ 21 ] = environmentAvailable ? env.index : 0xffffffff;
 		floats[ 20 ] = environmentAvailable
 			? Math.max( 0, Number( context.scene?.environmentIntensity ?? 1 ) || 0 )
 			: 0;
-		constants[ 22 ] = 0;
+		const allOpaque = ! acceleration.instances?.some( ( instance ) =>
+			( ( instance.flags & 1 ) !== 0 ) || instance.blasRecord?.descriptor?.opaque === false );
+		const spp = Math.max( 1, Math.min( 8, Math.trunc( this.samplesPerPixel || 1 ) ) );
+		constants[ 22 ] = ( allOpaque ? 1 : 0 ) | ( env.isCube ? 2 : 0 ) | ( spp << 8 );
+		const gW = gBuffer.depth?.width || fullWidth;
+		const gH = gBuffer.depth?.height || fullHeight;
+		constants[ 23 ] = ( gW & 0xffff ) | ( ( gH & 0xffff ) << 16 );
 		if ( this._passKind === 'denoise' ) {
 
 			// The compact filter shader reads its source from g1.x (albedo slot)
@@ -352,11 +362,75 @@ export class RTPassBase {
 
 		}
 
-		encoder.dispatchCompute( {
+		const barriers = [
+			{
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: gBuffer.depth,
+				stateBefore: ResourceState.DEPTH_WRITE, stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+			},
+			{
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: gBuffer.normalRoughness,
+				stateBefore: ResourceState.RENDER_TARGET, stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+			},
+			{
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: this._output,
+				stateBefore: ResourceState.SHADER_READ_NON_PIXEL, stateAfter: ResourceState.UNORDERED_ACCESS,
+			},
+		];
+		if ( gBuffer.albedoMetallic?.handle ) {
+
+			barriers.push( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: gBuffer.albedoMetallic,
+				stateBefore: ResourceState.RENDER_TARGET, stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+			} );
+
+		}
+
+		if ( gBuffer.motionVectors?.handle ) {
+
+			barriers.push( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: gBuffer.motionVectors,
+				stateBefore: ResourceState.RENDER_TARGET, stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+			} );
+
+		}
+
+		if ( previous?.handle ) {
+
+			barriers.push( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: previous,
+				stateBefore: ResourceState.UNORDERED_ACCESS, stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+			} );
+
+		}
+
+		if ( this._passKind === 'denoise' ) {
+
+			const upstream = this._filterInput?.outputResource ||
+				context.denoiseInput?.outputResource ||
+				this._activeInputPass?.outputResource ||
+				this.inputPass?.outputResource || null;
+			if ( upstream?.handle ) {
+
+				barriers.push( {
+					kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: upstream,
+					stateBefore: ResourceState.UNORDERED_ACCESS, stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+				} );
+
+			}
+
+		}
+
+		const useAsync = this.asyncCompute && this._passKind !== 'denoise' &&
+			typeof encoder.dispatchAsyncCompute === 'function';
+		encoder.barrier?.( barriers, useAsync ? { queue: 'compute' } : undefined );
+		const dispatchDesc = {
 			pipeline: this._compiled.pipeline,
 			workgroups: [ Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 ],
 			constants,
-		} );
+			explicitSync: true,
+		};
+		if ( useAsync ) encoder.dispatchAsyncCompute( dispatchDesc );
+		else encoder.dispatchCompute( dispatchDesc );
 		this.lastConstants = constants;
 		if ( reservoirs ) this._reservoirIndex = 1 - this._reservoirIndex;
 		if ( this._passKind === 'denoise' ) return this;

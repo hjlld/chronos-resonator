@@ -308,6 +308,41 @@ export class GBufferPipeline {
 	}
 
 
+	/**
+		* Updates camera view-projection, inverse, previous, and world position matrices without running a ray-query G-buffer pass.
+		* @param {import('../math.mjs').Camera} camera - Active camera.
+		*/
+	syncCameraMatrices( camera ) {
+
+		if ( ! camera ) return;
+		camera.updateMatrixWorld();
+		const viewProj = this._viewProjection( camera );
+		const previous = this._lastViewProj || viewProj;
+		this._previousViewProj = Float32Array.from( previous );
+		this._lastViewProj = Float32Array.from( viewProj );
+		this._viewProjectionInverse = invert( viewProj );
+		const world = camera.matrixWorld?.elements ||
+			[ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ];
+		this._cameraPosition = [ world[ 12 ], world[ 13 ], world[ 14 ], 1 ];
+
+	}
+
+	/**
+		* Synchronizes the TLAS and ray-tracing scene table without dispatching a primary ray-query G-buffer pass.
+		* @param {import('@casimir-gpu/gpu').BinaryCommandEncoder} encoder - Active command encoder.
+		* @param {import('@casimir-gpu/three').Scene} scene - Three.js scene.
+		* @returns {Record<string, unknown> | null} Acceleration-structure record when available.
+		*/
+	syncRayTracingScene( encoder, scene ) {
+
+		const acceleration = this.renderer.accelerationStructures.ensure( scene, { encoder } );
+		if ( ! acceleration?.tlas ) return null;
+		this.table.update( acceleration, encoder );
+		this.table.commitHistory();
+		return acceleration;
+
+	}
+
 	record( encoder, context ) {
 
 		if ( ! this.compiled ) throw new Error( 'GBufferPipeline is not compiled' );

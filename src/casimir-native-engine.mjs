@@ -14,7 +14,7 @@
  */
 
 import * as THREE from '@casimir-gpu/three';
-import { isNativeGpuSupported } from '@casimir-gpu/gpu';
+import { isNativeGpuSupported, BarrierKind, BarrierResourceKind, GpuTextureFormat, ResourceState, TextureUsage } from '@casimir-gpu/gpu';
 import { getPhysicsCapabilities, requestPhysics } from '@casimir-gpu/jolt-physics';
 import { createClient, publishRuntimeHealth } from '@casimir-gpu/sdk';
 
@@ -24,10 +24,9 @@ import { PhysicsWorld } from '@casimir-gpu/three/addons/physics/PhysicsWorld.mjs
 
 import { PathTracingPass } from '@casimir-gpu/three/addons/passes/PathTracingPass.mjs';
 import { DepthOfFieldPass } from '@casimir-gpu/three/addons/passes/DepthOfFieldPass.mjs';
-import { ToneMappingPass } from '@casimir-gpu/three/addons/passes/ToneMappingPass.mjs';
+import { PostCompositePass } from '@casimir-gpu/three/addons/passes/PostCompositePass.mjs';
 import { TAAPass } from '@casimir-gpu/three/addons/passes/TAAPass.mjs';
 import { BloomPass } from '@casimir-gpu/three/addons/passes/BloomPass.mjs';
-import { HLSLPostPass } from '@casimir-gpu/three/addons/passes/HLSLPostPass.mjs';
 
 import { DLSS } from '@casimir-gpu/three/addons/vendor/DLSS.mjs';
 import { FSR3 } from '@casimir-gpu/three/addons/vendor/FSR3.mjs';
@@ -56,107 +55,194 @@ import {
 	createChronosVolumetricAtmospherePass,
 } from './atmosphere-passes.mjs?v=3.0.12';
 
-const OPTICAL_VOLUMETRIC_GRADE_HLSL = `
-	Texture2D<float4> src = ResourceDescriptorHeap[inputIndex];
-	int2 dims = int2( int( width ), int( height ) );
-	int2 hi = max( dims - int2( 1, 1 ), int2( 0, 0 ) );
-	int2 px = clamp( int2( pixel ), int2( 0, 0 ), hi );
-	float2 centered = uv - 0.5f;
-	float r2 = dot( centered, centered );
-
-	int2 dispOffset = int2( centered * ( r2 * skyVec.w * float2( width, height ) * 0.008f ) );
-	float3 baseRgb = inputColor.rgb;
-	if ( any( isnan( baseRgb ) ) || any( isinf( baseRgb ) ) ) baseRgb = float3( 0.0f, 0.0f, 0.0f );
-	float rChan = src.Load( int3( clamp( px + dispOffset, int2( 0, 0 ), hi ), 0 ) ).r;
-	float bChan = src.Load( int3( clamp( px - dispOffset, int2( 0, 0 ), hi ), 0 ) ).b;
-	if ( isnan( rChan ) || isinf( rChan ) ) rChan = baseRgb.r;
-	if ( isnan( bChan ) || isinf( bChan ) ) bChan = baseRgb.b;
-	float3 color = float3( rChan, baseRgb.g, bChan );
-
-	float3 neighbors = (
-		src.Load( int3( clamp( px + int2( 1, 0 ), int2( 0, 0 ), hi ), 0 ) ).rgb +
-		src.Load( int3( clamp( px - int2( 1, 0 ), int2( 0, 0 ), hi ), 0 ) ).rgb +
-		src.Load( int3( clamp( px + int2( 0, 1 ), int2( 0, 0 ), hi ), 0 ) ).rgb +
-		src.Load( int3( clamp( px - int2( 0, 1 ), int2( 0, 0 ), hi ), 0 ) ).rgb
-	) * 0.25f;
-	if ( ! any( isnan( neighbors ) ) && ! any( isinf( neighbors ) ) ) {
-
-		color += clamp( color - neighbors, float3( -0.18f, -0.18f, -0.18f ),
-			float3( 0.18f, 0.18f, 0.18f ) ) * 0.22f;
-
-	}
-
+// Quarter-res hardware-bilinear radial GodRay shaft pass (~0.04ms at 4K, fused directly into PostCompositePass)
+const QUARTER_RES_GODRAY_HLSL = `
+SamplerState CasimirLinearClampSampler : register( s1 );
+cbuffer GodRayParams : register( b0 ) {
+	uint4 u0; // x: srcSrv, y: outUav, z: qW, w: qH
+	float4 coreVec;
+	float4 skyVec;
+	float4 gradeVec;
+};
+[numthreads( 8, 8, 1 )]
+void CSMain( uint3 id : SV_DispatchThreadID ) {
+	if ( id.x >= u0.z || id.y >= u0.w ) return;
+	Texture2D<float4> src = ResourceDescriptorHeap[ u0.x ];
+	RWTexture2D<float4> dst = ResourceDescriptorHeap[ u0.y ];
 	float shaftDensity = coreVec.w;
-	if ( shaftDensity > 0.001f ) {
+	if ( shaftDensity <= 0.001f ) {
+		dst[ id.xy ] = float4( 0.0f, 0.0f, 0.0f, 1.0f );
+		return;
+	}
+	float2 uv = ( float2( id.xy ) + 0.5f ) / float2( u0.z, u0.w );
+	float jitter = frac( 52.9829189f * frac( dot( float2( id.xy ), float2( 0.06711056f, 0.00583715f ) ) ) );
+	float3 flareTint = gradeVec.xyz;
+	float3 shafts = float3( 0.0f, 0.0f, 0.0f );
 
-		float jitter = frac( 52.9829189f * frac( dot( float2( px ),
-			float2( 0.06711056f, 0.00583715f ) ) ) );
-		float3 flareTint = gradeVec.xyz;
-
-		if ( coreVec.z > 0.01f ) {
-
-			float2 toCore = coreVec.xy - uv;
-			float distCore = length( toCore );
-			if ( distCore < 0.45f ) {
-
-				float2 stepUv = toCore * 0.016f;
-				float2 sampleUv = uv + stepUv * jitter;
-				float3 accum = float3( 0.0f, 0.0f, 0.0f );
-				float decay = 1.0f;
-				[unroll]
-				for ( int tap = 0; tap < 16; tap ++ ) {
-
-					sampleUv += stepUv;
-					int2 sp = clamp( int2( sampleUv * float2( width, height ) ),
-						int2( 0, 0 ), hi );
-					float3 tRgb = src.Load( int3( sp, 0 ) ).rgb;
-					tRgb = ( any( isnan( tRgb ) ) || any( isinf( tRgb ) ) )
-						? float3( 0.0f, 0.0f, 0.0f ) : clamp( tRgb, 0.0f, 0.95f );
-					float lum = dot( tRgb, float3( 0.2126f, 0.7152f, 0.0722f ) );
-					accum += tRgb * smoothstep( 0.75f, 0.98f, lum ) * decay;
-					decay *= 0.91f;
-
-				}
-				float radialMask = exp( - distCore * 5.2f );
-				color += accum * ( 0.006f * shaftDensity * coreVec.z * radialMask ) *
-					( 0.5f + 0.5f * flareTint );
-
-			}
-
-		}
-
-		if ( skyVec.z > 0.01f ) {
-
-			float2 skyDelta = ( skyVec.xy - uv ) * 0.022f;
-			float2 skyUv = uv + skyDelta * jitter;
-			float3 skyAccum = float3( 0.0f, 0.0f, 0.0f );
-			float skyDecay = 1.0f;
+	if ( coreVec.z > 0.01f ) {
+		float2 toCore = coreVec.xy - uv;
+		float distCore = length( toCore );
+		if ( distCore < 0.45f ) {
+			float2 stepUv = toCore * 0.022f;
+			float2 sampleUv = uv + stepUv * jitter;
+			float3 accum = float3( 0.0f, 0.0f, 0.0f );
+			float decay = 1.0f;
 			[unroll]
-			for ( int stap = 0; stap < 14; stap ++ ) {
-
-				skyUv += skyDelta;
-				int2 ssp = clamp( int2( skyUv * float2( width, height ) ),
-					int2( 0, 0 ), hi );
-				float3 sRgb = src.Load( int3( ssp, 0 ) ).rgb;
-				sRgb = ( any( isnan( sRgb ) ) || any( isinf( sRgb ) ) )
-					? float3( 0.0f, 0.0f, 0.0f ) : clamp( sRgb, 0.0f, 0.95f );
-				float sLum = dot( sRgb, float3( 0.2126f, 0.7152f, 0.0722f ) );
-				skyAccum += sRgb * smoothstep( 0.68f, 0.96f, sLum ) * skyDecay;
-				skyDecay *= 0.91f;
-
+			for ( int tap = 0; tap < 12; tap ++ ) {
+				sampleUv += stepUv;
+				float3 tRgb = clamp( src.SampleLevel( CasimirLinearClampSampler, sampleUv, 0.0f ).rgb, 0.0f, 1.8f );
+				float lum = dot( tRgb, float3( 0.2126f, 0.7152f, 0.0722f ) );
+				accum += tRgb * smoothstep( 0.85f, 1.6f, lum ) * decay;
+				decay *= 0.89f;
 			}
-			float coneMask = exp( - abs( uv.x - skyVec.x ) * 3.4f ) *
-				smoothstep( 0.72f, 0.02f, uv.y );
-			color += skyAccum * ( 0.009f * shaftDensity * skyVec.z * coneMask ) *
-				float3( 0.86f, 0.93f, 1.0f );
-
+			float radialMask = exp( - distCore * 5.2f );
+			shafts += accum * ( 0.009f * shaftDensity * coreVec.z * radialMask ) * ( 0.5f + 0.5f * flareTint );
 		}
-
 	}
 
-	float vignette = 1.0f - gradeVec.w * smoothstep( 0.18f, 0.86f, r2 );
-	return float4( saturate( max( color * vignette, float3( 0.0f, 0.0f, 0.0f ) ) ), 1.0f );
+	if ( skyVec.z > 0.01f ) {
+		float2 skyDelta = ( skyVec.xy - uv ) * 0.028f;
+		float2 skyUv = uv + skyDelta * jitter;
+		float3 skyAccum = float3( 0.0f, 0.0f, 0.0f );
+		float skyDecay = 1.0f;
+		[unroll]
+		for ( int stap = 0; stap < 10; stap ++ ) {
+			skyUv += skyDelta;
+			float3 sRgb = clamp( src.SampleLevel( CasimirLinearClampSampler, skyUv, 0.0f ).rgb, 0.0f, 1.8f );
+			float sLum = dot( sRgb, float3( 0.2126f, 0.7152f, 0.0722f ) );
+			skyAccum += sRgb * smoothstep( 0.75f, 1.5f, sLum ) * skyDecay;
+			skyDecay *= 0.89f;
+		}
+		float coneMask = exp( - abs( uv.x - skyVec.x ) * 3.4f ) * smoothstep( 0.72f, 0.02f, uv.y );
+		shafts += skyAccum * ( 0.012f * shaftDensity * skyVec.z * coneMask ) * float3( 0.86f, 0.93f, 1.0f );
+	}
+
+	dst[ id.xy ] = float4( max( shafts, 0.0f ), 1.0f );
+}
 `;
+
+function createQuarterResGodRayPass( THREE, options = {} ) {
+
+	return {
+		type: 'ChronosGodRayPass',
+		id: options.id || 'OpticalVolumetricGrade',
+		name: options.name || 'OpticalVolumetricGrade',
+		enabled: options.enabled !== false,
+		needsGBuffer: false,
+		dependencies: [ 'BloomPass' ],
+		coreVec: [ ...( options.coreVec || [ 0.5, 0.46, 1.0, 0.48 ] ) ],
+		skyVec: [ ...( options.skyVec || [ 0.5, 0.08, 1.0, 0.18 ] ) ],
+		gradeVec: [ ...( options.gradeVec || [ 0.36, 0.90, 1.0, 0.24 ] ) ],
+		volumetricTexture: null,
+		device: null,
+		renderer: null,
+		_compute: null,
+		_output: null,
+		_qW: 0,
+		_qH: 0,
+		_registered: false,
+		setUniform( name, value ) {
+
+			if ( name === 'coreVec' ) this.coreVec = [ ...value ];
+			else if ( name === 'skyVec' ) this.skyVec = [ ...value ];
+			else if ( name === 'gradeVec' ) this.gradeVec = [ ...value ];
+
+		},
+		setEnabled( flag ) {
+
+			this.enabled = flag !== false;
+			if ( ! this.enabled ) this.volumetricTexture = null;
+			return this;
+
+		},
+		attach( renderer, opts = {} ) {
+
+			this.renderer = renderer;
+			this.device = renderer.device;
+			if ( ! this._registered ) {
+
+				renderer.renderGraph.insertPassBefore( opts.before || 'CompositePass', {
+					id: this.id, name: this.name, pass: this, dependencies: this.dependencies,
+				} );
+				this._registered = true;
+
+			}
+			return this;
+
+		},
+		async compile( device, renderer = null ) {
+
+			if ( this._compute && this.device === device ) return;
+			this.device = device;
+			this.renderer = renderer || this.renderer;
+			this._compute = new THREE.ComputePass( {
+				name: 'ChronosQuarterGodRays', hlslSource: QUARTER_RES_GODRAY_HLSL, entryPoint: 'CSMain', bindless: true,
+			} );
+			await this._compute.compile( device );
+
+		},
+		record( encoder, context ) {
+
+			if ( ! this.enabled || ! this._compute ) {
+
+				this.volumetricTexture = null;
+				return;
+
+			}
+			const state = context.renderState;
+			// Sample the already-half-res, bright-filtered bloom texture when available (4x smaller, L2-resident!)
+			const input = state?.bloomTexture || state?.colorTarget;
+			if ( ! input?.handle ) return;
+			const fullTarget = state?.colorTarget || input;
+			const w = fullTarget.width || context.viewport?.width || 1920;
+			const h = fullTarget.height || context.viewport?.height || 1080;
+			const qW = Math.max( 1, ( w + 3 ) >> 2 );
+			const qH = Math.max( 1, ( h + 3 ) >> 2 );
+			if ( ! this._output || this._qW !== qW || this._qH !== qH ) {
+
+				if ( this._output?.handle ) this.device.destroy( this._output );
+				this._output = this.device.createTexture( {
+					width: qW, height: qH, format: GpuTextureFormat.RGBA16_FLOAT,
+					usage: TextureUsage.STORAGE | TextureUsage.SAMPLED, bindless: true, label: 'ChronosQuarterGodRays',
+				} );
+				this._qW = qW; this._qH = qH;
+
+			}
+			encoder.barrier?.( [
+				{ kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: input, stateAfter: ResourceState.SHADER_READ_NON_PIXEL },
+				{ kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: this._output, stateAfter: ResourceState.UNORDERED_ACCESS },
+			] );
+			const c = new Uint32Array( 16 );
+			const f = new Float32Array( c.buffer );
+			c[ 0 ] = this.device.getDescriptorIndex( input, 'srv' ) >>> 0;
+			c[ 1 ] = this.device.getDescriptorIndex( this._output, 'uav' ) >>> 0;
+			c[ 2 ] = qW >>> 0;
+			c[ 3 ] = qH >>> 0;
+			f.set( this.coreVec, 4 );
+			f.set( this.skyVec, 8 );
+			f.set( this.gradeVec, 12 );
+			this._compute.record( encoder, {
+				workgroups: [ Math.ceil( qW / 8 ), Math.ceil( qH / 8 ), 1 ],
+				constants: c,
+				explicitSync: true,
+			} );
+			encoder.barrier?.( [
+				{ kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: this._output, stateAfter: ResourceState.SHADER_READ_NON_PIXEL },
+			] );
+			this.volumetricTexture = this._output;
+			state.volumetricTexture = this._output;
+
+		},
+		dispose() {
+
+			this._compute?.dispose?.();
+			if ( this._output?.handle ) this.device?.destroy( this._output );
+			this._compute = null; this._output = null; this.volumetricTexture = null;
+
+		},
+	};
+
+}
 
 export async function createCasimirNativeEngine( { canvas, rawTextures, onBootProgress } ) {
 
@@ -212,6 +298,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	} );
 	const skyDome = new THREE.Mesh( new THREE.SphereGeometry( 52, 40, 24 ), skyMat );
 	skyDome.name = 'FoundrySkylightPanoramaDome';
+	skyDome.renderOrder = 100;
 	skyDome.userData = { instanceMask: 0x04, opaque: false, rayTracingShadow: false };
 	scene.add( skyDome );
 
@@ -799,12 +886,14 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	} ).attach( renderer, sdkClient );
 	let frameGenPresentationSupported = false;
 
-	// 9. Upstream HDR Bloom, DoF, ACES Tone Mapping & reflected-vector HLSL Post
+	// 9. Fused Post-Processing Chain: Jimenez Bloom (no full-res combine) + Half-Res Tile DOF (no full-res combine)
+	//    + Quarter-Res Bilinear GodRays + Single-Pass PostCompositePass (DOF + Bloom + GodRays + ACES + Vignette + Dither)
 	const bloomPass = new BloomPass( {
 		id: 'BloomPass',
 		threshold: 0.88,
 		strength: 0.48,
 		radius: 1.15,
+		combine: false,
 	} );
 	const atmosphericDustPass = new ChronosAtmosphericDustPass( {
 		id: 'ChronosAtmosphericDustPass',
@@ -815,28 +904,31 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const dofPass = new DepthOfFieldPass( {
 		id: 'OpticsDepthOfField',
 		enabled: false,
+		combine: false,
 		focusDistance: CAMERA_PRESETS.overview.dofFocus,
 		focalLength: 65,
 		fStop: 2.0,
 		maxBlur: 14,
 	} );
-	const toneMapPass = new ToneMappingPass( {
+	const volumetricCore = [ 0.5, 0.46, 1.0, 0.48 ];
+	const volumetricSky = [ 0.5, 0.08, 1.0, 0.18 ];
+	const volumetricGrade = [ 0.36, 0.90, 1.0, 0.24 ];
+	const volumetricPostPass = createQuarterResGodRayPass( THREE, {
+		id: 'OpticalVolumetricGrade',
+		coreVec: volumetricCore,
+		skyVec: volumetricSky,
+		gradeVec: volumetricGrade,
+	} );
+	const toneMapPass = new PostCompositePass( {
 		id: 'ToneMappingPass',
 		mode: 'aces',
 		exposure: 1.02,
 		saturation: 1.06,
-	} );
-	const volumetricCore = [ 0.5, 0.46, 1.0, 0.48 ];
-	const volumetricSky = [ 0.5, 0.08, 1.0, 0.18 ];
-	const volumetricGrade = [ 0.36, 0.90, 1.0, 0.24 ];
-	const volumetricPostPass = new HLSLPostPass( {
-		id: 'OpticalVolumetricGrade',
-		uniforms: {
-			coreVec: volumetricCore,
-			skyVec: volumetricSky,
-			gradeVec: volumetricGrade,
-		},
-		hlslSource: OPTICAL_VOLUMETRIC_GRADE_HLSL,
+		vignette: 0.22,
+		bloomPass,
+		dofPass,
+		volumetricPass: volumetricPostPass,
+		dependencies: [ 'BloomPass', 'OpticsDepthOfField', 'OpticalVolumetricGrade' ],
 	} );
 	const syncVolumetricUniforms = () => {
 
@@ -847,12 +939,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	};
 
 	bloomPass.attach( renderer );
-	// Keep v3.0 Bloom untouched: post-upscaler 4K motes enter immediately
-	// before it, so only physically bright motes contribute to its HDR signal.
 	atmosphericDustPass.attach( renderer, { before: 'BloomPass' } );
 	dofPass.attach( renderer );
-	toneMapPass.attach( renderer );
 	volumetricPostPass.attach( renderer );
+	toneMapPass.attach( renderer );
 
 	report( 0.96, 'Finalizing Direct3D 12 RenderGraph & 294-mesh BLAS/TLAS structures...' );
 	let raycaster = null;

@@ -15,8 +15,21 @@ cbuffer DrawUniforms : register(b0) {
 		uint emissiveMapIndex;
 		uint lightsIndex;
 		uint lightCount; // low 16: count, high 16: environment intensity * 256
-		uint flags; // low 16: vertex flags, high 16: environment map descriptor index
+		uint flags; // bits 0..14: vertex flags, bit 15: envIsCube, high 16: environment map descriptor index
 };
+#if defined(BUILTIN_MRT)
+cbuffer CameraMotionUniforms : register(b1) {
+		float4x4 unjitteredViewProj;
+		float4x4 previousUnjitteredViewProj;
+};
+cbuffer PrevModelUniforms : register(b2) {
+		float4x4 previousModel;
+		uint previousInstanceMatrixIndex;
+		uint previousInstanceBaseOffset;
+		uint _prevPad0;
+		uint _prevPad1;
+};
+#endif
 struct LightData {
 		float4 positionRange;
 		float4 directionIntensity;
@@ -53,6 +66,10 @@ struct VertexOutput {
 		float3 worldNormal : TEXCOORD1;
 		float2 uv : TEXCOORD2;
 		float4 color : COLOR0;
+		#if defined(BUILTIN_MRT)
+		float4 stableClip : TEXCOORD3;
+		float4 prevStableClip : TEXCOORD4;
+		#endif
 };
 VertexOutput VSMain(VertexInput input, uint instanceId : SV_InstanceID) {
 		#if defined(BUILTIN_POSITION_FLOAT4)
@@ -67,7 +84,7 @@ VertexOutput VSMain(VertexInput input, uint instanceId : SV_InstanceID) {
 		#if defined(BUILTIN_HAS_SKIN)
 		uint skinIndex = asuint(ambient.w);
 		if (skinIndex != 0u) {
-		StructuredBuffer<float4x4> bones = ResourceDescriptorHeap[NonUniformResourceIndex(skinIndex)];
+		StructuredBuffer<float4x4> bones = ResourceDescriptorHeap[skinIndex];
 		float4 skinned = float4(0.0f, 0.0f, 0.0f, 0.0f);
 		float4 skinnedNormal = float4(0.0f, 0.0f, 0.0f, 0.0f);
 		[unroll] for (uint i = 0u; i < 4u; ++i) {
@@ -81,16 +98,32 @@ VertexOutput VSMain(VertexInput input, uint instanceId : SV_InstanceID) {
 		}
 		#endif
 		float4x4 world = model;
+		#if defined(BUILTIN_MRT)
+		float4x4 prevWorld = previousModel;
+		#endif
 		uint instanceIndex = asuint(materialParams.w);
 		if (instanceIndex != 0u) {
-		StructuredBuffer<float4x4> instances = ResourceDescriptorHeap[NonUniformResourceIndex(instanceIndex)];
-		world = mul(instances[instanceId], world);
+		StructuredBuffer<float4x4> instances = ResourceDescriptorHeap[instanceIndex];
+		float4x4 instM = instances[instanceId];
+		world = mul(instM, world);
+		#if defined(BUILTIN_MRT)
+		if (previousInstanceMatrixIndex != 0u) {
+		StructuredBuffer<float4x4> prevInstances = ResourceDescriptorHeap[previousInstanceMatrixIndex];
+		prevWorld = prevInstances[previousInstanceBaseOffset + instanceId];
+		} else {
+		prevWorld = mul(instM, prevWorld);
+		}
+		#endif
 		}
 		float4 worldPosition = mul(world, local);
 		VertexOutput output;
 		output.position = mul(viewProj, worldPosition);
 		output.worldPosition = worldPosition.xyz;
 		output.worldNormal = normalize(mul((float3x3)world, localNormal));
+		#if defined(BUILTIN_MRT)
+		output.stableClip = mul(unjitteredViewProj, worldPosition);
+		output.prevStableClip = mul(previousUnjitteredViewProj, mul(prevWorld, local));
+		#endif
 		float2 localUv = float2(0.0f, 0.0f);
 		#if defined(BUILTIN_HAS_UV)
 		localUv = input.uv;
@@ -105,7 +138,7 @@ VertexOutput VSMain(VertexInput input, uint instanceId : SV_InstanceID) {
 		#endif
 		uint instanceColorIndex = asuint(cameraPos.w);
 		if (instanceColorIndex != 0u) {
-		ByteAddressBuffer instanceColors = ResourceDescriptorHeap[NonUniformResourceIndex(instanceColorIndex)];
+		ByteAddressBuffer instanceColors = ResourceDescriptorHeap[instanceColorIndex];
 		uint colorOffset = instanceId * 12u;
 		inputColor.rgb *= float3(asfloat(instanceColors.Load(colorOffset)), asfloat(instanceColors.Load(colorOffset + 4u)), asfloat(instanceColors.Load(colorOffset + 8u)));
 		}
@@ -117,7 +150,7 @@ VertexOutput VSMain(VertexInput input, uint instanceId : SV_InstanceID) {
 export const PBR_HELPER = `
 SamplerState CasimirLinearWrapSampler : register(s0);
 float4 sampleTextureGrad(uint index, float2 uvFlip, float2 uvDx, float2 uvDy) {
-		Texture2D<float4> texture = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+		Texture2D<float4> texture = ResourceDescriptorHeap[index];
 		return texture.SampleGrad(CasimirLinearWrapSampler, uvFlip, uvDx, uvDy);
 }
 float3 loadRgbGrad(uint index, float2 uvFlip, float2 uvDx, float2 uvDy, float3 fallback) {
@@ -150,9 +183,14 @@ float packedEnvironmentIntensity() {
 		return float(lightCount >> 16u) * 0.00390625f;
 }
 float3 sampleEnvironmentDirection(uint index, float3 direction, float level) {
+		if ((flags & 0x8000u) != 0u) {
+		TextureCube<float4> envCube = ResourceDescriptorHeap[index];
+		return envCube.SampleLevel(CasimirLinearWrapSampler, direction, level).rgb *
+		packedEnvironmentIntensity();
+		}
 		float2 eqUv = float2(atan2(direction.z, direction.x) * 0.15915494f + 0.5f,
 		acos(clamp(direction.y, -1.0f, 1.0f)) * 0.31830989f);
-		Texture2D<float4> envTex = ResourceDescriptorHeap[NonUniformResourceIndex(index)];
+		Texture2D<float4> envTex = ResourceDescriptorHeap[index];
 		return envTex.SampleLevel(CasimirLinearWrapSampler, eqUv, level).rgb *
 		packedEnvironmentIntensity();
 }
@@ -179,7 +217,7 @@ float3 shadePbr(VertexOutput input, float3 base, float roughness, float metalnes
 		}
 		uint count = min(lightCount & 0xffffu, 128u);
 		if (count == 0u || lightsIndex == 0u) return result;
-		StructuredBuffer<LightData> lights = ResourceDescriptorHeap[NonUniformResourceIndex(lightsIndex)];
+		StructuredBuffer<LightData> lights = ResourceDescriptorHeap[lightsIndex];
 		[loop] for (uint i = 0u; i < count; ++i) {
 		LightData light = lights[i];
 		float3 toLight = light.positionRange.xyz - input.worldPosition;
@@ -279,6 +317,10 @@ struct VertexOutput {
 		float3 worldNormal : TEXCOORD1;
 		float2 uv : TEXCOORD2;
 		float4 color : COLOR0;
+		#if defined(BUILTIN_MRT)
+		float4 stableClip : TEXCOORD3;
+		float4 prevStableClip : TEXCOORD4;
+		#endif
 };
 float4 PSMain(VertexOutput input) : SV_TARGET {
 		return float4(normalize(input.worldNormal) * 0.5f + 0.5f, input.color.a);
@@ -290,10 +332,98 @@ struct VertexOutput {
 		float3 worldNormal : TEXCOORD1;
 		float2 uv : TEXCOORD2;
 		float4 color : COLOR0;
+		#if defined(BUILTIN_MRT)
+		float4 stableClip : TEXCOORD3;
+		float4 prevStableClip : TEXCOORD4;
+		#endif
 };
 float4 PSMain(VertexOutput input) : SV_TARGET {
 		float depth = saturate(input.position.z);
 		return float4(depth, depth, depth, input.color.a);
 }`;
+export const BASIC_MRT_PS = `
+struct MrtOutput {
+		float4 color : SV_TARGET0;
+		float4 normalRoughness : SV_TARGET1;
+		float4 albedoMetallic : SV_TARGET2;
+		float2 motion : SV_TARGET3;
+};
+MrtOutput PSMain(VertexOutput input) {
+		float2 uvFlip = float2(input.uv.x, 1.0f - input.uv.y);
+		float2 uvDx = ddx(uvFlip);
+		float2 uvDy = ddy(uvFlip);
+		float4 color = baseColor * input.color;
+		if (baseMapIndex != 0u) {
+		color *= loadRgbaGrad(baseMapIndex, uvFlip, uvDx, uvDy, float4(1.0f, 1.0f, 1.0f, 1.0f));
+		}
+		clip(color.a - emissive.w);
+		float3 normal = normalize(input.worldNormal);
+		float2 currUv = input.stableClip.xy / max(input.stableClip.w, 1.0e-6f) * float2(0.5f, -0.5f) + 0.5f;
+		float2 prevUv = input.prevStableClip.xy / max(input.prevStableClip.w, 1.0e-6f) * float2(0.5f, -0.5f) + 0.5f;
+		MrtOutput o;
+		o.color = color;
+		o.normalRoughness = float4(normal * 0.5f + 0.5f, 1.0f);
+		o.albedoMetallic = float4(saturate(color.rgb), 0.0f);
+		o.motion = prevUv - currUv;
+		return o;
+}`;
+export const STANDARD_MRT_PS = `
+struct MrtOutput {
+		float4 color : SV_TARGET0;
+		float4 normalRoughness : SV_TARGET1;
+		float4 albedoMetallic : SV_TARGET2;
+		float2 motion : SV_TARGET3;
+};
+MrtOutput PSMain(VertexOutput input) {
+		float2 uvFlip = float2(input.uv.x, 1.0f - input.uv.y);
+		float2 uvDx = ddx(uvFlip);
+		float2 uvDy = ddy(uvFlip);
+		float3 worldDx = ddx(input.worldPosition);
+		float3 worldDy = ddy(input.worldPosition);
+		float3 base = baseColor.rgb * input.color.rgb;
+		float4 baseSample = loadRgbaGrad(baseMapIndex, uvFlip, uvDx, uvDy,
+		float4(1.0f, 1.0f, 1.0f, 1.0f));
+		base *= baseSample.rgb;
+		clip(baseColor.a * input.color.a * baseSample.a - emissive.w);
+		float roughness = saturate(materialParams.x);
+		float metalness = saturate(materialParams.y);
+		if (roughnessMapIndex != 0u) roughness *= loadRgbGrad(roughnessMapIndex, uvFlip, uvDx, uvDy,
+		float3(1.0f, 1.0f, 1.0f)).r;
+		if (metalnessMapIndex != 0u) metalness *= loadRgbGrad(metalnessMapIndex, uvFlip, uvDx, uvDy,
+		float3(1.0f, 1.0f, 1.0f)).r;
+		float3 emission = emissive.rgb;
+		if (emissiveMapIndex != 0u) emission *= loadRgbGrad(emissiveMapIndex, uvFlip, uvDx, uvDy,
+		float3(1.0f, 1.0f, 1.0f));
+		float3 normal = normalize(input.worldNormal);
+		if (normalMapIndex != 0u) normal = perturbNormal(uvFlip, uvDx, uvDy, worldDx, worldDy,
+		normal, packedNormalScale());
+		float effRoughness = max(roughness, 0.04f);
+		float3 color = shadePbr(input, base, effRoughness, metalness, emission, normal);
+		float clearcoat = saturate(extendedParams.y);
+		if (clearcoat > 0.0f) {
+		float ior = max(extendedParams.w, 1.0f);
+		float f0 = pow((ior - 1.0f) / (ior + 1.0f), 2.0f);
+		float ndv = saturate(dot(normal, normalize(cameraPos.xyz - input.worldPosition)));
+		float coatRoughness = saturate(extendedParams.z);
+		float coat = f0 + (1.0f - f0) * pow(1.0f - ndv, 5.0f);
+		float3 view = normalize(cameraPos.xyz - input.worldPosition);
+		float3 coatRefl = reflect(-view, normal);
+		float3 coatEnv = (flags >> 16u) == 0xffffu ? ambient.rgb * 1.25f :
+		sampleEnvironmentDirection(flags >> 16u, coatRefl,
+		clamp(coatRoughness * 4.0f, 0.0f, 4.0f));
+		color += clearcoat * coat * (0.35f + 0.65f * (1.0f - coatRoughness)) * coatEnv;
+		}
+		float2 currUv = input.stableClip.xy / max(input.stableClip.w, 1.0e-6f) * float2(0.5f, -0.5f) + 0.5f;
+		float2 prevUv = input.prevStableClip.xy / max(input.prevStableClip.w, 1.0e-6f) * float2(0.5f, -0.5f) + 0.5f;
+		MrtOutput o;
+		o.color = float4(color, baseColor.a * input.color.a);
+		o.normalRoughness = float4(normal * 0.5f + 0.5f, effRoughness);
+		o.albedoMetallic = float4(saturate(base), metalness);
+		o.motion = prevUv - currUv;
+		return o;
+}`;
 export const BASIC_WITH_HELPER = COMMON.replace( 'VertexOutput VSMain', PBR_HELPER + '\nVertexOutput VSMain' );
 export const STANDARD_WITH_HELPER = COMMON.replace( 'VertexOutput VSMain', PBR_HELPER + '\nVertexOutput VSMain' );
+export const MRT_PRELUDE = '#define BUILTIN_MRT 1\n';
+export const BASIC_MRT_WITH_HELPER = MRT_PRELUDE + BASIC_WITH_HELPER;
+export const STANDARD_MRT_WITH_HELPER = MRT_PRELUDE + STANDARD_WITH_HELPER;

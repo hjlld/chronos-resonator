@@ -41,6 +41,10 @@ export function normalizeGraphicsPipeline( desc ) {
 		: [ textureFormat( colorFormatValue, GpuTextureFormat.RGBA8_UNORM ) ];
 	const depthFormatValue = desc.depthFormat;
 	const fragmentShader = desc.fragmentShader ?? desc.pixelShader;
+	const rawTopology = typeof desc.topology === 'string'
+		? topologyNames[ desc.topology ] ?? 0 : Number( desc.topology ) || 0;
+	const topology = desc.bindless === true
+		? ( ( rawTopology | 0x80000000 ) >>> 0 ) : rawTopology;
 	return {
 		...desc,
 		fragmentShader: unwrap( fragmentShader ),
@@ -52,8 +56,7 @@ export function normalizeGraphicsPipeline( desc ) {
 			cullNames, CullMode.NONE ),
 		blendMode: enumValue( desc.blendMode,
 			blendNames, BlendMode.OPAQUE ),
-		topology: typeof desc.topology === 'string'
-			? topologyNames[ desc.topology ] ?? 0 : Number( desc.topology ) || 0,
+		topology,
 		depthFunc: enumValue( desc.depthFunc ?? desc.depthCompare ?? desc.depthStencil?.depthFunc,
 			{ never: DepthFunc.NEVER, less: DepthFunc.LESS, equal: DepthFunc.EQUAL,
 				'less-equal': DepthFunc.LESS_EQUAL, greater: DepthFunc.GREATER,

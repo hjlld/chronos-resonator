@@ -36,7 +36,7 @@ export class RenderGraph {
 
 		this.device = device; this.name = options.name || 'RenderGraph'; this._passes = []; this._nextPassId = 0;
 		this._timings = null; this._lastFramePasses = []; this._lastOrderedPasses = [];
-		this._transients = new Map(); this.frame = 0;
+		this._transients = new Map(); this._transientCache = new Map(); this.frame = 0;
 
 	}
 	/**
@@ -244,6 +244,7 @@ export class RenderGraph {
 	_prepareTransients( ordered ) {
 
 		const resources = new Map(); const lifetimes = new Map(); const newlyCreated = [];
+		const activeKeys = new Set();
 		for ( let producerIndex = 0; producerIndex < ordered.length; producerIndex ++ ) {
 
 			const pass = ordered[ producerIndex ];
@@ -252,8 +253,20 @@ export class RenderGraph {
 				const output = pass.outputs[ i ];
 				if ( ! output || typeof output !== 'object' || output.transient !== true || output.texture ) continue;
 				const key = outputKey( pass.id, output, i );
-				const resource = this.device.createTransientTexture( output );
+				const sig = `${output.width ?? 0}x${output.height ?? 0}:${output.format ?? ''}:${output.usage ?? 0}:${output.aliasGroup ?? 0}`;
+				let cached = this._transientCache.get( key );
+				if ( cached && cached.sig !== sig ) {
+
+					if ( typeof this.device?.destroy === 'function' ) this.device.destroy( cached.resource );
+					this._transientCache.delete( key );
+					cached = null;
+
+				}
+
+				const resource = cached ? cached.resource : this.device.createTransientTexture( output );
 				if ( ! resource?.handle ) throw new Error( `RenderGraph could not allocate transient texture: ${key}` );
+				if ( ! cached ) this._transientCache.set( key, { sig, resource } );
+				activeKeys.add( key );
 				const token = { key, resource, passId: pass.id, first: producerIndex, last: producerIndex };
 				resources.set( key, token ); lifetimes.set( `${pass.id}:${i}`, token ); newlyCreated.push( token );
 				for ( let consumerIndex = producerIndex + 1; consumerIndex < ordered.length; consumerIndex ++ ) {
@@ -266,11 +279,22 @@ export class RenderGraph {
 
 		}
 
+		for ( const [ key, entry ] of this._transientCache ) {
+
+			if ( ! activeKeys.has( key ) ) {
+
+				if ( typeof this.device?.destroy === 'function' ) this.device.destroy( entry.resource );
+				this._transientCache.delete( key );
+
+			}
+
+		}
+
 		return { resources, lifetimes, newlyCreated };
 
 	}
 	/**
-     * Orders passes, allocates transient resources, and records commands.
+     * Orders passes, allocates/reuses transient resources, emits batched atomic barriers, and records commands.
      * @param {Parameters<import('@casimir-gpu/three').RenderGraph["record"]>[0]} encoder - Command encoder.
      * @param {Parameters<import('@casimir-gpu/three').RenderGraph["record"]>[1]} [context] - Frame resources supplied to passes.
      * @returns {ReturnType<import('@casimir-gpu/three').RenderGraph["record"]>} The supplied encoder.
@@ -279,25 +303,76 @@ export class RenderGraph {
      */
 	record( encoder, context = {} ) {
 
-		for ( const pass of this._passes ) this.disposeTransients( pass );
 		const ordered = this._orderedPasses(); const { resources, lifetimes, newlyCreated } = this._prepareTransients( ordered );
-		const asyncFences = new Map(); const asyncIds = new Map(); const recorded = [];
+		const asyncFences = new Map(); const directFences = new Map(); const recorded = [];
+		const resourceStates = new Map();
+		const emitDeclaredBarriers = ( declaration, pass, queue ) => {
+
+			const reads = declaration.reads ?? pass?.reads ?? null;
+			const writes = declaration.writes ?? pass?.writes ?? null;
+			if ( ! reads?.length && ! writes?.length ) return;
+			const batch = [];
+			const resolveEntries = ( list, defaultState, isWrite ) => {
+
+				if ( ! Array.isArray( list ) ) return;
+				for ( const item of list ) {
+
+					const res = item?.resource ?? item?.texture ?? item?.buffer ?? item;
+					const h = res?.handle ?? 0;
+					if ( ! h ) continue;
+					const wantState = item?.state ?? item?.stateAfter ?? defaultState;
+					const prev = resourceStates.get( h );
+					if ( prev === 'uav' && wantState === 'uav' ) {
+
+						batch.push( { kind: 'uav', resource: res, resourceKind: item?.resourceKind } );
+
+					} else if ( prev !== wantState ) {
+
+						batch.push( { kind: 'transition', resource: res, resourceKind: item?.resourceKind,
+							stateAfter: wantState, subresource: item?.subresource } );
+						resourceStates.set( h, wantState );
+
+					} else if ( isWrite && wantState === 'uav' ) {
+
+						batch.push( { kind: 'uav', resource: res, resourceKind: item?.resourceKind } );
+
+					}
+
+				}
+
+			};
+
+			resolveEntries( reads, queue === 'compute' ? 'srv_compute' : 'srv', false );
+			resolveEntries( writes, 'uav', true );
+			if ( batch.length > 0 && typeof encoder.barrier === 'function' ) {
+
+				encoder.barrier( batch, { queue } );
+
+			}
+
+		};
+
 		for ( let index = 0; index < ordered.length; index ++ ) {
 
 			const declaration = ordered[ index ], pass = declaration.pass;
+			const isAsync = !! ( pass?.asyncCompute || declaration.asyncCompute || declaration.queue === 'compute' );
 			for ( const dependency of declaration.dependencies ) {
 
-				const fence = asyncFences.get( referenceName( dependency ) );
-				if ( fence && ! pass?.asyncCompute ) encoder.queueWait?.( 'direct', fence.fence, fence.value );
+				const depKey = referenceName( dependency );
+				const asyncFence = asyncFences.get( depKey );
+				if ( asyncFence && ! isAsync ) encoder.queueWait?.( 'direct', asyncFence.fence, asyncFence.value );
+				const directFence = directFences.get( depKey );
+				if ( directFence && isAsync ) encoder.queueWait?.( 'compute', directFence.fence, directFence.value );
 
 			}
 
-			const acquired = [];
 			for ( const token of lifetimes.values() ) if ( token.first === index ) {
 
-				encoder.acquireTransientTexture?.( token.resource ); acquired.push( token );
+				encoder.acquireTransientTexture?.( token.resource );
 
 			}
+
+			emitDeclaredBarriers( declaration, pass, isAsync ? 'compute' : 'direct' );
 
 			encoder.timestampMarker?.( { passId: index + 1, phase: 'begin', name: declaration.name } );
 			const recordContext = { ...context, device: this.device, graph: this, passId: declaration.id, resources,
@@ -306,7 +381,8 @@ export class RenderGraph {
 			else if ( typeof pass.record === 'function' ) pass.record( encoder, recordContext );
 			else if ( typeof pass.execute === 'function' ) pass.execute( encoder, recordContext );
 			else throw new TypeError( `RenderGraph pass cannot be recorded: ${declaration.id}` );
-			if ( pass?.asyncCompute || declaration.asyncCompute ) {
+
+			if ( isAsync ) {
 
 				const state = pass ?? declaration;
 				const previous = Number.isSafeInteger( state.fenceValue ) && state.fenceValue >= 0 ? state.fenceValue : 0;
@@ -317,6 +393,24 @@ export class RenderGraph {
 				asyncFences.set( declaration.id, { fence, value } ); asyncFences.set( declaration.name, { fence, value } );
 				if ( declaration !== state ) declaration.fenceValue = value;
 
+			} else {
+
+				const hasAsyncConsumer = ordered.some( ( other, otherIndex ) =>
+					otherIndex > index && ( other.pass?.asyncCompute || other.asyncCompute || other.queue === 'compute' ) &&
+					other.dependencies.some( ( dep ) => referenceName( dep ) === declaration.id || referenceName( dep ) === declaration.name ) );
+				if ( hasAsyncConsumer ) {
+
+					const state = pass ?? declaration;
+					const previous = Number.isSafeInteger( state._directFenceValue ) ? state._directFenceValue : 0;
+					const value = previous + 1;
+					const fence = state._directFence ?? this.device.createFence( 0 );
+					state._directFence = fence; state._directFenceValue = value;
+					encoder.queueSignal?.( 'direct', fence, value );
+					directFences.set( declaration.id, { fence, value } );
+					directFences.set( declaration.name, { fence, value } );
+
+				}
+
 			}
 
 			for ( const token of lifetimes.values() ) if ( token.last === index ) {
@@ -326,21 +420,14 @@ export class RenderGraph {
 			}
 
 			encoder.timestampMarker?.( { passId: index + 1, phase: 'end', name: declaration.name } );
-			const asyncCompute = !! ( pass?.asyncCompute || declaration.asyncCompute );
 			recorded.push( { id: declaration.id, name: declaration.name, markerPassId: index + 1,
-				kind: pass?.isComputePass ? 'Compute' : declaration.kind || 'Raster', asyncCompute,
-				...( asyncCompute ? { fenceValue: ( pass ?? declaration ).fenceValue } : {} ) } );
+				kind: pass?.isComputePass ? 'Compute' : declaration.kind || 'Raster', asyncCompute: isAsync,
+				...( isAsync ? { fenceValue: ( pass ?? declaration ).fenceValue } : {} ) } );
 
 		}
 
 		this._lastFramePasses = recorded; this._lastTransients = newlyCreated;
 		this._lastOrderedPasses = ordered.map( ( entry ) => entry.id );
-		for ( const token of newlyCreated ) {
-
-			const producer = ordered[ token.first ]; ( producer._transients ??= [] ).push( token.resource );
-
-		}
-
 		this._timings = this.device?.getPassTimings?.() ?? null; this.frame ++;
 		return encoder;
 
@@ -424,6 +511,13 @@ export class RenderGraph {
 	/** Releases graph state and transient resources. */
 	dispose() {
 
+		for ( const entry of this._transientCache.values() ) {
+
+			if ( typeof this.device?.destroy === 'function' ) this.device.destroy( entry.resource );
+
+		}
+
+		this._transientCache.clear();
 		this.clearPasses(); this._lastTransients = []; this._lastOrderedPasses = []; this._timings = null;
 
 	}

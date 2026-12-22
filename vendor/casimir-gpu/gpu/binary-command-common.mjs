@@ -26,7 +26,31 @@ export const OP = Object.freeze( {
 	STEP_VIDEO_TEXTURE: 47,
 	COPY_BUFFER_TO_TEXTURE: 48,
 	SET_FRAME_GENERATION_INPUTS: 50,
+	RESOURCE_BARRIER: 51,
+	CLEAR_UAV_UINT: 52,
+	EXECUTE_INDIRECT_DRAW_INDEXED: 53,
 } );
+
+export const CONST_FLAG_EXPLICIT_SYNC = 0x80000000;
+
+export const RESOURCE_STATES = Object.freeze( {
+	common: 0,
+	shader_read_all: 1, srv: 1, read: 1,
+	shader_read_non_pixel: 2, srv_compute: 2, compute_read: 2,
+	shader_read_pixel: 3, srv_pixel: 3,
+	unordered_access: 4, uav: 4, write: 4,
+	render_target: 5, rtv: 5,
+	depth_write: 6, dsv: 6,
+	depth_read: 7,
+	indirect_argument: 8, indirect: 8,
+	copy_src: 9,
+	copy_dst: 10,
+	vertex_and_cbv: 11,
+	index_buffer: 12,
+} );
+
+export const BARRIER_KINDS = Object.freeze( { transition: 0, uav: 1, aliasing: 2 } );
+export const BARRIER_RESOURCE_KINDS = Object.freeze( { texture: 0, buffer: 1, tlas: 2 } );
 
 export const COMPOSITE_MODES = Object.freeze( { replace: 0, alpha: 1, additive: 2, multiply: 3 } );
 export const SHADING_RATES = Object.freeze( {
@@ -62,9 +86,10 @@ export function fixedBytes( value, length ) {
 
 }
 
-export function constants( writer, values ) {
+export function constants( writer, values, explicitSync = false ) {
 
-	writer._u32( count( values?.length, 0, 64 ) );
+	const n = count( values?.length, 0, 64 );
+	writer._u32( explicitSync ? ( ( n | CONST_FLAG_EXPLICIT_SYNC ) >>> 0 ) : n );
 	for ( let index = 0; index < 64; index ++ ) writer._u32( values?.[ index ] ?? 0 );
 
 }
