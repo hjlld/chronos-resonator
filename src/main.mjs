@@ -36,7 +36,7 @@ async function bootstrap() {
 
 			try {
 
-				const { createCasimirNativeEngine } = await import( './casimir-native-engine.mjs?v=3.0.12' );
+				const { createCasimirNativeEngine } = await import( './casimir-native-engine.mjs?v=3.0.13' );
 				engine = await createCasimirNativeEngine( { canvas, rawTextures, onBootProgress: setBootProgress } );
 
 			} catch ( error ) {

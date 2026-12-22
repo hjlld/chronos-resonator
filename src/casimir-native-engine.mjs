@@ -608,7 +608,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	reticleMesh.visible = false;
 
 	await new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
-	await DLSS.whenReady( device, { maxFrames: 600, intervalMs: 20 } );
+	// Short bounded probe: if Streamline is installed it resolves within a few frames
+	// (and late DLSS promotion at line 865 still catches delayed readiness). Avoid stalling
+	// Base Portable users without the optional NVIDIA Streamline pack.
+	await DLSS.whenReady( device, { maxFrames: 12, intervalMs: 16 } );
 
 	// 6. Inspect Adapter Capabilities: Tier 2 (Casimir Base) vs Tier 3 (Casimir + NVIDIA Streamline)
 	const adapterInfo = device.getAdapterInfo?.() || {};
@@ -883,7 +886,14 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	const initialFrameGen = frameGenPresentationSupported
 		? ( fsrFrameGenSupported ? 'fsr31' : ( dlssFrameGenSupported ? 'dlssg' : 'off' ) )
 		: 'off';
-	if ( initialFrameGen !== 'off' ) frameGeneration.setMode( initialFrameGen, { reflex: 'boost' } );
+	if ( initialFrameGen !== 'off' ) {
+
+		frameGeneration.setMode( initialFrameGen, {
+			manageReflex: reflexSupported,
+			reflex: 'boost',
+		} );
+
+	}
 	createPhysicsWorld();
 	let physicsRecoveryAttempted = false;
 
@@ -1459,7 +1469,10 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 			const normalizedMode = [ 'off', 'fsr31', 'dlssg' ].includes( mode ) ? mode : 'off';
 			if ( normalizedMode === frameGeneration.mode ) return frameGeneration.mode;
-			const accepted = frameGeneration.setMode( normalizedMode, { reflex: 'boost' } );
+			const accepted = frameGeneration.setMode( normalizedMode, {
+				manageReflex: reflexSupported,
+				reflex: 'boost',
+			} );
 			if ( accepted && reflex ) {
 
 				const active = normalizedMode !== 'off';
