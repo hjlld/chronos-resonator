@@ -17,7 +17,7 @@ export class PathTracingPass extends RTPassBase {
 		this.takeover = options.takeover !== false;
 		this.outputTarget = options.outputTarget || null;
 		this.dependencies = Array.isArray( options.dependencies )
-			? options.dependencies.slice() : [ 'TransparentForwardPass' ];
+			? options.dependencies.slice() : [ 'OpaqueForwardPass' ];
 
 	}
 	_shaderSource() {

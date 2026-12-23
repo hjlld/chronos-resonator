@@ -302,7 +302,7 @@ const REFLECTION = `
 		colorValue *= lerp(1.0f, 0.30f, roughness);
 		if (g2.x != 0u && g3.y > 1u && roughness > 0.06f) {
 			float2 motion = RTLoad2(g1.y, gPixel);
-			float2 previousUv = uv - motion;
+			float2 previousUv = uv + motion;
 			if (all(previousUv >= 0.0f) && all(previousUv < 1.0f)) {
 			int2 prevPix = clamp(int2(previousUv * float2(g2.z, g2.w)), int2(0, 0), int2(g2.z, g2.w) - 1);
 			int2 prevGPix = RTGBufferPixel(uint2(prevPix));
@@ -344,7 +344,7 @@ const AO = `
 		float4 value = float4(ao, ao, ao, 1.0f);
 		if (g2.x != 0u && g3.y > 1u) {
 		float2 motion = RTLoad2(g1.y, gPixel);
-		float2 previousUv = uv - motion;
+		float2 previousUv = uv + motion;
 		if (all(previousUv >= 0.0f) && all(previousUv < 1.0f)) {
 		int2 previousPixel = clamp(int2(previousUv * float2(g2.z, g2.w)),
 			0, int2(g2.z, g2.w) - 1);

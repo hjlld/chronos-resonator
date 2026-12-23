@@ -283,6 +283,10 @@ cbuffer TraceParams : register( b0 ) {
 	float4 invCol1;
 	float4 invCol2;
 	float4 invCol3;
+	float4 prevVpCol0;
+	float4 prevVpCol1;
+	float4 prevVpCol2;
+	float4 prevVpCol3;
 };
 ${RT_SURFACE_STRUCT}
 ${RAY_TRACING_COMMON_HLSL}
@@ -426,7 +430,9 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	// 3. Selective Glossy DXR Reflection ONLY on smooth metals, chrome & wet basalt floor
 	float maxRough = asfloat( u2.w );
 	float3 reflRadiance = giBounce;
-	if ( roughness < maxRough ) {
+	float reflHitT = 28.0f;
+	bool isGlossy = roughness < maxRough;
+	if ( isGlossy ) {
 		float jitterScale = roughness * roughness * 0.26f;
 		float3 halfVec = normalize( normal + ( tang * ( r1 - 0.5f ) + bitang * ( r2 - 0.5f ) ) * jitterScale );
 		float3 reflDir = reflect( -viewDir, halfVec );
@@ -437,10 +443,12 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		rQ.TraceRayInline( tlas, RAY_FLAG_FORCE_OPAQUE, 0x01u, rRay );
 		rQ.Proceed();
 		if ( rQ.CommittedStatus() == COMMITTED_TRIANGLE_HIT ) {
+			reflHitT = rQ.CommittedRayT();
 			RTSurface rSurf = RTEvaluateSurface( table, rQ.CommittedInstanceID(), rQ.CommittedPrimitiveIndex(), rQ.CommittedTriangleBarycentrics() );
 			if ( dot( rSurf.normal, reflDir ) > 0.0f ) rSurf.normal = -rSurf.normal;
 			reflRadiance += ShadeHitPoint( rSurf, sunDir, sunDirAndInt.w, corePosAndInt.xyz, corePosAndInt.w, forgePosAndInt.xyz, forgePosAndInt.w, u1.y, camPosAndEnv.w );
 		} else {
+			reflHitT = 40.0f;
 			reflRadiance += SampleFoundryEnv( u1.y, reflDir, camPosAndEnv.w );
 		}
 	}
@@ -448,22 +456,63 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float combinedOcc = saturate( lerp( 0.50f, 1.0f, shadowVis ) * lerp( 0.38f, 1.0f, aoVis ) );
 	float4 currentSample = float4( min( reflRadiance, 10.0f ), combinedOcc );
 
-	// 4. Hardware-Bilinear Motion-Vector Temporal Accumulation at Half-Res
+	// 4. Split-Domain Temporal Accumulation:
+	//    - Surface-locked shadow/AO (.a) & diffuse GI reproject via surface motion vectors + scale-invariant depth rejection.
+	//    - Glossy specular reflections (.rgb when roughness < maxRough) reproject via Virtual Reflection Point
+	//      (worldPos - viewDir * reflHitT projected by prevViewProj) + reactive luminance/chroma rejection so
+	//      floor reflections track true virtual parallax with zero ghosting/smearing during camera drag.
 	if ( ( u2.z & 4u ) != 0u && u3.x != 0u && u3.y != 0u && u3.z != 0u ) {
 		Texture2D<float2> motionTex = ResourceDescriptorHeap[ u3.x ];
+		Texture2D<float> prevDepthTex = ResourceDescriptorHeap[ u3.z ];
+		Texture2D<float4> prevRtTex = ResourceDescriptorHeap[ u3.y ];
 		float2 motion = motionTex.Load( int3( gPx, 0 ) );
-		float2 prevUv = uv + motion;
-		if ( all( prevUv > float2( 0.002f, 0.002f ) ) && all( prevUv < float2( 0.998f, 0.998f ) ) ) {
-			Texture2D<float> prevDepthTex = ResourceDescriptorHeap[ u3.z ];
-			int2 prevPx = clamp( int2( prevUv * float2( u2.x, u2.y ) ), int2( 0, 0 ), int2( int( u2.x ) - 1, int( u2.y ) - 1 ) );
+		float motionLen = length( motion );
+		float relDepthTol = max( 0.0004f, ( 1.0f - depth ) * 0.06f );
+
+		// 4a. Surface-locked channel (.a occlusion, and .rgb for diffuse-only GI pixels)
+		float2 prevSurfUv = uv + motion;
+		if ( all( prevSurfUv > float2( 0.002f, 0.002f ) ) && all( prevSurfUv < float2( 0.998f, 0.998f ) ) ) {
+			int2 prevPx = clamp( int2( prevSurfUv * float2( u2.x, u2.y ) ), int2( 0, 0 ), int2( int( u2.x ) - 1, int( u2.y ) - 1 ) );
 			float prevDepth = prevDepthTex.Load( int3( prevPx, 0 ) );
-			if ( abs( prevDepth - depth ) < 0.012f ) {
-				Texture2D<float4> prevRtTex = ResourceDescriptorHeap[ u3.y ];
-				float4 prevSample = prevRtTex.SampleLevel( CasimirLinearClampSampler, prevUv, 0.0f );
-				if ( !any( isnan( prevSample ) ) && !any( isinf( prevSample ) ) ) {
-					float motionLen = length( motion );
-					float histBlend = saturate( 0.84f - motionLen * 12.0f );
-					currentSample = lerp( currentSample, prevSample, histBlend );
+			if ( abs( prevDepth - depth ) < relDepthTol ) {
+				float4 prevSurfSample = prevRtTex.SampleLevel( CasimirLinearClampSampler, prevSurfUv, 0.0f );
+				if ( !any( isnan( prevSurfSample ) ) && !any( isinf( prevSurfSample ) ) ) {
+					float occBlend = saturate( 0.82f - motionLen * 18.0f );
+					currentSample.a = lerp( currentSample.a, prevSurfSample.a, occBlend );
+					if ( !isGlossy ) {
+						float giBlend = saturate( 0.78f - motionLen * 22.0f );
+						currentSample.rgb = lerp( currentSample.rgb, prevSurfSample.rgb, giBlend );
+					}
+				}
+			}
+		}
+
+		// 4b. Glossy reflection channel (.rgb): Virtual Reflection Point reprojection + color-reactive clamping
+		if ( isGlossy ) {
+			float3 virtualPos = worldPos - viewDir * reflHitT;
+			float4 prevReflClip = prevVpCol0 * virtualPos.x + prevVpCol1 * virtualPos.y + prevVpCol2 * virtualPos.z + prevVpCol3;
+			if ( prevReflClip.w > 0.05f ) {
+				float2 prevReflUv = ( prevReflClip.xy / prevReflClip.w ) * float2( 0.5f, -0.5f ) + 0.5f;
+				if ( all( prevReflUv > float2( 0.002f, 0.002f ) ) && all( prevReflUv < float2( 0.998f, 0.998f ) ) ) {
+					int2 prevReflPx = clamp( int2( prevReflUv * float2( u2.x, u2.y ) ), int2( 0, 0 ), int2( int( u2.x ) - 1, int( u2.y ) - 1 ) );
+					float prevReflDepth = prevDepthTex.Load( int3( prevReflPx, 0 ) );
+					// Ensure the reprojected virtual-image pixel still lies on a nearby reflecting plane
+					if ( abs( prevReflDepth - depth ) < max( 0.0012f, ( 1.0f - depth ) * 0.16f ) ) {
+						float3 prevReflRgb = prevRtTex.SampleLevel( CasimirLinearClampSampler, prevReflUv, 0.0f ).rgb;
+						if ( !any( isnan( prevReflRgb ) ) && !any( isinf( prevReflRgb ) ) ) {
+							float roughNorm = saturate( roughness / max( maxRough, 0.05f ) );
+							// Smooth mirror floors have minimal single-ray jitter and need lighter temporal weight
+							float baseSpecBlend = lerp( 0.42f, 0.72f, roughNorm );
+							float specMotion = max( length( prevReflUv - uv ), motionLen );
+							float motionDecay = exp( -specMotion * 60.0f );
+							float3 diff = abs( prevReflRgb - currentSample.rgb );
+							float currLum = max( dot( currentSample.rgb, float3( 0.2126f, 0.7152f, 0.0722f ) ), 0.05f );
+							float relDiff = max( diff.r, max( diff.g, diff.b ) ) / currLum;
+							float colorTrust = exp( -relDiff * lerp( 2.8f, 1.2f, roughNorm ) );
+							float specBlend = baseSpecBlend * motionDecay * colorTrust;
+							currentSample.rgb = lerp( currentSample.rgb, prevReflRgb, specBlend );
+						}
+					}
 				}
 			}
 		}
@@ -612,6 +661,8 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 		_historyValid: false,
 		_disposed: false,
 		_cameraViewProjection: new THREE.Matrix4(),
+		_currViewProjection: new THREE.Matrix4(),
+		_prevViewProjection: new THREE.Matrix4(),
 
 		sunDir: [ - 0.13, 0.96, 0.18 ],
 		sunIntensity: 4.3,
@@ -773,7 +824,7 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			}
 
 			encoder.barrier?.( traceBarriers );
-			const traceU = new Uint32Array( 48 );
+			const traceU = new Uint32Array( 64 );
 			const traceF = new Float32Array( traceU.buffer );
 			traceU[ 0 ] = accel.srvIndex >>> 0;
 			traceU[ 1 ] = table.srvIndex >>> 0;
@@ -818,12 +869,20 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			traceF[ 30 ] = - 1.05;
 			traceF[ 31 ] = this.forgeIntensity;
 
-			const invVp = camera
-				? computeD3D12ViewProjection( THREE, camera, this._cameraViewProjection ).invert().elements
-				: renderer.gBufferPipeline?._viewProjectionInverse;
+			let invVp = renderer.gBufferPipeline?._viewProjectionInverse;
+			if ( camera ) {
+
+				computeD3D12ViewProjection( THREE, camera, this._currViewProjection );
+				this._cameraViewProjection.copy( this._currViewProjection ).invert();
+				invVp = this._cameraViewProjection.elements;
+				if ( ! this._historyValid ) this._prevViewProjection.copy( this._currViewProjection );
+
+			}
 			if ( invVp ) traceF.set( invVp, 32 );
+			traceF.set( this._prevViewProjection.elements, 48 );
 
 			this._pipelines.trace.record( encoder, { workgroups: halfWg, constants: traceU, explicitSync: true } );
+			if ( camera ) this._prevViewProjection.copy( this._currViewProjection );
 
 			// 2. Snapshot half-res depth for next-frame temporal rejection & compose directly into _baseSnap (no 4K copy!)
 			encoder.barrier?.( [ srv( target ), srv( currRt ), uav( this._prevDepth ), uav( this._baseSnap ) ] );

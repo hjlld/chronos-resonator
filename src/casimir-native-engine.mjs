@@ -767,13 +767,15 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			bias: 0.004,
 			enabled: false,
 		} );
-		renderer.renderGraph.insertPassBefore( 'CompositePass', pathTracingPass );
+		// Insert BEFORE TransparentForwardPass so additive 3D lightning arcs, Lorentz sparks & quantum core shell composite cleanly over the path-traced opaque frame!
+		renderer.renderGraph.insertPassBefore( 'TransparentForwardPass', pathTracingPass );
 
 	}
 
 	volumetricAtmospherePass.dependencies = [
 		'TransparentForwardPass',
 		...( dxrHybridPass ? [ 'DXRHybridLighting' ] : [] ),
+		...( pathTracingPass ? [ 'ProgressivePathTracer' ] : [] ),
 	];
 	volumetricAtmospherePass.attach( renderer );
 

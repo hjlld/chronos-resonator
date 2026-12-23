@@ -105,7 +105,7 @@ bool DIConsistent(uint2 pixel, uint2 otherPixel, float centerDepth,
 		reservoir.M++;
 		}
 		if (g3.z != 0u) {
-		float2 previousUv = uv - RTLoad4(g1.y, id.xy).xy;
+		float2 previousUv = uv + RTLoad4(g1.y, id.xy).xy;
 		if (all(previousUv >= 0.0f) && all(previousUv < 1.0f)) {
 			int2 pixel = clamp(int2(previousUv * float2(size)),
 				0, int2(size) - 1);

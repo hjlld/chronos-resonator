@@ -342,15 +342,10 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	if ( depth >= 0.99999 ) rayDelta = normalize( rayDelta + float3( 0.0, 1.0e-5, 0.0 ) ) * 32.0;
 	float rayLength = min( max( length( rayDelta ), 0.05 ), 30.0 );
 	float3 rayDir = normalize( rayDelta );
-	uint h = ( id.x * 1664525u + 1013904223u ) ^ ( id.y * 22695477u + 1u );
-	h ^= h >> 16u;
-	h *= 2246822519u;
-	h ^= h >> 13u;
-	h *= 3266489917u;
-	h ^= h >> 16u;
-	float noise = float( h & 0xffffu ) / 65536.0;
-	const uint STEP_COUNT = 24u;
-	float stepLength = rayLength / 24.0;
+	// Interleaved Gradient Noise: clean blue-noise-like spatial dithering without clumping or temporal shimmer
+	float noise = frac( 52.9829189 * frac( dot( float2( id.xy ), float2( 0.06711056, 0.00583715 ) ) ) );
+	const uint STEP_COUNT = 40u;
+	float stepLength = rayLength / 40.0;
 	float startDistance = noise * stepLength;
 	float3 inScatter = 0.0;
 	float transmittance = 1.0;
@@ -444,13 +439,21 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 const VOLUMETRIC_BLUR_HLSL = `
 cbuffer BlurParams : register( b0 ) {
 	uint4 u0; // sourceSrv, destinationUav, depthSrv, unused
-	uint4 u1; // qWidth, qHeight, directionX, directionY
+	uint4 u1; // halfWidth, halfHeight, directionX, directionY
 	float4 cameraPos;
 	float4 invCol0;
 	float4 invCol1;
 	float4 invCol2;
 	float4 invCol3;
 };
+
+float ReconstructDistance( float depth, float2 uv ) {
+	if ( depth >= 0.99999 ) return 32.0;
+	float2 ndc = float2( uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0 );
+	float4 w = invCol0 * ndc.x + invCol1 * ndc.y + invCol2 * depth + invCol3;
+	float3 worldPos = w.xyz / max( abs( w.w ), 1.0e-6 );
+	return min( length( worldPos - cameraPos.xyz ), 32.0 );
+}
 
 [numthreads( 8, 8, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID ) {
@@ -460,23 +463,25 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	Texture2D<float> depthTexture = ResourceDescriptorHeap[ u0.z ];
 	uint depthW = 0u, depthH = 0u;
 	depthTexture.GetDimensions( depthW, depthH );
-	float2 qSize = float2( u1.x, u1.y );
+	float2 halfSize = float2( u1.x, u1.y );
 	int2 dMax = int2( int( depthW ) - 1, int( depthH ) - 1 );
-	float2 centerUv = ( float2( id.xy ) + 0.5 ) / qSize;
+	float2 centerUv = ( float2( id.xy ) + 0.5 ) / halfSize;
 	float centerDepth = depthTexture.Load( int3( clamp( int2( centerUv * float2( depthW, depthH ) ), int2( 0, 0 ), dMax ), 0 ) );
+	float centerDist = ReconstructDistance( centerDepth, centerUv );
 	int2 blurDir = int2( int( u1.z ), int( u1.w ) );
-	int2 qMax = int2( int( u1.x ) - 1, int( u1.y ) - 1 );
-	static const float kw[5] = { 0.12f, 0.22f, 0.32f, 0.22f, 0.12f };
+	int2 hMax = int2( int( u1.x ) - 1, int( u1.y ) - 1 );
+	static const float kw[9] = { 0.028f, 0.066f, 0.121f, 0.176f, 0.218f, 0.176f, 0.121f, 0.066f, 0.028f };
 	float3 weightedScatter = 0.0;
 	float weightedTransmittance = 0.0;
 	float totalWeight = 0.0;
 	[unroll]
-	for ( int k = -2; k <= 2; k ++ ) {
-		int2 samplePx = clamp( int2( id.xy ) + blurDir * k, int2( 0, 0 ), qMax );
-		float2 sampleUv = ( float2( samplePx ) + 0.5 ) / qSize;
+	for ( int k = -4; k <= 4; k ++ ) {
+		int2 samplePx = clamp( int2( id.xy ) + blurDir * k, int2( 0, 0 ), hMax );
+		float2 sampleUv = ( float2( samplePx ) + 0.5 ) / halfSize;
 		float sampleDepth = depthTexture.Load( int3( clamp( int2( sampleUv * float2( depthW, depthH ) ), int2( 0, 0 ), dMax ), 0 ) );
-		float wDepth = exp( -abs( sampleDepth - centerDepth ) * 160.0 );
-		float w = kw[ k + 2 ] * wDepth;
+		float sampleDist = ReconstructDistance( sampleDepth, sampleUv );
+		float wDist = exp( -abs( sampleDist - centerDist ) / max( 1.25, centerDist * 0.22 ) );
+		float w = kw[ k + 4 ] * wDist;
 		float4 value = source.Load( int3( samplePx, 0 ) );
 		weightedScatter += value.rgb * w;
 		weightedTransmittance += value.a * w;
@@ -495,7 +500,7 @@ const VOLUMETRIC_UPSAMPLE_HLSL = `
 SamplerState CasimirLinearClampSampler : register( s1 );
 cbuffer UpsampleParams : register( b0 ) {
 	uint4 u0; // sourceColorSrv, filteredSrv, outputUav, depthSrv
-	uint4 u1; // width, height, qWidth, qHeight
+	uint4 u1; // width, height, halfWidth, halfHeight
 	float4 cameraPos;
 	float4 invCol0;
 	float4 invCol1;
@@ -509,10 +514,36 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	Texture2D<float4> source = ResourceDescriptorHeap[ u0.x ];
 	Texture2D<float4> filtered = ResourceDescriptorHeap[ u0.y ];
 	RWTexture2D<float4> output = ResourceDescriptorHeap[ u0.z ];
+	Texture2D<float> depthTexture = ResourceDescriptorHeap[ u0.w ];
 	float4 sourceColor = source.Load( int3( id.xy, 0 ) );
 	if ( any( isnan( sourceColor ) ) || any( isinf( sourceColor ) ) ) sourceColor = 0.0;
+	float centerDepth = depthTexture.Load( int3( id.xy, 0 ) );
 	float2 uv = ( float2( id.xy ) + 0.5 ) / float2( u1.x, u1.y );
-	float4 vol = filtered.SampleLevel( CasimirLinearClampSampler, uv, 0.0 );
+	float2 halfSize = float2( u1.z, u1.w );
+	float2 hf = uv * halfSize - 0.5;
+	int2 hBase = int2( floor( hf ) );
+	int2 hMax = int2( int( u1.z ) - 1, int( u1.w ) - 1 );
+	int2 fullMax = int2( int( u1.x ) - 1, int( u1.y ) - 1 );
+	float2 fracH = saturate( hf - float2( hBase ) );
+	const int2 offs[4] = { int2( 0, 0 ), int2( 1, 0 ), int2( 0, 1 ), int2( 1, 1 ) };
+	const float bws[4] = {
+		( 1.0 - fracH.x ) * ( 1.0 - fracH.y ), fracH.x * ( 1.0 - fracH.y ),
+		( 1.0 - fracH.x ) * fracH.y, fracH.x * fracH.y
+	};
+	float depthScale = 1.0 / max( 0.0006, ( 1.0 - centerDepth ) * 0.14 );
+	float4 sumVol = 0.0;
+	float sumW = 0.0;
+	[unroll]
+	for ( int i = 0; i < 4; i ++ ) {
+		int2 hp = clamp( hBase + offs[ i ], int2( 0, 0 ), hMax );
+		int2 fp = clamp( hp * 2, int2( 0, 0 ), fullMax );
+		float dQ = depthTexture.Load( int3( fp, 0 ) );
+		float wDepth = exp( -abs( dQ - centerDepth ) * depthScale );
+		float w = bws[ i ] * wDepth;
+		sumVol += filtered.Load( int3( hp, 0 ) ) * w;
+		sumW += w;
+	}
+	float4 vol = sumW > 1.0e-4 ? ( sumVol / sumW ) : filtered.SampleLevel( CasimirLinearClampSampler, uv, 0.0 );
 	float3 color = sourceColor.rgb * saturate( vol.a ) + max( vol.rgb, 0.0 );
 	color = float3(isfinite(color.r) ? clamp(color.r, 0.0f, 65504.0f) : 0.0f, isfinite(color.g) ? clamp(color.g, 0.0f, 65504.0f) : 0.0f, isfinite(color.b) ? clamp(color.b, 0.0f, 65504.0f) : 0.0f);
 	output[ id.xy ] = float4( color, sourceColor.a );
@@ -609,8 +640,8 @@ export function createChronosVolumetricAtmospherePass( THREE, options = {} ) {
 
 		_ensureOutput( width, height ) {
 
-			const halfW = Math.max( 1, ( width + 3 ) >> 2 );
-			const halfH = Math.max( 1, ( height + 3 ) >> 2 );
+			const halfW = Math.max( 1, ( width + 1 ) >> 1 );
+			const halfH = Math.max( 1, ( height + 1 ) >> 1 );
 			if ( this._output?.handle && this._halfPing?.handle && this._halfPong?.handle &&
 				this._width === width && this._height === height ) return;
 			for ( const texture of [ this._output, this._halfPing, this._halfPong ] ) {

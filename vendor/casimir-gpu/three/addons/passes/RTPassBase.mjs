@@ -283,6 +283,9 @@ export class RTPassBase {
 		constants[ 8 ] = reservoirs
 			? bindless( this._device, reservoirPrevious, 'srv' )
 			: bindless( this._device, previous, 'srv' );
+		const takeoverTarget = this._passKind === 'path' && this.takeover !== false
+			? ( this.outputTarget || context.renderState?.colorTarget || context.frameTarget )
+			: null;
 		if ( this._passKind === 'denoise' ) {
 
 			constants[ 4 ] = input[ 0 ] || constants[ 4 ];
@@ -294,10 +297,9 @@ export class RTPassBase {
 
 		} else {
 
-			if ( this._passKind === 'path' && this.takeover !== false ) {
+			if ( takeoverTarget ) {
 
-				constants[ 9 ] = bindless( this._device,
-					this.outputTarget || context.frameTarget, 'uav' );
+				constants[ 9 ] = bindless( this._device, takeoverTarget, 'uav' );
 
 			}
 
@@ -399,6 +401,15 @@ export class RTPassBase {
 			barriers.push( {
 				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: previous,
 				stateBefore: ResourceState.UNORDERED_ACCESS, stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
+			} );
+
+		}
+
+		if ( takeoverTarget?.handle ) {
+
+			barriers.push( {
+				kind: BarrierKind.TRANSITION, resourceKind: BarrierResourceKind.TEXTURE, resource: takeoverTarget,
+				stateBefore: ResourceState.RENDER_TARGET, stateAfter: ResourceState.UNORDERED_ACCESS,
 			} );
 
 		}
