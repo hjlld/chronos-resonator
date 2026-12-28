@@ -146,11 +146,20 @@ export class TransientTexturePool {
 			acquisitions: this.acquisitions, releases: this.releases, activeCount: this.active.size };
 
 	}
-	/** Destroys pooled textures and clears all tracking state. */
-	dispose() {
+	/**
+	 * Destroys (or defers retirement of) pooled textures and clears all tracking state.
+	 * @param {(resource: any) => void} [retireFn] - Optional deferred-retirement callback for resize transitions.
+	 */
+	dispose( retireFn = null ) {
 
 		if ( this._disposed ) return;
-		for ( const entry of this.textures.values() ) this.device.destroy?.( entry.resource );
+		for ( const entry of this.textures.values() ) {
+
+			if ( typeof retireFn === 'function' ) retireFn( entry.resource );
+			else this.device.destroy?.( entry.resource );
+
+		}
+
 		this.textures.clear(); this.active.clear(); this._disposed = true;
 
 	}

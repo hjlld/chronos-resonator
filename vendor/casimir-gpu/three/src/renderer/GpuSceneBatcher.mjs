@@ -110,7 +110,12 @@ export class GpuSceneBatcher {
 
 		}
 
-		if ( validMeshes.length === 0 ) { this.drawCount = 0; return 0; }
+		if ( validMeshes.length === 0 ) {
+
+			this.drawCount = 0; return 0;
+
+		}
+
 		const vertexFloats = new Float32Array( totalVertices * 12 ); // 48 bytes / BatchVertex
 		const indices = new Uint32Array( totalIndices );
 		const drawTableData = new Float32Array( validMeshes.length * DRAW_ITEM_FLOATS );
@@ -191,7 +196,12 @@ export class GpuSceneBatcher {
 		const mesh = rec.mesh;
 		const m = mesh.matrixWorld.elements;
 		const pm = rec.prevMatrix;
-		for ( let k = 0; k < 16; k ++ ) { f[ o + k ] = m[ k ]; f[ o + 16 + k ] = pm[ k ]; }
+		for ( let k = 0; k < 16; k ++ ) {
+
+			f[ o + k ] = m[ k ]; f[ o + 16 + k ] = pm[ k ];
+
+		}
+
 		const sphere = mesh.geometry?.boundingSphere;
 		f[ o + 32 ] = sphere ? sphere.center.x : 0;
 		f[ o + 33 ] = sphere ? sphere.center.y : 0;
@@ -237,7 +247,11 @@ export class GpuSceneBatcher {
 			let changed = false;
 			for ( let k = 0; k < 16; k ++ ) {
 
-				if ( f[ o + k ] !== m[ k ] || f[ o + 16 + k ] !== pm[ k ] ) { changed = true; break; }
+				if ( f[ o + k ] !== m[ k ] || f[ o + 16 + k ] !== pm[ k ] ) {
+
+					changed = true; break;
+
+				}
 
 			}
 
@@ -245,7 +259,12 @@ export class GpuSceneBatcher {
 			if ( u[ o + 57 ] !== wantCount ) changed = true;
 			if ( changed || ! dynamicOnly ) {
 
-				for ( let k = 0; k < 16; k ++ ) { f[ o + k ] = m[ k ]; f[ o + 16 + k ] = pm[ k ]; }
+				for ( let k = 0; k < 16; k ++ ) {
+
+					f[ o + k ] = m[ k ]; f[ o + 16 + k ] = pm[ k ];
+
+				}
+
 				u[ o + 57 ] = wantCount;
 				pm.set( m );
 				dirty = true;

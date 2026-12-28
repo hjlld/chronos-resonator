@@ -6,7 +6,8 @@ let nextSourceId = 1;
 
 function isRayTracingObject( object ) {
 
-	return object?.isMesh === true || object?.isMeshletMesh === true;
+	return object?.isMesh === true || object?.isMeshletMesh === true ||
+		typeof object?.getRayTracingGeometry === 'function';
 
 }
 
@@ -107,6 +108,37 @@ export class AccelerationStructureManager {
 	}
 
 	_geometryDescriptor( object ) {
+
+		if ( typeof object.getRayTracingGeometry === 'function' ) {
+
+			const provided = object.getRayTracingGeometry();
+			if ( provided == null ) return null;
+			if ( ! provided.vertexBuffer || ! provided.vertexCount ) {
+
+				throw new Error( 'getRayTracingGeometry() must return a vertexBuffer and vertexCount' );
+
+			}
+
+			const indexBuffer = provided.indexBuffer ?? null;
+			const indexCount = Math.max( 0, Math.trunc( Number( provided.indexCount ?? provided.vertexCount ) || 0 ) );
+			return {
+				source: provided.source ?? object,
+				vertexBuffer: provided.vertexBuffer,
+				vertexCount: Math.max( 0, Math.trunc( Number( provided.vertexCount ) || 0 ) ),
+				vertexStride: Math.max( 12, Math.trunc( Number( provided.vertexStride ) || 12 ) ),
+				vertexByteOffset: Math.max( 0, Math.trunc( Number( provided.vertexByteOffset ) || 0 ) ),
+				indexBuffer,
+				indexCount,
+				indexByteOffset: Math.max( 0, Math.trunc( Number( provided.indexByteOffset ) || 0 ) ),
+				indexFormat: provided.indexFormat ?? ( indexBuffer ? 'uint32' : 'generated' ),
+				allowUpdate: provided.allowUpdate === true,
+				signature: provided.signature ?? signature( [
+					provided.version ?? 0, provided.vertexCount, indexCount,
+					provided.topologyVersion ?? 0,
+				] ),
+			};
+
+		}
 
 		if ( object.isMeshletMesh ) {
 
@@ -211,6 +243,7 @@ export class AccelerationStructureManager {
 
 	_ensureBlas( object, sceneRecord ) {
 
+		const hasCustomGeometry = typeof object.getRayTracingGeometry === 'function';
 		const geometry = object.geometry, attributes = geometry?.attributes;
 		const position = attributes?.position ?? attributes?.get?.( 'position' );
 		const indexAttribute = geometry?.index?.attribute;
@@ -220,7 +253,7 @@ export class AccelerationStructureManager {
 		const bufferVersion = object.isMeshletMesh ? asset?.topologyVersion : position?.gpuBuffer?.version ?? 0;
 		const indexVersion = object.isMeshletMesh ? asset?.triangleCount : indexAttribute?.version ?? 0;
 		const topologyVersion = geometry?.userData?.topologyVersion ?? 0;
-		const binding = this._blasBindings.get( object );
+		const binding = ! hasCustomGeometry ? this._blasBindings.get( object ) : null;
 		if ( binding?.record.blas && binding.alphaCutout === alphaCutout && binding.geometry === geometry &&
 			binding.vertexVersion === vertexVersion && binding.bufferVersion === bufferVersion &&
 			binding.indexVersion === indexVersion && binding.topologyVersion === topologyVersion &&
@@ -232,6 +265,7 @@ export class AccelerationStructureManager {
 		}
 
 		const descriptor = this._geometryDescriptor( object );
+		if ( ! descriptor ) return null;
 		descriptor.opaque = ! alphaCutout;
 		if ( ! sourceIds.has( descriptor.source ) ) sourceIds.set( descriptor.source, nextSourceId ++ );
 		const cacheKey = `${sourceIds.get( descriptor.source )}|${alphaCutout ? 0 : 1}`;
@@ -345,6 +379,7 @@ export class AccelerationStructureManager {
 		for ( const object of objects ) {
 
 			const blasRecord = this._ensureBlas( object, record );
+			if ( ! blasRecord ) continue;
 			instanceCount += this._instancesForObject( object, blasRecord.blas, blasRecord,
 				record.instances, instanceCount );
 

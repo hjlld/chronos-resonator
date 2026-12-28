@@ -1,3 +1,5 @@
+import { PBR_COMMON_BRDF_HLSL, PBR_COMMON_ENV_HLSL } from './PbrCommonHlsl.mjs';
+
 export const COMMON = `
 cbuffer DrawUniforms : register(b0) {
 		float4x4 model;
@@ -182,79 +184,16 @@ float2 packedNormalScale() {
 float packedEnvironmentIntensity() {
 		return float(lightCount >> 16u) * 0.00390625f;
 }
+${PBR_COMMON_ENV_HLSL}
 float3 sampleEnvironmentDirection(uint index, float3 direction, float level) {
-		if ((flags & 0x8000u) != 0u) {
-		TextureCube<float4> envCube = ResourceDescriptorHeap[index];
-		return envCube.SampleLevel(CasimirLinearWrapSampler, direction, level).rgb *
-		packedEnvironmentIntensity();
-		}
-		float2 eqUv = float2(atan2(direction.z, direction.x) * 0.15915494f + 0.5f,
-		acos(clamp(direction.y, -1.0f, 1.0f)) * 0.31830989f);
-		Texture2D<float4> envTex = ResourceDescriptorHeap[index];
-		return envTex.SampleLevel(CasimirLinearWrapSampler, eqUv, level).rgb *
-		packedEnvironmentIntensity();
+		return casimirSampleEnvDirection(index, flags & 0x8000u, packedEnvironmentIntensity(), direction, level);
 }
+${PBR_COMMON_BRDF_HLSL}
 float3 shadePbr(VertexOutput input, float3 base, float roughness, float metalness, float3 emission, float3 n) {
-		float3 view = normalize(cameraPos.xyz - input.worldPosition);
-		uint envMapIndex = flags >> 16u;
-		float3 result = emission + ambient.rgb * base * (1.0f - metalness * 0.75f);
-		float normalVisibility = max(dot(n, view), 0.0001f);
-		float3 f0 = lerp(float3(0.04f, 0.04f, 0.04f), base, metalness);
-		float3 iblFresnel = f0 + (max(float3(1.0f - roughness, 1.0f - roughness, 1.0f - roughness),
-		f0) - f0) * pow(1.0f - normalVisibility, 5.0f);
-		float3 reflection = reflect(-view, n);
-		if (envMapIndex == 0xffffu) {
-		float skyT = saturate(reflection.y * 0.5f + 0.5f);
-		float3 environment = lerp(float3(0.06f, 0.07f, 0.09f),
-		float3(0.38f, 0.44f, 0.54f), skyT) +
-		max(ambient.rgb, float3(0.08f, 0.09f, 0.11f)) * 0.6f;
-		result += environment * iblFresnel * (1.0f - 0.55f * roughness);
-		} else {
-		float3 envSpecular = sampleEnvironmentDirection(envMapIndex, reflection, clamp(roughness * 4.0f, 0.0f, 4.0f));
-		float3 envDiffuse = sampleEnvironmentDirection(envMapIndex, n, 5.0f);
-		result += (1.0f - iblFresnel) * (1.0f - metalness) * base * envDiffuse +
-		iblFresnel * envSpecular * (1.0f - 0.5f * roughness);
-		}
-		uint count = min(lightCount & 0xffffu, 128u);
-		if (count == 0u || lightsIndex == 0u) return result;
-		StructuredBuffer<LightData> lights = ResourceDescriptorHeap[lightsIndex];
-		[loop] for (uint i = 0u; i < count; ++i) {
-		LightData light = lights[i];
-		float3 toLight = light.positionRange.xyz - input.worldPosition;
-		float distance = length(toLight);
-		float3 l = light.directionIntensity.xyz;
-		float attenuation = light.directionIntensity.w;
-		if (light.colorType.w > 0.5f) {
-		l = toLight / max(distance, 0.0001f);
-		float distanceSquared = max(dot(toLight, toLight), 0.01f);
-		float inverseSquare = 1.0f / distanceSquared;
-		float range = max(light.positionRange.w, 0.0f);
-		if (range > 0.0f) {
-		float rangeRatio = distance / range;
-		float rangeWindow = saturate(1.0f - rangeRatio * rangeRatio * rangeRatio * rangeRatio);
-		inverseSquare *= rangeWindow * rangeWindow;
-		}
-		attenuation *= inverseSquare;
-		if (light.colorType.w > 1.5f) {
-			float cone = dot(-l, normalize(light.spot.xyz));
-			attenuation *= smoothstep(light.spot.z, light.spot.y, cone);
-		}
-		}
-		float ndl = saturate(dot(n, l));
-		float3 h = normalize(l + view);
-		float ndh = saturate(dot(n, h));
-		float ndv = normalVisibility;
-		float a = max(roughness * roughness, 0.0025f), a2 = a * a;
-		float d = ndh * ndh * (a2 - 1.0f) + 1.0f;
-		float distribution = a2 / (3.14159265f * d * d);
-		float k = (roughness + 1.0f) * (roughness + 1.0f) * 0.125f;
-		float geometry = (ndl / (ndl * (1.0f - k) + k)) * (ndv / (ndv * (1.0f - k) + k));
-		float3 fresnel = f0 + (1.0f - f0) * pow(1.0f - saturate(dot(h, view)), 5.0f);
-		float3 diffuse = base * (1.0f - metalness) / 3.14159265f;
-		float3 radiance = light.colorType.rgb * attenuation * ndl;
-		result += (diffuse + distribution * geometry * fresnel / max(4.0f * ndv, 0.0001f)) * radiance;
-		}
-		return result;
+		return casimirEvaluatePbrSurface(
+		input.worldPosition, cameraPos.xyz, base, roughness, metalness, emission, n,
+		ambient.rgb, flags >> 16u, flags & 0x8000u, packedEnvironmentIntensity(),
+		lightsIndex, lightCount & 0xffffu);
 }
 `;
 export const BASIC_PS = `
@@ -362,7 +301,7 @@ MrtOutput PSMain(VertexOutput input) {
 		float2 prevUv = input.prevStableClip.xy / max(input.prevStableClip.w, 1.0e-6f) * float2(0.5f, -0.5f) + 0.5f;
 		MrtOutput o;
 		o.color = color;
-		o.normalRoughness = float4(normal * 0.5f + 0.5f, 1.0f);
+		o.normalRoughness = float4(normal * 0.5f + 0.5f, (flags & 0x4000u) != 0u ? -1.0f : 1.0f);
 		o.albedoMetallic = float4(saturate(color.rgb), 0.0f);
 		o.motion = prevUv - currUv;
 		return o;
@@ -398,7 +337,9 @@ MrtOutput PSMain(VertexOutput input) {
 		if (normalMapIndex != 0u) normal = perturbNormal(uvFlip, uvDx, uvDy, worldDx, worldDy,
 		normal, packedNormalScale());
 		float effRoughness = max(roughness, 0.04f);
-		float3 color = shadePbr(input, base, effRoughness, metalness, emission, normal);
+		float3 color = emission;
+		if ((flags & 0x4000u) == 0u) {
+		color = shadePbr(input, base, effRoughness, metalness, emission, normal);
 		float clearcoat = saturate(extendedParams.y);
 		if (clearcoat > 0.0f) {
 		float ior = max(extendedParams.w, 1.0f);
@@ -412,6 +353,7 @@ MrtOutput PSMain(VertexOutput input) {
 		sampleEnvironmentDirection(flags >> 16u, coatRefl,
 		clamp(coatRoughness * 4.0f, 0.0f, 4.0f));
 		color += clearcoat * coat * (0.35f + 0.65f * (1.0f - coatRoughness)) * coatEnv;
+		}
 		}
 		float2 currUv = input.stableClip.xy / max(input.stableClip.w, 1.0e-6f) * float2(0.5f, -0.5f) + 0.5f;
 		float2 prevUv = input.prevStableClip.xy / max(input.prevStableClip.w, 1.0e-6f) * float2(0.5f, -0.5f) + 0.5f;

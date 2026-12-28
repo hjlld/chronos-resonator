@@ -128,7 +128,23 @@ export class PostPassBase {
 	_ensureOutput( width, height ) {
 
 		if ( this._output && this._width === width && this._height === height ) return this._output;
-		if ( this._output?.handle ) this.device.destroy( this._output );
+		if ( this._output?.handle ) {
+
+			if ( Array.isArray( this.renderer?._retiredTargets ) ) {
+
+				this.renderer._retiredTargets.push( {
+					resource: this._output,
+					afterFrame: ( this.renderer.info?.render?.frame ?? 0 ) + 2,
+				} );
+
+			} else {
+
+				this.device.destroy( this._output );
+
+			}
+
+		}
+
 		this._output = this.device.createTexture( { width, height, format: 'rgba16float',
 			usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.STORAGE | TextureUsage.SAMPLED,
 			bindless: true, label: `${this.name} output` } );

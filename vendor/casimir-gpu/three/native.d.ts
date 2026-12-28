@@ -29,6 +29,17 @@ declare module './r187-types/index.js' {
   }
 }
 
+declare module './r187-types/src/materials/nodes/NodeMaterial.js' {
+  interface NodeMaterialNodeProperties {
+    /** Opts an opaque PBR TSL NodeMaterial into 4-RT MRT Split-Lighting deferred global illumination when active. */
+    splitLighting?: boolean;
+  }
+  interface NodeMaterial {
+    /** Opts an opaque PBR TSL NodeMaterial into 4-RT MRT Split-Lighting deferred global illumination when active. */
+    splitLighting?: boolean;
+  }
+}
+
 
 /** JSON object used by extensible metadata, loader data, and automation payloads. */
 export type JsonObject = { [key: string]: JsonValue };

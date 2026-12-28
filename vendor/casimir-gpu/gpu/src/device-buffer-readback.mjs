@@ -11,6 +11,8 @@ export function installBufferReadbackBindings( device, context ) {
 			const maxAttempts = Math.max( 1, Math.trunc( Number( options.maxAttempts ) || 180 ) );
 			const intervalMs = Math.max( 0, Number( options.intervalMs ) || 16 );
 			let previousGeneration = device._presentGeneration;
+			const activeRenderLoop = previousGeneration > 0;
+			const fallbackIdleThreshold = activeRenderLoop ? 8 : 2;
 			let idlePolls = 0;
 			for ( let attempt = 0; attempt < maxAttempts; attempt ++ ) {
 
@@ -44,7 +46,7 @@ export function installBufferReadbackBindings( device, context ) {
 
 				}
 
-				if ( idlePolls >= 2 ) {
+				if ( idlePolls >= fallbackIdleThreshold ) {
 
 					const entry = options.frameTask;
 					if ( entry && ! entry.consumed && ! entry.cancelled ) {
@@ -85,13 +87,33 @@ export function installBufferReadbackBindings( device, context ) {
 
 			}
 
-			const frameTask = device._enqueueFrameTask( ( frameEncoder ) =>
-				frameEncoder.readbackBuffer( nativeBuffer, {
-					offsetBytes: nativeOffset, dataBytes: nativeSize, requestId,
-				} ) );
-			return device._waitBufferReadbackAsync( requestId, nativeSize, {
-				...options, frameTask,
-			} );
+			// Serialize IPC buffer readbacks per device so concurrent callers
+			// (e.g. streaming feedback + stats telemetry) never overwrite the
+			// single native readback result slot or drop a requestId.
+			const prev = device._readbackChain || Promise.resolve();
+			const run = async () => {
+
+				const frameTask = device._enqueueFrameTask( ( frameEncoder ) =>
+					frameEncoder.readbackBuffer( nativeBuffer, {
+						offsetBytes: nativeOffset, dataBytes: nativeSize, requestId,
+					} ) );
+				try {
+
+					return await device._waitBufferReadbackAsync( requestId, nativeSize, {
+						...options, frameTask,
+					} );
+
+				} finally {
+
+					frameTask.cancelled = true;
+
+				}
+
+			};
+
+			const next = prev.then( run, run );
+			device._readbackChain = next.catch( () => {} );
+			return next;
 
 		}
 

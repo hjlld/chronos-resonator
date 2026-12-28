@@ -18,20 +18,17 @@ float DILuminance(float3 value) {
 }
 float3 EvaluateDirectLight(RTSurface surface, LightData light,
 		float3 viewDirection, out float targetPdf) {
-		float3 toLight = light.directionIntensity.xyz;
-		float attenuation = 1.0f;
-		if (light.colorType.w > 0.5f) {
-		float3 delta = light.positionRange.xyz - surface.position;
-		float d2 = max(dot(delta, delta), 1.0e-4f);
-		toLight = delta * rsqrt(d2);
-		attenuation = 1.0f / (1.0f + d2);
-		}
-		float3 L = normalize(toLight);
-		float NoL = saturate(dot(surface.normal, L));
-		float diffuse = (1.0f - saturate(surface.metalness)) / 3.14159265f;
-		float3 rgb = surface.baseColor * diffuse *
-		light.colorType.rgb * light.directionIntensity.w *
-		attenuation * NoL;
+		float3 L;
+		float maxDist;
+		float attenuation = casimirEvaluateLightAttenuation(light, surface.position, L, maxDist);
+		float roughness = clamp(surface.roughness, 0.04f, 1.0f);
+		float metalness = saturate(surface.metalness);
+		float3 f0 = lerp(float3(0.04f, 0.04f, 0.04f), surface.baseColor, metalness);
+		float noV = max(dot(surface.normal, viewDirection), 1.0e-4f);
+		float3 fssEss, fmsEms, directMsScale;
+		casimirEvaluateMultiScatterBrdf(f0, roughness, noV, fssEss, fmsEms, directMsScale);
+		float3 rgb = casimirEvaluateDirectBrdf(surface.baseColor, roughness, metalness,
+			f0, directMsScale, surface.normal, viewDirection, L, light.colorType.rgb, attenuation);
 		if (any(isnan(rgb)) || any(isinf(rgb))) rgb = 0.0f;
 		targetPdf = max(DILuminance(rgb), 0.0f);
 		return rgb;
@@ -84,17 +81,20 @@ bool DIConsistent(uint2 pixel, uint2 otherPixel, float centerDepth,
 		uint lightCount = g3.x;
 		uint seed = id.x + id.y * g2.z + g3.w * 747796405u;
 		DIReservoir reservoir = (DIReservoir)0;
-		if (centerDepth < 0.999999f && lightCount > 0u) {
+		uint excludedPlusOne = asuint(jitter.z) >> 16u;
+		uint activeLightCount = (excludedPlusOne > 0u && lightCount > 1u) ? (lightCount - 1u) : lightCount;
+		if (centerDepth < 0.999999f && surface.alpha > 0.0f && lightCount > 0u && !(excludedPlusOne == 1u && lightCount == 1u)) {
 		float3 viewDirection = normalize(cameraPosition.xyz - surface.position);
 		float targetPdf = 0.0f;
-		uint candidates = min(8u, lightCount);
+		uint candidates = min(8u, activeLightCount);
 		for (uint i = 0u; i < candidates; ++i) {
-		uint lightIndex = min((uint)(RTUnit(seed + i * 97u) *
-			float(lightCount)), lightCount - 1u);
+		uint rawPick = min((uint)(RTUnit(seed + i * 97u) * float(activeLightCount)), activeLightCount - 1u);
+		uint lightIndex = (excludedPlusOne > 0u && rawPick >= (excludedPlusOne - 1u)) ? (rawPick + 1u) : rawPick;
+		lightIndex = min(lightIndex, lightCount - 1u);
 		float candidatePdf;
 		float3 contribution = EvaluateDirectLight(surface, lights[lightIndex],
 			viewDirection, candidatePdf);
-		float weight = candidatePdf * float(lightCount);
+		float weight = candidatePdf * float(activeLightCount);
 		float total = reservoir.weightSum + weight;
 		if (RTUnit(seed + i * 193u + 7u) * max(total, 1.0e-6f) < weight) {
 			reservoir.lightIndex = lightIndex;
@@ -111,7 +111,7 @@ bool DIConsistent(uint2 pixel, uint2 otherPixel, float centerDepth,
 				0, int2(size) - 1);
 			if (DIConsistent(id.xy, (uint2)pixel, centerDepth, surface.normal)) {
 			DIReservoir old = previous[pixel.y * (int)size.x + pixel.x];
-			if (old.lightIndex < lightCount) {
+			if (old.lightIndex < lightCount && (excludedPlusOne == 0u || old.lightIndex != (excludedPlusOne - 1u))) {
 				MergeDI(reservoir, old, surface, lights, viewDirection, 20u,
 					seed + 9001u);
 			}
@@ -125,7 +125,7 @@ bool DIConsistent(uint2 pixel, uint2 otherPixel, float centerDepth,
 			int2 pixel = clamp(int2(id.xy) + offset, 0, int2(size) - 1);
 			if (DIConsistent(id.xy, (uint2)pixel, centerDepth, surface.normal)) {
 			DIReservoir old = previous[pixel.y * (int)size.x + pixel.x];
-			if (old.lightIndex < lightCount) {
+			if (old.lightIndex < lightCount && (excludedPlusOne == 0u || old.lightIndex != (excludedPlusOne - 1u))) {
 				MergeDI(reservoir, old, surface, lights, viewDirection, 10u,
 					seed + 9100u + j);
 			}

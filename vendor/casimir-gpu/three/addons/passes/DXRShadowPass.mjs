@@ -74,12 +74,12 @@ class ShadowPass extends RTPassBase {
 			this.height = height;
 			if ( ! this.output?.handle ) {
 
-				this._output?.handle && this._device.destroy( this._output );
+				this._retireResource( this._output );
 				this._output = null;
 
 			}
 
-			this._history?.handle && this._device.destroy( this._history );
+			this._retireResource( this._history );
 			this._history = null;
 			this._historyValid = false;
 			this.outputResource = null;

@@ -1,6 +1,6 @@
 {
   "name": "@casimir-gpu/jolt-physics",
-  "version": "0.20261222.0",
+  "version": "0.20261226.0",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "index.mjs",

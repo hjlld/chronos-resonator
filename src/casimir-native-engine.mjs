@@ -744,8 +744,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 
 		dxrHybridPass = createChronosDXRHybridPass( THREE, {
 			id: 'DXRHybridLighting',
-			maxRoughness: 0.36,
-			giEnabled: false,
+			maxRoughness: 0.56,
+			giEnabled: true,
 			envTexture: textures.foundryEnv,
 		} );
 		syncDxrRegime( LIGHTING_REGIMES.twilight );
@@ -1025,7 +1025,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 	let activeRegime = 'twilight';
 	let renderMode = 'hybrid';
 	let dxrEnabled = dxrSupported;
-	let giEnabled = false;
+	let giEnabled = true;
 	let shaftDensity = 0.48;
 	let floorWetness = 0.15;
 	let filmThickness = 520;
@@ -1451,8 +1451,8 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 				} else if ( dxrEnabled ) {
 
 					giText = giEnabled
-						? `Fused DXR Refl/Shadow/AO + GI (${dxrHybridPass.sampleCount}x TAA)`
-						: 'Selective DXR Floor/Metal Refl + Skylight Shadow';
+						? `VNDF DXR + SHaRC Multi-Bounce GI + BentN (${dxrHybridPass.sampleCount}x TAA)`
+						: 'VNDF DXR Floor/Metal Refl + Skylight Shadow + BentN';
 
 				}
 
@@ -1665,7 +1665,7 @@ export async function createCasimirNativeEngine( { canvas, rawTextures, onBootPr
 			palette.basaltFloor.roughness = r;
 			if ( dxrHybridPass ) {
 
-				dxrHybridPass.maxRoughness = Math.max( 0.26, r + 0.14 );
+				dxrHybridPass.maxRoughness = Math.max( 0.56, r + 0.24 );
 				dxrHybridPass.resetHistory();
 
 			}

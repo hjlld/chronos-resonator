@@ -295,6 +295,7 @@ export class EnvironmentMapCache {
 	ensure( texture ) {
 
 		if ( this._disposed || texture?.isTexture !== true ) return null;
+		if ( texture.gpuEnvironmentResource?.handle ) return texture.gpuEnvironmentResource;
 		const version = texture.version ?? 0, cached = this._maps.get( texture );
 		if ( cached?.version === version ) return cached.resource;
 		if ( cached?.resource ) this.device.destroy( cached.resource );

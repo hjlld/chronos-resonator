@@ -16,207 +16,9 @@
 import {
 	BarrierKind, BarrierResourceKind, BlendMode, BufferUsage, GpuTextureFormat, ResourceState, TextureUsage, VertexFormat,
 } from '@casimir-gpu/gpu';
-/**
- * Shared HLSL for ray generation, material lookup, and surface evaluation.
- * @type {string}
- */
-const RAY_TRACING_COMMON_HLSL = `
-struct RTSceneRecord {
-  uint vertexSrv, indexSrv, vertexStride, indexOffsetBytes;
-  uint vertexBase, positionOffset, normalSrv, normalBase;
-  uint normalStride, uvSrv, uvBase, uvStride;
-  uint packed, opaque, instanceMask, castShadow;
-  uint baseMapIndex, emissiveMapIndex, alphaMapIndex, materialFlags;
-  float4 baseColor;
-  float4 emissiveOpacity;
-  float4 surface;
-  uint world[12];
-  uint previousWorld[12];
-  float motionScale;
-  uint vertexStructStride, normalStructStride, uvStructStride;
-};
-struct RTPackedVertex {
-  float4 position;
-  float4 normal;
-  float4 uv;
-};
-float3 RTReadFloat3(uint srv, uint structureStride, uint byteOffset) {
-  if (structureStride == 12u) {
-    StructuredBuffer<float3> values =
-        ResourceDescriptorHeap[NonUniformResourceIndex(srv)];
-    return values[byteOffset / 12u];
-  }
-  if (structureStride == 16u) {
-    StructuredBuffer<float4> values =
-        ResourceDescriptorHeap[NonUniformResourceIndex(srv)];
-    return values[byteOffset / 16u].xyz;
-  }
-  ByteAddressBuffer bytes =
-      ResourceDescriptorHeap[NonUniformResourceIndex(srv)];
-  return float3(asfloat(bytes.Load(byteOffset)),
-      asfloat(bytes.Load(byteOffset + 4u)),
-      asfloat(bytes.Load(byteOffset + 8u)));
-}
-float2 RTReadFloat2(uint srv, uint structureStride, uint byteOffset) {
-  if (structureStride == 8u) {
-    StructuredBuffer<float2> values =
-        ResourceDescriptorHeap[NonUniformResourceIndex(srv)];
-    return values[byteOffset / 8u];
-  }
-  if (structureStride == 16u) {
-    StructuredBuffer<float4> values =
-        ResourceDescriptorHeap[NonUniformResourceIndex(srv)];
-    return values[byteOffset / 16u].xy;
-  }
-  ByteAddressBuffer bytes =
-      ResourceDescriptorHeap[NonUniformResourceIndex(srv)];
-  return float2(asfloat(bytes.Load(byteOffset)),
-      asfloat(bytes.Load(byteOffset + 4u)));
-}
-float3 RTTransformPoint(const uint matrixRows[12], float3 value) {
-  return float3(
-      dot(float3(asfloat(matrixRows[0]), asfloat(matrixRows[1]),
-          asfloat(matrixRows[2])), value) + asfloat(matrixRows[3]),
-      dot(float3(asfloat(matrixRows[4]), asfloat(matrixRows[5]),
-          asfloat(matrixRows[6])), value) + asfloat(matrixRows[7]),
-      dot(float3(asfloat(matrixRows[8]), asfloat(matrixRows[9]),
-          asfloat(matrixRows[10])), value) + asfloat(matrixRows[11]));
-}
-float3 RTTransformNormal(const uint matrixRows[12], float3 value) {
-  float3 row0 = float3(asfloat(matrixRows[0]), asfloat(matrixRows[1]),
-      asfloat(matrixRows[2]));
-  float3 row1 = float3(asfloat(matrixRows[4]), asfloat(matrixRows[5]),
-      asfloat(matrixRows[6]));
-  float3 row2 = float3(asfloat(matrixRows[8]), asfloat(matrixRows[9]),
-      asfloat(matrixRows[10]));
-  return normalize(float3(
-      dot(cross(row1, row2), value),
-      dot(cross(row2, row0), value),
-      dot(cross(row0, row1), value)));
-}
-RTSurface RTEvaluateSurface(
-    StructuredBuffer<RTSceneRecord> table, uint instanceId,
-    uint primitiveIndex, float2 bary) {
-  RTSurface outSurface = (RTSurface)0;
-  outSurface.alphaTest = 2.0f;
-  RTSceneRecord rec = table[instanceId];
-  if (rec.indexSrv == 0u || rec.vertexSrv == 0u ||
-      rec.vertexStride < 12u) return outSurface;
-  uint i0, i1, i2;
-  if (rec.packed != 0u) {
-    StructuredBuffer<uint> indices =
-        ResourceDescriptorHeap[NonUniformResourceIndex(rec.indexSrv)];
-    uint at = (rec.indexOffsetBytes >> 2u) + primitiveIndex * 3u;
-    i0 = indices[at]; i1 = indices[at + 1u]; i2 = indices[at + 2u];
-  } else {
-    ByteAddressBuffer indices =
-        ResourceDescriptorHeap[NonUniformResourceIndex(rec.indexSrv)];
-    uint at = rec.indexOffsetBytes + primitiveIndex * 12u;
-    i0 = indices.Load(at); i1 = indices.Load(at + 4u);
-    i2 = indices.Load(at + 8u);
-  }
-  float3 weights = float3(1.0f - bary.x - bary.y, bary.x, bary.y);
-  uint ids[3] = {i0, i1, i2};
-  float3 localPosition = float3(0.0f, 0.0f, 0.0f);
-  float3 localNormal = float3(0.0f, 0.0f, 0.0f);
-  float2 uv = float2(0.0f, 0.0f);
-  if (rec.packed != 0u) {
-    StructuredBuffer<RTPackedVertex> vertices =
-        ResourceDescriptorHeap[NonUniformResourceIndex(rec.vertexSrv)];
-    [unroll] for (uint i = 0u; i < 3u; ++i) {
-      RTPackedVertex vertex = vertices[ids[i]];
-      localPosition += weights[i] * vertex.position.xyz;
-      localNormal += weights[i] * vertex.normal.xyz;
-      uv += weights[i] * vertex.uv.xy;
-    }
-  } else {
-    float3 positions[3];
-    [unroll] for (uint j = 0u; j < 3u; ++j) {
-      uint vertexByte = rec.vertexBase + ids[j] * rec.vertexStride;
-      positions[j] = RTReadFloat3(
-          rec.vertexSrv, rec.vertexStructStride,
-          vertexByte + rec.positionOffset);
-      localPosition += weights[j] * positions[j];
-      if (rec.normalSrv != 0u) localNormal += weights[j] * RTReadFloat3(
-          rec.normalSrv, rec.normalStructStride,
-          rec.normalBase + ids[j] * rec.normalStride);
-      if (rec.uvSrv != 0u) uv += weights[j] * RTReadFloat2(
-          rec.uvSrv, rec.uvStructStride,
-          rec.uvBase + ids[j] * rec.uvStride);
-    }
-    if (rec.normalSrv == 0u) {
-      float3 face = cross(positions[1] - positions[0],
-          positions[2] - positions[0]);
-      localNormal = dot(face, face) > 1.0e-12f ?
-          normalize(face) : float3(0.0f, 0.0f, 1.0f);
-    }
-  }
-  float3 worldNormal = RTTransformNormal(rec.world, localNormal);
-  if (any(isnan(worldNormal)) || any(isinf(worldNormal))) {
-    worldNormal = float3(0.0f, 1.0f, 0.0f);
-  }
-  float4 baseColor = rec.baseColor;
-  float2 wrappedUv = frac(uv);
-  if (rec.baseMapIndex != 0u) {
-    Texture2D<float4> tex = ResourceDescriptorHeap[
-        NonUniformResourceIndex(rec.baseMapIndex)];
-    uint width, height;
-    tex.GetDimensions(width, height);
-    baseColor *= tex.Load(int3(clamp(int2(wrappedUv * float2(width, height)),
-        0, int2(width - 1u, height - 1u)), 0));
-  }
-  float4 emission = float4(rec.emissiveOpacity.rgb, 1.0f);
-  if (rec.emissiveMapIndex != 0u) {
-    Texture2D<float4> map = ResourceDescriptorHeap[
-        NonUniformResourceIndex(rec.emissiveMapIndex)];
-    uint ew, eh;
-    map.GetDimensions(ew, eh);
-    emission.rgb *= map.Load(int3(clamp(int2(wrappedUv * float2(ew, eh)),
-        0, int2(ew - 1u, eh - 1u)), 0)).rgb;
-  }
-  outSurface.position = RTTransformPoint(rec.world, localPosition);
-  outSurface.previousPosition =
-      RTTransformPoint(rec.previousWorld, localPosition);
-  outSurface.normal = worldNormal;
-  outSurface.uv = uv;
-  outSurface.baseColor = baseColor.rgb;
-  outSurface.alpha = baseColor.a;
-  outSurface.emission = emission.rgb;
-  outSurface.roughness = rec.surface.x;
-  outSurface.metalness = rec.surface.y;
-  outSurface.alphaTest = rec.surface.z;
-  outSurface.instanceId = instanceId;
-  return outSurface;
-}
-bool RTAcceptHit(StructuredBuffer<RTSceneRecord> table, uint instanceId,
-                 uint primitiveIndex, float2 bary) {
-  RTSurface surface = RTEvaluateSurface(table, instanceId, primitiveIndex, bary);
-  return surface.alpha >= surface.alphaTest;
-}
-`;
-
-/**
- * HLSL surface record shared by ray-tracing passes.
- * @type {string}
- */
-const RT_SURFACE_STRUCT = `
-struct RTSurface {
-  float3 position;
-  uint instanceId;
-  float3 normal;
-  float alpha;
-  float2 uv;
-  float2 pad;
-  float3 baseColor;
-  float roughness;
-  float3 emission;
-  float metalness;
-  float alphaTest;
-  float pad2;
-  float3 previousPosition;
-  float pad3;
-};
-`;
+import { ScreenSpaceBentNormalPass } from '@casimir-gpu/three/addons/passes/ScreenSpaceBentNormalPass.mjs';
+import { WorldRadianceCache } from '@casimir-gpu/three/addons/passes/WorldRadianceCache.mjs';
+import { RAY_TRACING_COMMON_HLSL, RT_SURFACE_STRUCT } from '../vendor/casimir-gpu/three/src/raytracing/RayTracingCommonHlsl.mjs';
 import { CORE_CENTER } from './scene-spec.mjs?v=3.0.12';
 
 const _f32Scratch = new Float32Array( 1 );
@@ -268,6 +70,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 `;
 
 const CHRONOS_DXR_TRACE_HLSL = `
+#define CASIMIR_RT_WRAP_SAMPLER_DECLARED 1
 SamplerState CasimirLinearWrapSampler : register( s0 );
 SamplerState CasimirLinearClampSampler : register( s1 );
 cbuffer TraceParams : register( b0 ) {
@@ -287,9 +90,110 @@ cbuffer TraceParams : register( b0 ) {
 	float4 prevVpCol1;
 	float4 prevVpCol2;
 	float4 prevVpCol3;
+	uint4 u4; // x: sharcKeysUav, y: sharcAccumUav, z: sharcResolvedSrv, w: halfHitUav
+	float4 sharcAndCone; // x: sharcBaseCell, y: pixelSpreadAngle, z: unused, w: unused
 };
 ${RT_SURFACE_STRUCT}
 ${RAY_TRACING_COMMON_HLSL}
+
+static const uint CHRONOS_SHARC_BUCKETS = 65536u;
+static const uint CHRONOS_SHARC_WAYS = 4u;
+static const float CHRONOS_SHARC_FIXED = 1024.0f;
+
+uint ChronosMix32( uint x ) {
+	x ^= x >> 16u;
+	x *= 0x7feb352du;
+	x ^= x >> 15u;
+	x *= 0x846ca68bu;
+	x ^= x >> 16u;
+	return x;
+}
+
+uint ChronosQuantizeNormal( float3 n ) {
+	float2 p = n.xy / max( abs( n.x ) + abs( n.y ) + abs( n.z ), 1.0e-5f );
+	if ( n.z < 0.0f ) {
+		p = ( 1.0f - abs( p.yx ) ) * float2( p.x >= 0.0f ? 1.0f : -1.0f, p.y >= 0.0f ? 1.0f : -1.0f );
+	}
+	uint qx = min( uint( saturate( p.x * 0.5f + 0.5f ) * 8.0f ), 7u );
+	uint qy = min( uint( saturate( p.y * 0.5f + 0.5f ) * 8.0f ), 7u );
+	return ( qy << 3u ) | qx;
+}
+
+void ChronosSharcHash( float3 worldPos, float3 worldNormal, float3 camPos, float baseCell, out uint bucketBase, out uint fingerprint ) {
+	float dist = length( worldPos - camPos );
+	uint cascade = min( uint( max( floor( log2( max( dist / max( baseCell * 4.0f, 0.05f ), 1.0f ) ) ), 0.0f ) ), 3u );
+	float cellSize = max( baseCell, 0.05f ) * float( 1u << cascade );
+	int3 grid = int3( floor( worldPos / cellSize ) );
+	uint nCode = ChronosQuantizeNormal( worldNormal );
+
+	uint h1 = ChronosMix32( uint( grid.x ) * 73856093u ^ uint( grid.y ) * 19349663u ^ uint( grid.z ) * 83492791u );
+	h1 = ChronosMix32( h1 ^ ( cascade * 0x9e3779b9u ) ^ ( nCode * 0x85ebca6bu ) );
+
+	uint h2 = ChronosMix32( uint( grid.x + 131 ) * 2654435761u ^ uint( grid.y - 97 ) * 2246822519u ^ uint( grid.z + 53 ) * 3266489917u );
+	h2 = ChronosMix32( h2 ^ ( ( cascade + 1u ) * 374761393u ) ^ ( nCode * 668265263u ) );
+
+	bucketBase = ( h1 & ( CHRONOS_SHARC_BUCKETS - 1u ) ) * CHRONOS_SHARC_WAYS;
+	fingerprint = max( h2, 1u );
+}
+
+float3 ChronosSharcQuery( float3 worldPos, float3 worldNormal, float3 camPos ) {
+	float baseCell = sharcAndCone.x;
+	if ( baseCell <= 0.0f || u4.x == 0u || u4.z == 0u ) return float3( 0.0f, 0.0f, 0.0f );
+	uint bucketBase, fingerprint;
+	ChronosSharcHash( worldPos, worldNormal, camPos, baseCell, bucketBase, fingerprint );
+	RWStructuredBuffer<uint> keys = ResourceDescriptorHeap[ NonUniformResourceIndex( u4.x ) ];
+	StructuredBuffer<float4> resolved = ResourceDescriptorHeap[ NonUniformResourceIndex( u4.z ) ];
+	[unroll]
+	for ( uint way = 0u; way < CHRONOS_SHARC_WAYS; ++way ) {
+		uint slot = bucketBase + way;
+		uint storedKey = keys[ slot ];
+		if ( storedKey == fingerprint ) {
+			float4 entry = resolved[ slot ];
+			return entry.w > 0.0f ? max( entry.rgb, 0.0f ) : float3( 0.0f, 0.0f, 0.0f );
+		}
+		if ( storedKey == 0u ) break;
+	}
+	return float3( 0.0f, 0.0f, 0.0f );
+}
+
+void ChronosSharcDeposit( float3 worldPos, float3 worldNormal, float3 camPos, float3 radiance ) {
+	float baseCell = sharcAndCone.x;
+	if ( baseCell <= 0.0f || u4.x == 0u || u4.y == 0u ) return;
+	if ( any( isnan( radiance ) ) || any( isinf( radiance ) ) ) return;
+	uint bucketBase, fingerprint;
+	ChronosSharcHash( worldPos, worldNormal, camPos, baseCell, bucketBase, fingerprint );
+	RWStructuredBuffer<uint> keys = ResourceDescriptorHeap[ NonUniformResourceIndex( u4.x ) ];
+	RWStructuredBuffer<uint> accum = ResourceDescriptorHeap[ NonUniformResourceIndex( u4.y ) ];
+	uint3 fixedRgb = uint3( round( clamp( radiance, 0.0f, 16.0f ) * CHRONOS_SHARC_FIXED ) );
+	[unroll]
+	for ( uint way = 0u; way < CHRONOS_SHARC_WAYS; ++way ) {
+		uint slot = bucketBase + way;
+		uint prev = 0u;
+		InterlockedCompareExchange( keys[ slot ], 0u, fingerprint, prev );
+		if ( prev == 0u || prev == fingerprint ) {
+			uint baseIdx = slot * 4u;
+			if ( fixedRgb.x > 0u ) InterlockedAdd( accum[ baseIdx + 0u ], fixedRgb.x );
+			if ( fixedRgb.y > 0u ) InterlockedAdd( accum[ baseIdx + 1u ], fixedRgb.y );
+			if ( fixedRgb.z > 0u ) InterlockedAdd( accum[ baseIdx + 2u ], fixedRgb.z );
+			InterlockedAdd( accum[ baseIdx + 3u ], 1u );
+			break;
+		}
+	}
+}
+
+// Heitz 2018 / Dupuy & Benyoub 2023 Spherical-Cap GGX VNDF microfacet normal sampling
+float3 ChronosSampleGgxVndf( float3 V, float3 N, float3 T, float3 B, float roughness, float2 u ) {
+	float alpha = max( roughness * roughness, 0.002f );
+	float3 vLocal = float3( dot( V, T ), dot( V, B ), max( dot( V, N ), 1.0e-4f ) );
+	float3 vStd = normalize( float3( alpha * vLocal.x, alpha * vLocal.y, vLocal.z ) );
+	float phi = 6.2831853f * u.x;
+	float z = mad( 1.0f - u.y, 1.0f + vStd.z, -vStd.z );
+	float sinTheta = sqrt( saturate( 1.0f - z * z ) );
+	float3 cap = float3( sinTheta * cos( phi ), sinTheta * sin( phi ), z );
+	float3 hStd = cap + vStd;
+	float3 hLocal = normalize( float3( alpha * hStd.x, alpha * hStd.y, max( hStd.z, 0.0f ) ) );
+	return normalize( T * hLocal.x + B * hLocal.y + N * hLocal.z );
+}
 
 float Ign2D( float2 px, uint frameMod ) {
 	float2 p = px + float( frameMod ) * float2( 5.588238f, 3.381966f );
@@ -303,12 +207,13 @@ float3 ReconstructWorld( float depth, float2 uv ) {
 	return w.xyz / max( abs( w.w ), 1.0e-6f );
 }
 
-float3 SampleFoundryEnv( uint envSrv, float3 dir, float envInt ) {
+float3 SampleFoundryEnv( uint envSrv, float3 dir, float envInt, float roughness ) {
 	float3 d = normalize( dir );
+	float mip = saturate( roughness ) * 5.0f;
 	if ( envSrv != 0u ) {
 		if ( ( u2.z & 8u ) != 0u ) {
 			TextureCube<float4> envCube = ResourceDescriptorHeap[ envSrv ];
-			return envCube.SampleLevel( CasimirLinearWrapSampler, d, 0.0f ).rgb * envInt;
+			return envCube.SampleLevel( CasimirLinearWrapSampler, d, mip ).rgb * envInt;
 		}
 		Texture2D<float4> envTex = ResourceDescriptorHeap[ envSrv ];
 		float u = frac( atan2( d.z, d.x ) * 0.15915494f + 0.5f );
@@ -327,7 +232,7 @@ bool TraceOccluded( RaytracingAccelerationStructure tlas, float3 orig, float3 di
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
-float3 ShadeHitPoint( RTSurface s, float3 sunDir, float sunInt, float3 corePos, float coreInt, float3 forgePos, float forgeInt, uint envSrv, float envInt ) {
+float3 ShadeHitPoint( RTSurface s, float3 sunDir, float sunInt, float3 corePos, float coreInt, float3 forgePos, float forgeInt, uint envSrv, float envInt, float3 camPos, bool useSharc ) {
 	float3 col = s.emission;
 	float3 albedo = s.baseColor * ( 1.0f - s.metalness * 0.55f );
 	float roofVis = 1.0f;
@@ -342,8 +247,16 @@ float3 ShadeHitPoint( RTSurface s, float3 sunDir, float sunInt, float3 corePos, 
 	float3 toForge = forgePos - s.position;
 	float d2Forge = max( dot( toForge, toForge ), 0.12f );
 	col += albedo * ( saturate( dot( s.normal, toForge * rsqrt( d2Forge ) ) ) * ( forgeInt / d2Forge ) * 0.32f ) * float3( 1.0f, 0.46f, 0.14f );
-	col += s.baseColor * min( SampleFoundryEnv( envSrv, s.normal, envInt ), 0.45f ) * 0.14f;
-	return min( max( col, 0.0f ), 14.0f );
+	col += s.baseColor * min( SampleFoundryEnv( envSrv, s.normal, envInt, 0.85f ), 0.45f ) * 0.14f;
+
+	float3 directClamped = min( max( col, 0.0f ), 14.0f );
+	if ( useSharc ) {
+		float3 cachedMultiBounce = ChronosSharcQuery( s.position, s.normal, camPos );
+		float3 multiBounceTerm = albedo * min( cachedMultiBounce, 4.0f ) * 0.38f;
+		ChronosSharcDeposit( s.position, s.normal, camPos, directClamped + multiBounceTerm );
+		return min( directClamped + multiBounceTerm, 14.0f );
+	}
+	return directClamped;
 }
 
 [numthreads( 8, 8, 1 )]
@@ -358,19 +271,26 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	int2 gPx = clamp( int2( uv * float2( fullW, fullH ) ), int2( 0, 0 ), int2( int( fullW ) - 1, int( fullH ) - 1 ) );
 
 	float depth = depthTex.Load( int3( gPx, 0 ) );
-	if ( depth >= 0.99999f ) {
+	Texture2D<float4> nrTex = ResourceDescriptorHeap[ u0.w ];
+	float4 nr = nrTex.Load( int3( gPx, 0 ) );
+	if ( depth >= 0.99999f || nr.a < 0.0f ) {
 		outTex[ id.xy ] = float4( 0.0f, 0.0f, 0.0f, 1.0f );
+		if ( u4.w != 0u ) {
+			RWTexture2D<float> hitOut = ResourceDescriptorHeap[ u4.w ];
+			hitOut[ id.xy ] = 64.0f;
+		}
 		return;
 	}
 
-	Texture2D<float4> nrTex = ResourceDescriptorHeap[ u0.w ];
-	float4 nr = nrTex.Load( int3( gPx, 0 ) );
 	float3 normal = normalize( nr.xyz * 2.0f - 1.0f );
 	float roughness = saturate( nr.a );
 
 	float3 worldPos = ReconstructWorld( depth, uv );
-	float3 viewDir = normalize( camPosAndEnv.xyz - worldPos );
+	float3 toCam = camPosAndEnv.xyz - worldPos;
+	float camDist = max( length( toCam ), 1.0e-4f );
+	float3 viewDir = toCam / camDist;
 	float3 rayOrigin = worldPos + normal * 0.012f;
+	float pixelSpread = max( sharcAndCone.y, 0.0012f );
 
 	RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[ u0.x ];
 	StructuredBuffer<RTSceneRecord> table = ResourceDescriptorHeap[ u0.y ];
@@ -400,7 +320,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		}
 	}
 
-	// 2. Tight 0.72m Geometric Crevice Contact AO + Optional 1-Bounce Diffuse GI
+	// 2. Tight 0.72m Geometric Crevice Contact AO + Multi-Bounce SHaRC Diffuse GI
 	float phi = 6.2831853f * Ign2D( float2( id.xy ) + float2( 41.0f, 13.0f ), fMod );
 	float xi = Ign2D( float2( id.xy ) + float2( 7.0f, 53.0f ), fMod );
 	float cosR = sqrt( xi );
@@ -409,7 +329,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float aoVis = 1.0f;
 	float3 giBounce = float3( 0.0f, 0.0f, 0.0f );
 	bool doGi = ( u2.z & 2u ) != 0u;
-	float maxGiDist = doGi ? 5.8f : 0.72f;
+	float maxGiDist = doGi ? 6.4f : 0.72f;
 
 	RayDesc aoRay = { rayOrigin, 0.008f, hemiDir, maxGiDist };
 	RayQuery<RAY_FLAG_FORCE_OPAQUE> aoQ;
@@ -421,20 +341,29 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 			aoVis = saturate( hitT / 0.72f ) * 0.72f + 0.28f;
 		}
 		if ( doGi ) {
-			RTSurface giSurf = RTEvaluateSurface( table, aoQ.CommittedInstanceID(), aoQ.CommittedPrimitiveIndex(), aoQ.CommittedTriangleBarycentrics() );
+			float giCone = camDist * pixelSpread + hitT * 0.32f;
+			RTSurface giSurf = RTEvaluateSurfaceCone(
+				table, aoQ.CommittedInstanceID(), aoQ.CommittedPrimitiveIndex(),
+				aoQ.CommittedTriangleBarycentrics(), giCone, 0.5f );
 			if ( dot( giSurf.normal, hemiDir ) > 0.0f ) giSurf.normal = -giSurf.normal;
-			giBounce = ShadeHitPoint( giSurf, sunDir, sunDirAndInt.w, corePosAndInt.xyz, corePosAndInt.w, forgePosAndInt.xyz, forgePosAndInt.w, u1.y, camPosAndEnv.w ) * 0.24f;
+			float absNoD = max( abs( dot( giSurf.normal, hemiDir ) ), 0.18f );
+			giSurf = RTEvaluateSurfaceCone(
+				table, aoQ.CommittedInstanceID(), aoQ.CommittedPrimitiveIndex(),
+				aoQ.CommittedTriangleBarycentrics(), giCone, absNoD );
+			if ( dot( giSurf.normal, hemiDir ) > 0.0f ) giSurf.normal = -giSurf.normal;
+			giBounce = ShadeHitPoint(
+				giSurf, sunDir, sunDirAndInt.w, corePosAndInt.xyz, corePosAndInt.w,
+				forgePosAndInt.xyz, forgePosAndInt.w, u1.y, camPosAndEnv.w, camPosAndEnv.xyz, true ) * 0.22f;
 		}
 	}
 
-	// 3. Selective Glossy DXR Reflection ONLY on smooth metals, chrome & wet basalt floor
+	// 3. Heitz 2018 GGX VNDF Glossy DXR Reflection with Ray-Cone LOD & SHaRC Secondary Radiance
 	float maxRough = asfloat( u2.w );
 	float3 reflRadiance = giBounce;
 	float reflHitT = 28.0f;
 	bool isGlossy = roughness < maxRough;
 	if ( isGlossy ) {
-		float jitterScale = roughness * roughness * 0.26f;
-		float3 halfVec = normalize( normal + ( tang * ( r1 - 0.5f ) + bitang * ( r2 - 0.5f ) ) * jitterScale );
+		float3 halfVec = ChronosSampleGgxVndf( viewDir, normal, tang, bitang, roughness, float2( r1, r2 ) );
 		float3 reflDir = reflect( -viewDir, halfVec );
 		if ( dot( reflDir, normal ) <= 0.01f ) reflDir = reflect( -viewDir, normal );
 
@@ -444,13 +373,23 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		rQ.Proceed();
 		if ( rQ.CommittedStatus() == COMMITTED_TRIANGLE_HIT ) {
 			reflHitT = rQ.CommittedRayT();
-			RTSurface rSurf = RTEvaluateSurface( table, rQ.CommittedInstanceID(), rQ.CommittedPrimitiveIndex(), rQ.CommittedTriangleBarycentrics() );
+			float reflCone = camDist * pixelSpread + reflHitT * ( pixelSpread + 0.35f * roughness * roughness );
+			RTSurface rSurf = RTEvaluateSurfaceCone(
+				table, rQ.CommittedInstanceID(), rQ.CommittedPrimitiveIndex(),
+				rQ.CommittedTriangleBarycentrics(), reflCone, 0.35f );
 			if ( dot( rSurf.normal, reflDir ) > 0.0f ) rSurf.normal = -rSurf.normal;
-			reflRadiance += ShadeHitPoint( rSurf, sunDir, sunDirAndInt.w, corePosAndInt.xyz, corePosAndInt.w, forgePosAndInt.xyz, forgePosAndInt.w, u1.y, camPosAndEnv.w );
+			reflRadiance += ShadeHitPoint(
+				rSurf, sunDir, sunDirAndInt.w, corePosAndInt.xyz, corePosAndInt.w,
+				forgePosAndInt.xyz, forgePosAndInt.w, u1.y, camPosAndEnv.w, camPosAndEnv.xyz, doGi );
 		} else {
 			reflHitT = 40.0f;
-			reflRadiance += SampleFoundryEnv( u1.y, reflDir, camPosAndEnv.w );
+			reflRadiance += SampleFoundryEnv( u1.y, reflDir, camPosAndEnv.w, roughness );
 		}
+	}
+
+	if ( u4.w != 0u ) {
+		RWTexture2D<float> hitOut = ResourceDescriptorHeap[ u4.w ];
+		hitOut[ id.xy ] = reflHitT;
 	}
 
 	float combinedOcc = saturate( lerp( 0.50f, 1.0f, shadowVis ) * lerp( 0.38f, 1.0f, aoVis ) );
@@ -496,13 +435,11 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 				if ( all( prevReflUv > float2( 0.002f, 0.002f ) ) && all( prevReflUv < float2( 0.998f, 0.998f ) ) ) {
 					int2 prevReflPx = clamp( int2( prevReflUv * float2( u2.x, u2.y ) ), int2( 0, 0 ), int2( int( u2.x ) - 1, int( u2.y ) - 1 ) );
 					float prevReflDepth = prevDepthTex.Load( int3( prevReflPx, 0 ) );
-					// Ensure the reprojected virtual-image pixel still lies on a nearby reflecting plane
 					if ( abs( prevReflDepth - depth ) < max( 0.0012f, ( 1.0f - depth ) * 0.16f ) ) {
 						float3 prevReflRgb = prevRtTex.SampleLevel( CasimirLinearClampSampler, prevReflUv, 0.0f ).rgb;
 						if ( !any( isnan( prevReflRgb ) ) && !any( isinf( prevReflRgb ) ) ) {
 							float roughNorm = saturate( roughness / max( maxRough, 0.05f ) );
-							// Smooth mirror floors have minimal single-ray jitter and need lighter temporal weight
-							float baseSpecBlend = lerp( 0.42f, 0.72f, roughNorm );
+							float baseSpecBlend = lerp( 0.42f, 0.74f, roughNorm );
 							float specMotion = max( length( prevReflUv - uv ), motionLen );
 							float motionDecay = exp( -specMotion * 60.0f );
 							float3 diff = abs( prevReflRgb - currentSample.rgb );
@@ -532,6 +469,8 @@ cbuffer ComposeParams : register( b0 ) {
 	float4 invCol1;
 	float4 invCol2;
 	float4 invCol3;
+	uint4 u2; // x: bentAoSrv, y: contactGiShadowSrv, z: halfHitSrv, w: diffAlbedoGuideUav
+	uint4 u3; // x: specAlbedoGuideUav, y: specHitGuideUav, z: flags (bit0=hasBent, bit1=writeRrGuides), w: unused
 };
 
 float3 ReconstructWorld( float depth, float2 uv ) {
@@ -539,6 +478,25 @@ float3 ReconstructWorld( float depth, float2 uv ) {
 	float ndcY = 1.0f - uv.y * 2.0f;
 	float4 w = invCol0 * ndcX + invCol1 * ndcY + invCol2 * depth + invCol3;
 	return w.xyz / max( abs( w.w ), 1.0e-6f );
+}
+
+// Karis EnvBRDF approximation + Fdez-Aguera 2019 / Turquin Multi-Scattering GGX energy compensation
+void ChronosEvaluateMultiScatterBrdf( float3 F0, float roughness, float NoV, out float3 FssEss, out float3 FmsEms, out float Ess ) {
+	const float4 c0 = float4( -1.0f, -0.0275f, -0.572f, 0.022f );
+	const float4 c1 = float4( 1.0f, 0.0425f, 1.04f, -0.04f );
+	float4 r = roughness * c0 + c1;
+	float a004 = min( r.x * r.x, exp2( -9.28f * NoV ) ) * r.x + r.y;
+	float2 ab = float2( -1.04f, 1.04f ) * a004 + r.zw;
+	Ess = saturate( ab.x + ab.y );
+	FssEss = F0 * ab.x + ab.y;
+	float Ems = 1.0f - Ess;
+	float3 Favg = F0 + ( 1.0f - F0 ) * ( 1.0f / 21.0f );
+	FmsEms = Ems * FssEss * Favg / max( 1.0f - Favg * Ems, 1.0e-4f );
+}
+
+// Lagarde & de Rousiers 2014 physically based Specular Occlusion
+float ChronosSpecularOcclusion( float NoV, float ao, float roughness ) {
+	return saturate( pow( max( NoV + ao, 1.0e-4f ), exp2( -16.0f * roughness - 1.0f ) ) - 1.0f + ao );
 }
 
 [numthreads( 8, 8, 1 )]
@@ -552,23 +510,33 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	int2 px = int2( id.xy );
 	float4 base = baseTex.Load( int3( px, 0 ) );
 	float centerDepth = depthTex.Load( int3( px, 0 ) );
-	if ( centerDepth >= 0.99999f ) {
+	Texture2D<float4> nrTex = ResourceDescriptorHeap[ u0.w ];
+	float4 nrC = nrTex.Load( int3( px, 0 ) );
+
+	bool writeGuides = ( u3.z & 2u ) != 0u && u2.w != 0u && u3.x != 0u && u3.y != 0u;
+	if ( centerDepth >= 0.99999f || nrC.a < 0.0f ) {
 		outTex[ id.xy ] = base;
+		if ( writeGuides ) {
+			RWTexture2D<float4> diffGuide = ResourceDescriptorHeap[ u2.w ];
+			RWTexture2D<float4> specGuide = ResourceDescriptorHeap[ u3.x ];
+			RWTexture2D<float> hitGuide = ResourceDescriptorHeap[ u3.y ];
+			diffGuide[ id.xy ] = float4( 0.0f, 0.0f, 0.0f, 1.0f );
+			specGuide[ id.xy ] = float4( 0.0f, 0.0f, 0.0f, 1.0f );
+			hitGuide[ id.xy ] = 64.0f;
+		}
 		return;
 	}
 
 	Texture2D<float4> rtTex = ResourceDescriptorHeap[ u0.y ];
-	Texture2D<float4> nrTex = ResourceDescriptorHeap[ u0.w ];
 	Texture2D<float4> amTex = ResourceDescriptorHeap[ u1.x ];
 
-	float4 nrC = nrTex.Load( int3( px, 0 ) );
 	float3 nC = normalize( nrC.xyz * 2.0f - 1.0f );
 	float rough = saturate( nrC.a );
 	float4 amC = amTex.Load( int3( px, 0 ) );
 	float3 albedo = amC.rgb;
 	float metal = saturate( amC.a );
 
-	// 4-tap cross-bilateral edge-stopping upsample from half-res RT buffer
+	// 4-tap cross-bilateral edge-stopping upsample from half-res RT & hit-distance buffers
 	uint halfW = 1u, halfH = 1u;
 	rtTex.GetDimensions( halfW, halfH );
 	float2 uv = ( float2( id.xy ) + 0.5f ) / float2( u1.z, u1.w );
@@ -584,7 +552,9 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	};
 
 	float4 sumRt = float4( 0.0f, 0.0f, 0.0f, 0.0f );
+	float sumHitT = 0.0f;
 	float sumW = 0.0f;
+	bool hasHitSrv = u2.z != 0u;
 	[unroll]
 	for ( int i = 0; i < 4; i ++ ) {
 		int2 hq = clamp( hBase + offs[ i ], int2( 0, 0 ), hMax );
@@ -596,35 +566,76 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		float nd2 = nd * nd;
 		float w = bws[ i ] * ( wDepth * wDepth ) * ( nd2 * nd2 * nd2 );
 		sumRt += rtTex.Load( int3( hq, 0 ) ) * w;
+		if ( hasHitSrv ) {
+			Texture2D<float> hitHalfTex = ResourceDescriptorHeap[ u2.z ];
+			sumHitT += hitHalfTex.Load( int3( hq, 0 ) ) * w;
+		}
 		sumW += w;
 	}
 
 	float4 denoised = sumW > 1.0e-4f
 		? ( sumRt / sumW )
 		: rtTex.SampleLevel( CasimirLinearClampSampler, uv, 0.0f );
-	float occ = denoised.a;
+	float upsampledHitT = ( hasHitSrv && sumW > 1.0e-4f ) ? ( sumHitT / sumW ) : 28.0f;
+
+	// Visibility-Bitmask Bent Normal, Micro-AO, Contact GI & Micro Contact Shadow
+	float3 bentNormal = nC;
+	float visBitmaskAo = 1.0f;
+	float3 contactGi = float3( 0.0f, 0.0f, 0.0f );
+	float microContactShadow = 1.0f;
+	if ( ( u3.z & 1u ) != 0u && u2.x != 0u && u2.y != 0u ) {
+		Texture2D<float4> bentTex = ResourceDescriptorHeap[ u2.x ];
+		Texture2D<float4> contactTex = ResourceDescriptorHeap[ u2.y ];
+		float4 bentSample = bentTex.SampleLevel( CasimirLinearClampSampler, uv, 0.0f );
+		float4 contactSample = contactTex.SampleLevel( CasimirLinearClampSampler, uv, 0.0f );
+		bentNormal = normalize( bentSample.xyz * 2.0f - 1.0f );
+		visBitmaskAo = saturate( bentSample.w );
+		contactGi = max( contactSample.rgb, 0.0f );
+		microContactShadow = saturate( contactSample.w );
+	}
+
+	float occ = denoised.a * lerp( 0.58f, 1.0f, visBitmaskAo ) * lerp( 0.72f, 1.0f, microContactShadow );
 	float3 rtSignal = denoised.rgb;
 
 	float basePeak = max( base.r, max( base.g, base.b ) );
 	float occProtect = saturate( ( basePeak - 0.85f ) * 0.85f );
 	float effOcc = lerp( occ, 1.0f, occProtect );
-	float3 color = base.rgb * lerp( 0.24f, 1.0f, effOcc );
 
+	float3 worldPos = ReconstructWorld( centerDepth, uv );
+	float3 V = normalize( camPosAndMaxRough.xyz - worldPos );
+	float NoV = saturate( dot( nC, V ) );
 	float maxRough = max( camPosAndMaxRough.w, 0.05f );
+	float wetBasalt = ( 1.0f - metal ) * saturate( 1.0f - rough / max( maxRough, 0.18f ) );
+	float dielectricF0 = lerp( 0.045f, 0.085f, wetBasalt );
+	float3 F0 = lerp( float3( dielectricF0, dielectricF0, dielectricF0 ), albedo, metal );
+
+	float3 FssEss, FmsEms;
+	float Ess;
+	ChronosEvaluateMultiScatterBrdf( F0, rough, NoV, FssEss, FmsEms, Ess );
+
+	// Multi-scattering metallic energy recovery on direct/base radiance + micro contact GI
+	float3 multiScatterBoost = 1.0f + FmsEms * ( 0.45f + 0.55f * metal );
+	float3 color = base.rgb * multiScatterBoost * lerp( 0.24f, 1.0f, effOcc );
+	color += contactGi * albedo * ( 1.0f - metal ) * 0.20f;
+
 	if ( rough < maxRough ) {
-		float3 worldPos = ReconstructWorld( centerDepth, uv );
-		float3 V = normalize( camPosAndMaxRough.xyz - worldPos );
-		float NoV = saturate( dot( nC, V ) );
-		float oneMinus = 1.0f - NoV;
-		float fresnelPow = oneMinus * oneMinus * oneMinus * oneMinus * oneMinus;
-		float wetBasalt = ( 1.0f - metal ) * saturate( 1.0f - rough / max( maxRough, 0.18f ) );
-		float dielectricF0 = lerp( 0.055f, 0.085f, wetBasalt );
-		float3 F0 = lerp( float3( dielectricF0, dielectricF0, dielectricF0 ), albedo, metal );
-		float3 F = F0 + ( 1.0f - F0 ) * fresnelPow;
-		float glossWeight = saturate( 1.0f - rough / maxRough );
-		color += rtSignal * F * ( glossWeight * lerp( 0.88f, 1.04f, wetBasalt ) );
+		float3 reflVec = reflect( -V, nC );
+		float bentSteer = lerp( 0.68f, 1.0f, saturate( dot( reflVec, bentNormal ) * 0.5f + 0.5f ) );
+		float specOcc = ChronosSpecularOcclusion( NoV, lerp( 0.35f, 1.0f, effOcc ), rough ) * bentSteer;
+		float glossWeight = saturate( 1.0f - ( rough / maxRough ) * 0.72f );
+		color += rtSignal * ( FssEss + FmsEms ) * ( specOcc * glossWeight * lerp( 0.90f, 1.05f, wetBasalt ) );
 	} else {
-		color += rtSignal * albedo * ( 1.0f - metal ) * effOcc;
+		float bentDiffuse = lerp( 0.75f, 1.0f, saturate( dot( nC, bentNormal ) ) );
+		color += rtSignal * albedo * ( 1.0f - metal ) * ( 1.0f - Ess ) * effOcc * bentDiffuse;
+	}
+
+	if ( writeGuides ) {
+		RWTexture2D<float4> diffGuide = ResourceDescriptorHeap[ u2.w ];
+		RWTexture2D<float4> specGuide = ResourceDescriptorHeap[ u3.x ];
+		RWTexture2D<float> hitGuide = ResourceDescriptorHeap[ u3.y ];
+		diffGuide[ id.xy ] = float4( max( albedo * ( 1.0f - metal ), 0.02f ), 1.0f );
+		specGuide[ id.xy ] = float4( max( FssEss + FmsEms, 0.02f ), 1.0f );
+		hitGuide[ id.xy ] = clamp( upsampledHitT, 0.0f, 64.0f );
 	}
 
 	float3 finalColor = color;
@@ -637,24 +648,47 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 
 	const dispatchGroups = ( w, h ) => [ Math.ceil( w / 8 ), Math.ceil( h / 8 ), 1 ];
 
+	const worldCache = new WorldRadianceCache( {
+		id: 'ChronosSHaRC',
+		baseCellSize: 0.28,
+		maxHistorySamples: 28,
+		maxStaleFrames: 64,
+		fireflyClamp: 14.0,
+	} );
+	const bentNormalPass = new ScreenSpaceBentNormalPass( {
+		id: 'ChronosBentNormal',
+		radius: 0.62,
+		thickness: 0.24,
+		contactShadowLength: 0.24,
+		contactGiIntensity: 0.85,
+		temporalBlend: 0.82,
+		resolutionScale: 0.5,
+	} );
+
 	return {
 		type: 'ChronosDXRHybridPass',
 		id: options.id || 'DXRHybridLighting',
 		name: options.name || 'DXRHybridLighting',
 		enabled: options.enabled !== false,
-		giEnabled: options.giEnabled === true,
-		maxRoughness: Number( options.maxRoughness ?? 0.29 ),
+		giEnabled: options.giEnabled !== false,
+		maxRoughness: Number( options.maxRoughness ?? 0.56 ),
 		needsGBuffer: options.enabled !== false,
 		isRayTracingPass: true,
 		dependencies: [ 'OpaqueForwardPass' ],
+		worldCache,
+		bentNormalPass,
 		sampleCount: 0,
 		device: null,
 		renderer: null,
 		_pipelines: null,
 		_rtPing: null,
 		_rtPong: null,
+		_halfHitDist: null,
 		_prevDepth: null,
 		_baseSnap: null,
+		_diffAlbedoGuide: null,
+		_specAlbedoGuide: null,
+		_specHitDistGuide: null,
 		_width: 0,
 		_height: 0,
 		_frame: 0,
@@ -675,6 +709,8 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 
 			this._historyValid = false;
 			this.sampleCount = 0;
+			this.worldCache?.reset();
+			if ( this.bentNormalPass ) this.bentNormalPass._historyValid = false;
 
 		},
 
@@ -706,6 +742,9 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 
 			};
 
+			await this.worldCache.compile( device, this.renderer );
+			await this.bentNormalPass.compile( device, this.renderer );
+
 			this._pipelines = {
 				copyDepth: await make( CHRONOS_DXR_COPY_DEPTH_HLSL, 'CopyDepth' ),
 				trace: await make( CHRONOS_DXR_TRACE_HLSL, 'Trace' ),
@@ -716,7 +755,10 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 
 		_destroyTargets() {
 
-			for ( const key of [ '_rtPing', '_rtPong', '_prevDepth', '_baseSnap' ] ) {
+			for ( const key of [
+				'_rtPing', '_rtPong', '_halfHitDist', '_prevDepth', '_baseSnap',
+				'_diffAlbedoGuide', '_specAlbedoGuide', '_specHitDistGuide',
+			] ) {
 
 				if ( this[ key ]?.handle ) this.device?.destroy( this[ key ] );
 				this[ key ] = null;
@@ -727,37 +769,63 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 
 		},
 
-		_ensureTargets( width, height ) {
+		_ensureTargets( width, height, needDlssRrGuides = false ) {
 
-			if ( this._rtPing && this._rtPong && this._prevDepth && this._baseSnap &&
-				this._width === width && this._height === height ) return;
-			this._destroyTargets();
-			const halfW = Math.max( 1, ( width + 1 ) >> 1 );
-			const halfH = Math.max( 1, ( height + 1 ) >> 1 );
-			const usage = TextureUsage.STORAGE | TextureUsage.SAMPLED;
-			this._rtPing = this.device.createTexture( {
-				width: halfW, height: halfH, format: GpuTextureFormat.RGBA16_FLOAT,
-				usage, bindless: true, label: 'ChronosDXR_HalfHistoryA',
-			} );
-			this._rtPong = this.device.createTexture( {
-				width: halfW, height: halfH, format: GpuTextureFormat.RGBA16_FLOAT,
-				usage, bindless: true, label: 'ChronosDXR_HalfHistoryB',
-			} );
-			this._prevDepth = this.device.createTexture( {
-				width: halfW, height: halfH, format: GpuTextureFormat.R32_FLOAT,
-				usage, bindless: true, label: 'ChronosDXR_HalfPrevDepth',
-			} );
-			// Full-res composed output (eliminates the 4K color copy pass; TransparentForwardPass draws onto colorTarget)
-			this._baseSnap = this.device.createTexture( {
-				width, height, format: GpuTextureFormat.RGBA16_FLOAT,
-				usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.STORAGE | TextureUsage.SAMPLED,
-				bindless: true, label: 'ChronosDXR_ComposedOut',
-			} );
-			this._width = width;
-			this._height = height;
-			this._halfW = halfW;
-			this._halfH = halfH;
-			this._historyValid = false;
+			const dimsMatch = this._rtPing && this._rtPong && this._halfHitDist &&
+				this._prevDepth && this._baseSnap &&
+				this._width === width && this._height === height;
+			if ( ! dimsMatch ) {
+
+				this._destroyTargets();
+				const halfW = Math.max( 1, ( width + 1 ) >> 1 );
+				const halfH = Math.max( 1, ( height + 1 ) >> 1 );
+				const usage = TextureUsage.STORAGE | TextureUsage.SAMPLED;
+				this._rtPing = this.device.createTexture( {
+					width: halfW, height: halfH, format: GpuTextureFormat.RGBA16_FLOAT,
+					usage, bindless: true, label: 'ChronosDXR_HalfHistoryA',
+				} );
+				this._rtPong = this.device.createTexture( {
+					width: halfW, height: halfH, format: GpuTextureFormat.RGBA16_FLOAT,
+					usage, bindless: true, label: 'ChronosDXR_HalfHistoryB',
+				} );
+				this._halfHitDist = this.device.createTexture( {
+					width: halfW, height: halfH, format: GpuTextureFormat.R16_FLOAT,
+					usage, bindless: true, label: 'ChronosDXR_HalfHitDist',
+				} );
+				this._prevDepth = this.device.createTexture( {
+					width: halfW, height: halfH, format: GpuTextureFormat.R32_FLOAT,
+					usage, bindless: true, label: 'ChronosDXR_HalfPrevDepth',
+				} );
+				this._baseSnap = this.device.createTexture( {
+					width, height, format: GpuTextureFormat.RGBA16_FLOAT,
+					usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.STORAGE | TextureUsage.SAMPLED,
+					bindless: true, label: 'ChronosDXR_ComposedOut',
+				} );
+				this._width = width;
+				this._height = height;
+				this._halfW = halfW;
+				this._halfH = halfH;
+				this._historyValid = false;
+
+			}
+
+			if ( needDlssRrGuides && ! this._diffAlbedoGuide?.handle ) {
+
+				const usage = TextureUsage.STORAGE | TextureUsage.SAMPLED;
+				this._diffAlbedoGuide = this.device.createTexture( {
+					width, height, format: GpuTextureFormat.RGBA16_FLOAT,
+					usage, bindless: true, label: 'ChronosDXR_RRDiffAlbedo',
+				} );
+				this._specAlbedoGuide = this.device.createTexture( {
+					width, height, format: GpuTextureFormat.RGBA16_FLOAT,
+					usage, bindless: true, label: 'ChronosDXR_RRSpecAlbedo',
+				} );
+				this._specHitDistGuide = this.device.createTexture( {
+					width, height, format: GpuTextureFormat.R32_FLOAT,
+					usage, bindless: true, label: 'ChronosDXR_RRSpecHitDist',
+				} );
+
+			}
 
 		},
 
@@ -778,11 +846,24 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			const height = renderer.renderHeight || target.height || renderer.viewport.height;
 			if ( ! width || ! height ) return;
 
-			this._ensureTargets( width, height );
+			const needDlssRrGuides = Boolean(
+				renderer.renderGraph?.passes?.some(
+					( entry ) => entry?.pass?.enabled !== false && entry?.pass?.backend === 'dlss_rr',
+				),
+			);
+			this._ensureTargets( width, height, needDlssRrGuides );
 			const dev = this.device;
 			const halfW = this._halfW, halfH = this._halfH;
 			const halfWg = dispatchGroups( halfW, halfH );
 			const fullWg = dispatchGroups( width, height );
+
+			// 0. Micro-scale Visibility-Bitmask Bent Normals, Contact GI & Micro Contact Shadows (half-res over shared HZB)
+			const runBent = this.giEnabled && Boolean( this.bentNormalPass?._pipeline );
+			if ( runBent ) {
+
+				this.bentNormalPass.record( encoder, context );
+
+			}
 
 			let envSrv = 0, envIsCube = false;
 			if ( this.envTexture ) {
@@ -809,12 +890,13 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 				stateAfter: ResourceState.UNORDERED_ACCESS,
 			} );
 
-			// 1. Half-res selective DXR trace + temporal blend
+			// 1. Half-res Heitz VNDF + SHaRC multi-bounce DXR trace + split-domain temporal blend
 			const traceBarriers = [
 				srv( gBuffer.depth ),
 				srv( gBuffer.normalRoughness ),
 				srv( gBuffer.albedoMetallic ),
 				uav( currRt ),
+				uav( this._halfHitDist ),
 			];
 			if ( gBuffer.motionVectors?.handle ) traceBarriers.push( srv( gBuffer.motionVectors ) );
 			if ( this._historyValid ) {
@@ -824,7 +906,7 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			}
 
 			encoder.barrier?.( traceBarriers );
-			const traceU = new Uint32Array( 64 );
+			const traceU = new Uint32Array( 72 );
 			const traceF = new Float32Array( traceU.buffer );
 			traceU[ 0 ] = accel.srvIndex >>> 0;
 			traceU[ 1 ] = table.srvIndex >>> 0;
@@ -881,11 +963,40 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			if ( invVp ) traceF.set( invVp, 32 );
 			traceF.set( this._prevViewProjection.elements, 48 );
 
+			const sharcActive = this.giEnabled && Boolean( this.worldCache?._pipeline );
+			traceU[ 64 ] = sharcActive ? ( this.worldCache.keysUavIndex >>> 0 ) : 0;
+			traceU[ 65 ] = sharcActive ? ( this.worldCache.accumUavIndex >>> 0 ) : 0;
+			traceU[ 66 ] = sharcActive ? ( this.worldCache.resolvedSrvIndex >>> 0 ) : 0;
+			traceU[ 67 ] = dev.getDescriptorIndex( this._halfHitDist, 'uav' ) >>> 0;
+			traceF[ 68 ] = sharcActive ? this.worldCache.baseCellSize : 0;
+			const fovRad = ( ( camera?.fov ?? 45 ) * Math.PI ) / 180;
+			traceF[ 69 ] = Math.tan( fovRad * 0.5 ) * 2 / Math.max( halfH, 1 );
+
 			this._pipelines.trace.record( encoder, { workgroups: halfWg, constants: traceU, explicitSync: true } );
 			if ( camera ) this._prevViewProjection.copy( this._currViewProjection );
 
-			// 2. Snapshot half-res depth for next-frame temporal rejection & compose directly into _baseSnap (no 4K copy!)
-			encoder.barrier?.( [ srv( target ), srv( currRt ), uav( this._prevDepth ), uav( this._baseSnap ) ] );
+			if ( sharcActive ) {
+
+				this.worldCache.record( encoder, context );
+
+			}
+
+			// 2. Snapshot half-res depth for next-frame temporal rejection & compose directly into _baseSnap
+			const composeBarriers = [
+				srv( target ), srv( currRt ), srv( this._halfHitDist ),
+				uav( this._prevDepth ), uav( this._baseSnap ),
+			];
+			if ( needDlssRrGuides && this._diffAlbedoGuide?.handle ) {
+
+				composeBarriers.push(
+					uav( this._diffAlbedoGuide ),
+					uav( this._specAlbedoGuide ),
+					uav( this._specHitDistGuide ),
+				);
+
+			}
+
+			encoder.barrier?.( composeBarriers );
 			this._pipelines.copyDepth.record( encoder, {
 				workgroups: halfWg,
 				constants: new Uint32Array( [
@@ -897,8 +1008,8 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 				explicitSync: true,
 			} );
 
-			// 3. 4-tap cross-bilateral edge-preserving upsample + physically based Fresnel composition
-			const compU = new Uint32Array( 28 );
+			// 3. 4-tap cross-bilateral edge-preserving upsample + Multi-Scattering GGX + Specular Occlusion + DLSS-RR guides
+			const compU = new Uint32Array( 36 );
 			const compF = new Float32Array( compU.buffer );
 			compU[ 0 ] = dev.getDescriptorIndex( target, 'srv' ) >>> 0;
 			compU[ 1 ] = dev.getDescriptorIndex( currRt, 'srv' ) >>> 0;
@@ -914,11 +1025,34 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			compF[ 11 ] = this.maxRoughness;
 			if ( invVp ) compF.set( invVp, 12 );
 
+			const bentTex = runBent ? this.bentNormalPass.outputResource : null;
+			const contactTex = runBent ? this.bentNormalPass.contactResource : null;
+			compU[ 28 ] = bentTex?.handle ? ( dev.getDescriptorIndex( bentTex, 'srv' ) >>> 0 ) : 0;
+			compU[ 29 ] = contactTex?.handle ? ( dev.getDescriptorIndex( contactTex, 'srv' ) >>> 0 ) : 0;
+			compU[ 30 ] = dev.getDescriptorIndex( this._halfHitDist, 'srv' ) >>> 0;
+			compU[ 31 ] = ( needDlssRrGuides && this._diffAlbedoGuide?.handle )
+				? ( dev.getDescriptorIndex( this._diffAlbedoGuide, 'uav' ) >>> 0 ) : 0;
+			compU[ 32 ] = ( needDlssRrGuides && this._specAlbedoGuide?.handle )
+				? ( dev.getDescriptorIndex( this._specAlbedoGuide, 'uav' ) >>> 0 ) : 0;
+			compU[ 33 ] = ( needDlssRrGuides && this._specHitDistGuide?.handle )
+				? ( dev.getDescriptorIndex( this._specHitDistGuide, 'uav' ) >>> 0 ) : 0;
+			compU[ 34 ] = ( ( bentTex?.handle && contactTex?.handle ? 1 : 0 ) |
+				( needDlssRrGuides && this._diffAlbedoGuide?.handle ? 2 : 0 ) ) >>> 0;
+
 			this._pipelines.compose.record( encoder, { workgroups: fullWg, constants: compU, explicitSync: true } );
-			// Copy composed HDR back to state.colorTarget cleanly; TransparentForwardPass draws onto renderer._frameTarget!
-			// Wait: TransparentForwardPass in NativeRendererDraw always renders to renderer._frameTarget,
-			// so swap/update target or write into _frameTarget? Check: TransparentForwardPass uses renderer._frameTarget!
-			// So if we bind target=_baseSnap as renderState.colorTarget, let's check NativeRendererDraw line 69!
+			if ( needDlssRrGuides && this._diffAlbedoGuide?.handle ) {
+
+				encoder.barrier?.( [
+					srv( this._diffAlbedoGuide ),
+					srv( this._specAlbedoGuide ),
+					srv( this._specHitDistGuide ),
+				] );
+				gBuffer.diffuseAlbedo = this._diffAlbedoGuide;
+				gBuffer.specularAlbedo = this._specAlbedoGuide;
+				gBuffer.specularHitDistance = this._specHitDistGuide;
+
+			}
+
 			if ( state ) state.colorTarget = this._baseSnap;
 
 			this._historyValid = true;
@@ -932,6 +1066,8 @@ export function createChronosDXRHybridPass( THREE, options = {} ) {
 			if ( this._disposed ) return;
 			this._disposed = true;
 			for ( const cp of Object.values( this._pipelines || {} ) ) cp.dispose?.();
+			this.worldCache?.dispose();
+			this.bentNormalPass?.dispose();
 			this._destroyTargets();
 			this._pipelines = null;
 

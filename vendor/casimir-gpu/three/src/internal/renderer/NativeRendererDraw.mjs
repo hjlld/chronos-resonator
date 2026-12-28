@@ -1,6 +1,7 @@
 import { BufferUsage } from '@casimir-gpu/gpu';
 import { builtinCullMode, builtinVariant, isBuiltinMaterial } from '../../renderer/BuiltinPipelines.mjs';
 import { prepareSpriteDraw } from '../../renderer/PrimitivePipelines.mjs';
+import { canNodeMaterialMrtSplit } from '../../tsl/HLSLNodeMrtHelper.mjs';
 
 export function rgba( color, alpha = 1 ) {
 
@@ -82,6 +83,8 @@ export function forwardPass( renderer, encoder, bucket ) {
 	const vrs = shadingRate ? { texture: shadingRate.image || shadingRate.texture,
 		baseRate: shadingRate.baseRate, combiner: shadingRate.combiner } : null;
 	const bucketObjects = bucket === 'transparent' ? frame.transparentObjects : frame.opaqueObjects;
+	const prepopulated = bucket === 'opaque' && renderer._renderState?.targetsPrepopulated === true;
+	const opaqueLoadOp = prepopulated ? 'load' : 'clear';
 
 	if ( bucket === 'opaque' && frame.mrtActive && renderer.gBuffer?.mode === 'mrt' ) {
 
@@ -91,22 +94,61 @@ export function forwardPass( renderer, encoder, bucket ) {
 		for ( const object of bucketObjects ) {
 
 			const mat = firstVisibleMaterial( object.material );
-			const canMrt = ! object.isMeshletMesh && mat && isBasicRasterMaterial( mat ) &&
-				! mat.isNodeMaterial && ! mat.isHLSLMaterial && ! mat.isSpriteMaterial &&
-				! mat.isMeshNormalMaterial && ! mat.isMeshDepthMaterial;
+			const canMrtNode = mat?.isNodeMaterial === true && frame.splitLightingActive === true &&
+				canNodeMaterialMrtSplit( mat ) && renderer.nodeMaterials?.hasMrtVariant?.( mat ) === true;
+			const canMrt = ! object.isMeshletMesh && mat && (
+				( isBasicRasterMaterial( mat ) && ! mat.isNodeMaterial && ! mat.isHLSLMaterial &&
+					! mat.isSpriteMaterial && ! mat.isMeshNormalMaterial && ! mat.isMeshDepthMaterial ) ||
+				canMrtNode
+			);
 			if ( canMrt ) mrtObjects.push( object );
 			else customObjects.push( object );
 
 		}
 
+		const nrClear = frame.splitLightingActive ? [ 0.5, 0.5, 1.0, - 1.0 ] : [ 0, 0, 0, 0 ];
+		const customFirst = frame.splitLightingActive === true && ! prepopulated &&
+			customObjects.length > 0 &&
+			mrtObjects.every( ( obj ) => firstVisibleMaterial( obj.material )?.depthTest !== false );
+
+		if ( customFirst ) {
+
+			const customPass = {
+				colors: [ { texture: target, loadOp: 'clear', clear: rgba( renderer.clearColor, renderer.clearAlpha ) } ],
+				depth: { texture: renderer._depthTarget, loadOp: 'clear', clear: 1 },
+				...( vrs ? { vrs } : {} ),
+			};
+			encoder.beginRenderPass( customPass );
+			encoder.setViewportScissor( vp );
+			for ( const object of customObjects ) drawObject( renderer, encoder, object, frame, false );
+			encoder.endRenderPass();
+
+			const mrtPass = {
+				colors: [
+					{ texture: target, loadOp: 'load', clear: rgba( renderer.clearColor, renderer.clearAlpha ) },
+					{ texture: g.normalRoughness, loadOp: 'clear', clear: nrClear },
+					{ texture: g.albedoMetallic, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
+					{ texture: g.motionVectors, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
+				],
+				depth: { texture: renderer._depthTarget, loadOp: 'load', clear: 1 },
+				...( vrs ? { vrs } : {} ),
+			};
+			encoder.beginRenderPass( mrtPass );
+			encoder.setViewportScissor( vp );
+			for ( const object of mrtObjects ) drawObject( renderer, encoder, object, frame, true );
+			encoder.endRenderPass();
+			return;
+
+		}
+
 		const mrtPass = {
 			colors: [
-				{ texture: target, loadOp: 'clear', clear: rgba( renderer.clearColor, renderer.clearAlpha ) },
-				{ texture: g.normalRoughness, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
-				{ texture: g.albedoMetallic, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
-				{ texture: g.motionVectors, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
+				{ texture: target, loadOp: opaqueLoadOp, clear: rgba( renderer.clearColor, renderer.clearAlpha ) },
+				{ texture: g.normalRoughness, loadOp: opaqueLoadOp, clear: nrClear },
+				{ texture: g.albedoMetallic, loadOp: opaqueLoadOp, clear: [ 0, 0, 0, 0 ] },
+				{ texture: g.motionVectors, loadOp: opaqueLoadOp, clear: [ 0, 0, 0, 0 ] },
 			],
-			depth: { texture: renderer._depthTarget, loadOp: 'clear', clear: 1 },
+			depth: { texture: renderer._depthTarget, loadOp: opaqueLoadOp, clear: 1 },
 			...( vrs ? { vrs } : {} ),
 		};
 		encoder.beginRenderPass( mrtPass );
@@ -132,9 +174,9 @@ export function forwardPass( renderer, encoder, bucket ) {
 
 	}
 
-	const renderPass = { colors: [ { texture: target, loadOp: bucket === 'opaque' ? 'clear' : 'load',
+	const renderPass = { colors: [ { texture: target, loadOp: bucket === 'opaque' ? opaqueLoadOp : 'load',
 		clear: rgba( renderer.clearColor, renderer.clearAlpha ) } ], depth: { texture: renderer._depthTarget,
-		loadOp: bucket === 'opaque' ? 'clear' : 'load', clear: 1 }, ...( vrs ? { vrs } : {} ) };
+		loadOp: bucket === 'opaque' ? opaqueLoadOp : 'load', clear: 1 }, ...( vrs ? { vrs } : {} ) };
 	encoder.beginRenderPass( renderPass );
 	encoder.setViewportScissor( vp );
 	for ( const object of bucketObjects ) drawObject( renderer, encoder, object, frame, false );
@@ -296,7 +338,12 @@ export function packBuiltinUniforms( renderer, frame ) {
 			renderer._prevModelUintView[ pOff + 19 ] = 0;
 			renderer._prevModelOffsets.set( object, pOff * 4 );
 			let stored = renderer._previousModels.get( object );
-			if ( ! stored ) { stored = new Float32Array( 16 ); renderer._previousModels.set( object, stored ); }
+			if ( ! stored ) {
+
+				stored = new Float32Array( 16 ); renderer._previousModels.set( object, stored );
+
+			}
+
 			stored.set( object.matrixWorld.elements );
 
 		}
@@ -345,7 +392,7 @@ export function drawObject( renderer, encoder, object, frame, useMrt = false ) {
 	let reuseDraw = null, cacheBuiltinDraw = false, builtinVariantKey = null;
 	if ( material.isNodeMaterial ) {
 
-		const prepared = renderer.nodeMaterials.prepareDraw( renderer, object, material, geometry, frame );
+		const prepared = renderer.nodeMaterials.prepareDraw( renderer, object, material, geometry, frame, useMrt );
 		pipeline = prepared.pipeline; cbvHandles = prepared.cbvHandles; vertexInputs = prepared.vertexInputs;
 		nodeVertexBuffers = prepared.vertexBuffers;
 
@@ -392,7 +439,12 @@ export function drawObject( renderer, encoder, object, frame, useMrt = false ) {
 			}
 
 			cbvOffsets = cached.cbvOffsets; cbvOffsets[ 0 ] = uniformRingOffset;
-			if ( useMrt ) { cbvOffsets[ 1 ] = 0; cbvOffsets[ 2 ] = prevOffset; }
+			if ( useMrt ) {
+
+				cbvOffsets[ 1 ] = 0; cbvOffsets[ 2 ] = prevOffset;
+
+			}
+
 			cbvSizes = cached.cbvSizes; cbvSizes[ 0 ] = uniformRingSize;
 			vertexBufferHandles = cached.vertexBufferHandles;
 			vertexBufferOffsets = cached.vertexBufferOffsets;

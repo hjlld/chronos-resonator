@@ -124,10 +124,28 @@ export class BloomPass {
 		await waitNextFrame( device );
 
 	}
+	_retireResource( resource ) {
+
+		if ( ! resource?.handle ) return;
+		if ( Array.isArray( this.renderer?._retiredTargets ) ) {
+
+			this.renderer._retiredTargets.push( {
+				resource,
+				afterFrame: ( this.renderer.info?.render?.frame ?? 0 ) + 2,
+			} );
+
+		} else {
+
+			this.device?.destroy( resource );
+
+		}
+
+	}
 	_ensureResources( width, height ) {
 
 		if ( this._resources && this._resources.width === width && this._resources.height === height ) return;
-		this.pool.dispose(); this.pool = new TransientTexturePool( this.device );
+		this.pool.dispose( ( resource ) => this._retireResource( resource ) );
+		this.pool = new TransientTexturePool( this.device );
 		const dim = ( divisor ) => [ Math.max( 1, Math.ceil( width / divisor ) ), Math.max( 1, Math.ceil( height / divisor ) ) ];
 		const d0 = dim( 2 ), d1 = dim( 4 ), d2 = dim( 8 ), d3 = dim( 16 );
 		const fiveLevels = Math.min( width, height ) > 512;
@@ -168,7 +186,7 @@ export class BloomPass {
 
 		}
 
-		if ( this._output?.handle ) this.device.destroy( this._output );
+		this._retireResource( this._output );
 		this._output = this.combine ? this.device.createTexture( { width, height, format: 'rgba16float',
 			usage, bindless: true, label: 'Bloom output' } ) : null;
 

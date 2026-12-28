@@ -103,6 +103,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 	renderer.info.render.calls = 0; renderer.info.render.triangles = 0;
 	const needsGBuffer = renderer._needsGBuffer();
 	const needsFullGBuffer = renderer._needsFullGBuffer();
+	const splitLightingActive = renderer._needsSplitLighting?.() === true;
 	const useDepthOnlyGBuffer = needsGBuffer && ! needsFullGBuffer && renderer.gBufferMode !== 'rayquery';
 	const useSinglePassMrt = needsFullGBuffer && renderer._shouldUseSinglePassMrt( opaqueObjects );
 	renderer._currentFrame = { objects, opaqueObjects, transparentObjects, camera, scene,
@@ -113,6 +114,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		previousUnjitteredViewProj: renderer._previousUnjitteredViewProj?.elements || unjitteredViewProj.elements,
 		ambient: lights?.ambient || [ 0.06, 0.06, 0.06 ],
 		mrtActive: useSinglePassMrt,
+		splitLightingActive,
 		textureIndexer: ( texture ) => renderer._textureIndex( texture ) };
 	renderer._packBuiltinUniforms( renderer._currentFrame );
 	renderer._renderState = {
@@ -208,6 +210,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		forward[ 2 ] = - 1;
 
 	}
+
 	if ( renderer.gBuffer?.depth && renderer.gBuffer?.motionVectors &&
 		typeof encoder.setFrameGenerationInputs === 'function' ) {
 
@@ -262,13 +265,26 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 	}
 
 	renderer.cache.releaseRetired();
-	for ( let index = renderer._retiredTargets.length - 1; index >= 0; index -- ) {
+	if ( renderer._retiredTargets.length > 0 ) {
 
-		const entry = renderer._retiredTargets[ index ];
-		if ( renderer.info.render.frame >= entry.afterFrame ) {
+		const gpuFrame = Number( renderer.device.getAdapterInfo?.()?.framesExecuted ) || 0;
+		for ( let index = renderer._retiredTargets.length - 1; index >= 0; index -- ) {
 
-			if ( entry.resource?.handle ) renderer.device.destroy( entry.resource );
-			renderer._retiredTargets.splice( index, 1 );
+			const entry = renderer._retiredTargets[ index ];
+			if ( entry.afterGpuFrame === undefined ) {
+
+				entry.afterGpuFrame = gpuFrame > 0 ? gpuFrame + 2 : 0;
+
+			}
+
+			const gpuReady = ! entry.afterGpuFrame || gpuFrame >= entry.afterGpuFrame ||
+				renderer.info.render.frame >= entry.afterFrame + 120;
+			if ( renderer.info.render.frame >= entry.afterFrame && gpuReady ) {
+
+				if ( entry.resource?.handle ) renderer.device.destroy( entry.resource );
+				renderer._retiredTargets.splice( index, 1 );
+
+			}
 
 		}
 

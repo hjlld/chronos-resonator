@@ -10,8 +10,12 @@ import {
 	setCharacterPose,
 } from './DirectorCharacter.mjs';
 import {
-	applyCameraShot, cameraPreset, hasCameraObstruction,
+	applyCameraShot, hasCameraObstruction,
 } from './DirectorCamera.mjs';
+import { AutoExposurePass } from '../passes/AutoExposurePass.mjs';
+import { CasimirRadiancePass } from '../passes/CasimirRadiancePass.mjs';
+import { PostCompositePass } from '../passes/PostCompositePass.mjs';
+import { SkyAtmospherePass } from '../passes/SkyAtmospherePass.mjs';
 import { installDirectorStageLifecycle } from '../../src/director/DirectorStageLifecycle.mjs';
 
 function finite( value, fallback ) {
@@ -46,7 +50,12 @@ export class DirectorStage {
 		this._errors = [];
 		this._lastExport = null;
 		this.activeShot = null;
-		this._installLighting();
+		this.lightingPreset = options.lightingPreset === 'physical-sky' ? 'physical-sky' : 'classic';
+		this.skyPass = null;
+		this.radiancePass = null;
+		this.autoExposurePass = null;
+		this.postCompositePass = null;
+		this._installLighting( options );
 		this._setShot( { name: 'medium', subject: [ 0, 1, 0 ] } );
 		if ( options.exposeGlobal !== false && typeof globalThis !== 'undefined' ) {
 
@@ -56,7 +65,61 @@ export class DirectorStage {
 
 	}
 
-	_installLighting() {
+	_installLighting( options = {} ) {
+
+		if ( this.lightingPreset === 'physical-sky' ) {
+
+			let key = this.scene.children?.find( ( child ) => child.isDirectionalLight ) || null;
+			if ( ! key ) {
+
+				key = new DirectionalLight( 0xffffff, 5.2 );
+				key.name = 'DirectorKeyLight';
+				this.scene.add( key );
+
+			}
+
+			this.skyPass = new SkyAtmospherePass( {
+				sunLight: key,
+				sunElevation: options.sunElevation ?? 28,
+				sunAzimuth: options.sunAzimuth ?? 35,
+				turbidity: options.turbidity ?? 2.2,
+			} );
+			this.radiancePass = new CasimirRadiancePass( options.radianceOptions || {} );
+			this.autoExposurePass = new AutoExposurePass( {
+				minExposure: 0.15, maxExposure: 6.0, keyValue: 0.18,
+			} );
+			this.postCompositePass = new PostCompositePass( {
+				mode: 'agx', exposure: this.autoExposurePass,
+			} );
+			if ( this.renderer?.renderGraph ) {
+
+				this.skyPass.attach( this.renderer, { before: 'TransparentForwardPass' } );
+				this.radiancePass.attach( this.renderer, { before: 'TransparentForwardPass' } );
+				const aeDecl = {
+					id: this.autoExposurePass.id, name: this.autoExposurePass.name,
+					pass: this.autoExposurePass, dependencies: [ 'TransparentForwardPass' ],
+				};
+				try {
+
+					this.renderer.renderGraph.insertPassBefore( 'CompositePass', aeDecl );
+
+				} catch {
+
+					this.renderer.renderGraph.addPass( aeDecl );
+
+				}
+
+				if ( this.renderer.device ) {
+
+					this.postCompositePass.attach( this.renderer, { before: 'CompositePass' } );
+
+				}
+
+			}
+
+			return;
+
+		}
 
 		if ( ! this.scene.children?.some( ( child ) => child.isAmbientLight ) ) {
 

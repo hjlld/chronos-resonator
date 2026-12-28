@@ -243,15 +243,21 @@ export class NativeRenderer {
 		return buildRenderGraphInspection( this );
 
 	}
+	_needsSplitLighting() {
+
+		return this.renderGraph.passes.some( ( entry ) =>
+			entry.enabled && entry.pass?.enabled !== false && entry.pass?.requiresSplitLighting === true );
+
+	}
 	_needsGBuffer() {
 
-		return this.gBufferEnabled || this.renderGraph.passes.some( ( entry ) =>
+		return this.gBufferEnabled || this._needsSplitLighting() || this.renderGraph.passes.some( ( entry ) =>
 			entry.enabled && entry.pass?.enabled !== false && entry.pass?.needsGBuffer === true );
 
 	}
 	_needsFullGBuffer() {
 
-		return this.gBufferEnabled || this.renderGraph.passes.some( ( entry ) =>
+		return this.gBufferEnabled || this._needsSplitLighting() || this.renderGraph.passes.some( ( entry ) =>
 			entry.enabled && entry.pass?.enabled !== false &&
 			entry.pass?.needsGBuffer === true && entry.pass?.needsDepthOnly !== true );
 
@@ -261,8 +267,8 @@ export class NativeRenderer {
 		return this.gBufferEnabled || this.renderGraph.passes.some( ( entry ) => {
 
 			const pass = entry.pass;
-			return pass?.needsGBuffer === true || pass?.isRayTracingPass === true ||
-				pass?.type === 'PathTracingPass';
+			return pass?.needsGBuffer === true || pass?.requiresSplitLighting === true ||
+				pass?.isRayTracingPass === true || pass?.type === 'PathTracingPass';
 
 		} );
 
@@ -298,7 +304,7 @@ export class NativeRenderer {
 
 		const width = this.renderWidth || this.viewport.width;
 		const height = this.renderHeight || this.viewport.height;
-		const usage = TextureUsage.RENDER_ATTACHMENT | TextureUsage.SAMPLED;
+		const usage = TextureUsage.RENDER_ATTACHMENT | TextureUsage.SAMPLED | TextureUsage.STORAGE;
 		this._mrtNormalRoughness = this.device.createTexture( {
 			width, height, format: 'rgba16float', usage, bindless: true, label: 'MRT normalRoughness',
 		} );

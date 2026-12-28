@@ -1,13 +1,20 @@
 import {
 	RAY_TRACING_COMMON_HLSL, RT_SURFACE_STRUCT,
 } from '../../src/raytracing/RayTracingCommonHlsl.mjs';
+import { PBR_COMMON_LIGHT_HLSL } from '../../src/renderer/PbrCommonHlsl.mjs';
+import {
+	RT_MODE_DENOISE_HLSL, RT_MODE_LIGHTING_HLSL, RT_MODE_PATH_HLSL,
+} from './RTShaderModes.mjs';
+import { WORLD_RADIANCE_CACHE_QUERY_HLSL } from './WorldRadianceCacheShader.mjs';
 
 /**
 		* Shared HLSL declarations for ray-tracing passes.
 		* @type {string}
 		*/
 export const RT_COMMON_HEADER = `
+#define CASIMIR_RT_WRAP_SAMPLER_DECLARED 1
 SamplerState CasimirLinearWrapSampler : register(s0);
+SamplerState CasimirLinearClampSampler : register(s1);
 cbuffer Params : register(b0) {
 		uint4 g0; uint4 g1; uint4 g2; uint4 g3;
 		float4 config;
@@ -24,6 +31,8 @@ struct LightData {
 		float4 positionRange; float4 directionIntensity;
 		float4 colorType; float4 spot;
 };
+${PBR_COMMON_LIGHT_HLSL}
+${WORLD_RADIANCE_CACHE_QUERY_HLSL}
 float RTLoadDepth(uint index, int2 pixel) {
 		Texture2D<float> texture = ResourceDescriptorHeap[index];
 		return texture.Load(int3(pixel, 0));
@@ -79,8 +88,31 @@ bool RTTraceVisibility(RaytracingAccelerationStructure tlas, StructuredBuffer<RT
 		}
 		return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
+float RTTraceBlockerDistance(RaytracingAccelerationStructure tlas, StructuredBuffer<RTSceneRecord> table,
+		float3 origin, float3 direction, float maximum, uint mask) {
+		RayDesc ray = {origin, 0.002f, normalize(direction), maximum};
+		if ((asuint(configPadding.z) & 1u) != 0u) {
+		RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+		q.TraceRayInline(tlas, RAY_FLAG_FORCE_OPAQUE, mask, ray);
+		q.Proceed();
+		return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : -1.0f;
+		}
+		RayQuery<RAY_FLAG_NONE> q;
+		q.TraceRayInline(tlas, RAY_FLAG_NONE, mask, ray);
+		while (q.Proceed()) {
+		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && RTAcceptHit(table,
+			q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) q.CommitNonOpaqueTriangleHit();
+		}
+		return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : -1.0f;
+}
+RTHit RTTraceCone(RaytracingAccelerationStructure tlas, StructuredBuffer<RTSceneRecord> table,
+		float3 origin, float3 direction, float maximum, uint mask, float coneSpread);
 RTHit RTTrace(RaytracingAccelerationStructure tlas, StructuredBuffer<RTSceneRecord> table,
 		float3 origin, float3 direction, float maximum, uint mask) {
+		return RTTraceCone(tlas, table, origin, direction, maximum, mask, 0.015f);
+}
+RTHit RTTraceCone(RaytracingAccelerationStructure tlas, StructuredBuffer<RTSceneRecord> table,
+		float3 origin, float3 direction, float maximum, uint mask, float coneSpread) {
 		RTHit result = (RTHit)0;
 		RayDesc ray = {origin, 0.002f, normalize(direction), maximum};
 		if ((asuint(configPadding.z) & 1u) != 0u) {
@@ -88,7 +120,8 @@ RTHit RTTrace(RaytracingAccelerationStructure tlas, StructuredBuffer<RTSceneReco
 		q.TraceRayInline(tlas, RAY_FLAG_FORCE_OPAQUE, mask, ray); q.Proceed();
 		if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		result.hit = true; result.distance = q.CommittedRayT();
-		result.surface = RTEvaluateSurface(table, q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+		result.surface = RTEvaluateSurfaceCone(table, q.CommittedInstanceID(), q.CommittedPrimitiveIndex(),
+			q.CommittedTriangleBarycentrics(), coneSpread > 0.0f ? max(result.distance * coneSpread, 1.0e-4f) : 0.0f, 0.5f);
 		if (dot(result.surface.normal, ray.Direction) > 0.0f) result.surface.normal = -result.surface.normal;
 		}
 		return result;
@@ -101,7 +134,8 @@ RTHit RTTrace(RaytracingAccelerationStructure tlas, StructuredBuffer<RTSceneReco
 		}
 		if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		result.hit = true; result.distance = q.CommittedRayT();
-		result.surface = RTEvaluateSurface(table, q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+		result.surface = RTEvaluateSurfaceCone(table, q.CommittedInstanceID(), q.CommittedPrimitiveIndex(),
+			q.CommittedTriangleBarycentrics(), max(result.distance * coneSpread, 1.0e-4f), 0.5f);
 		if (dot(result.surface.normal, ray.Direction) > 0.0f) result.surface.normal = -result.surface.normal;
 		}
 		return result;
@@ -163,8 +197,8 @@ RTSurface RTScreenSurface(uint2 pixel, out float3 origin) {
 		surface.roughness = nr.a;
 		surface.baseColor = am.rgb;
 		surface.metalness = am.a;
-		surface.alpha = depth < 0.999999f ? 1.0f : 0.0f;
-		if (depth >= 0.999999f) return (RTSurface)0;
+		surface.alpha = (depth < 0.999999f && nr.a >= 0.0f) ? 1.0f : 0.0f;
+		if (depth >= 0.999999f || nr.a < 0.0f) return (RTSurface)0;
 		return surface;
 }
 float RTDiffuse(float3 normal, float3 lightDirection) {
@@ -173,56 +207,88 @@ float RTDiffuse(float3 normal, float3 lightDirection) {
 `;
 
 const SHADOWS = `
+uint RTSelectPrimaryLight(StructuredBuffer<LightData> lights, uint lightCount) {
+		uint bestIdx = 0u;
+		float bestScore = -1.0f;
+		[loop] for (uint i = 0u; i < min(lightCount, 32u); ++i) {
+		LightData l = lights[i];
+		float lum = dot(l.colorType.rgb, float3(0.2126f, 0.7152f, 0.0722f)) * max(l.directionIntensity.w, 0.0f);
+		float score = l.colorType.w < 0.5f ? (lum * 100.0f + 1.0f) : lum;
+		if (score > bestScore) { bestScore = score; bestIdx = i; }
+		}
+		return bestIdx;
+}
 [numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID) {
 		if (id.x >= g2.z || id.y >= g2.w) return;
 		int2 gPixel = RTGBufferPixel(id.xy);
 		float depth = RTLoadDepth(g0.z, gPixel);
+		float4 nrSample = RTLoad4(g0.w, gPixel);
 		uint lightCount = g3.x;
-		if (depth >= 0.999999f || lightCount == 0u) {
-		RTStore(g1.z, id.xy, float4(1.0f, 1.0f, 1.0f, 1.0f));
+		if (depth >= 0.999999f || nrSample.a < 0.0f || lightCount == 0u) {
+		RTStore(g1.z, id.xy, float4(1.0f, 1.0f, 1.0f, 0.0f));
 		return;
 		}
 		float2 size = float2(g2.z, g2.w), uv = (float2(id.xy) + 0.5f) / size;
 		float3 origin = RTReconstruct(depth, uv);
-		float3 normal = normalize(RTLoad4(g0.w, gPixel).xyz * 2.0f - 1.0f);
+		float3 normal = normalize(nrSample.xyz * 2.0f - 1.0f);
 		RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[g0.x];
 		StructuredBuffer<RTSceneRecord> table = ResourceDescriptorHeap[g0.y];
 		StructuredBuffer<LightData> lights = ResourceDescriptorHeap[g1.w];
 		uint seed = id.x + id.y * g2.z + g3.w * 1973u;
-		uint selected = g3.z < lightCount ? g3.z :
-			min((uint)(RTUnit(seed) * lightCount), lightCount - 1u);
+		uint selected = g3.z < lightCount ? g3.z : RTSelectPrimaryLight(lights, lightCount);
 		LightData light = lights[selected];
-		float3 toLight = light.directionIntensity.xyz;
-		float maximum = 10000.0f;
-		if (light.colorType.w > 0.5f) {
-		toLight = light.positionRange.xyz - origin;
-		maximum = max(length(toLight) - 0.01f, 0.0f);
+		float3 axis;
+		float maximum;
+		float atten = casimirEvaluateLightAttenuation(light, origin, axis, maximum);
+		if (atten <= 0.0f && light.colorType.w > 1.5f) {
+		RTStore(g1.z, id.xy, float4(0.0f, 0.0f, 0.0f, 0.0f));
+		return;
 		}
-		float3 axis = normalize(toLight);
 		float3 basis = RTBasis(axis);
 		float visible = 0.0f;
+		float blockerSum = 0.0f;
+		float occludedCount = 0.0f;
 		uint samples = clamp(g3.y, 1u, 8u);
 		for (uint sampleIndex = 0u; sampleIndex < samples; ++sampleIndex) {
-		float radius = config.x *
-			sqrt(RTUnit(seed + sampleIndex * 17u + 1u));
-		float angle = 6.28318530718f *
-			RTUnit(seed + sampleIndex * 31u + 2u);
+		float radius = config.x * sqrt(RTUnit(seed + sampleIndex * 17u + 1u));
+		float angle = 6.28318530718f * RTUnit(seed + sampleIndex * 31u + 2u);
 		float3 direction = normalize(axis +
 			(basis * cos(angle) + cross(axis, basis) * sin(angle)) * radius);
-		visible += RTTraceVisibility(tlas, table,
-			origin + normal * config.y, direction, maximum, 0x02u) ? 0.0f : 1.0f;
+		float hitDist = RTTraceBlockerDistance(tlas, table,
+			origin + normal * config.y, direction, maximum, 0x02u);
+		if (hitDist < 0.0f) {
+			visible += 1.0f;
+		} else {
+			blockerSum += hitDist;
+			occludedCount += 1.0f;
+		}
 		}
 		float visibility = visible / float(samples);
-		RTStore(g1.z, id.xy, float4(visibility, visibility, visibility, 1.0f));
+		float avgBlocker = occludedCount > 0.0f ? (blockerSum / occludedCount) : 0.0f;
+		RTStore(g1.z, id.xy, float4(visibility, visibility, visibility, avgBlocker));
 }`;
 
 const REFLECTION = `
+float3 RTSampleGgxVndf(float3 Ve, float alpha, float2 u) {
+		float3 Vh = normalize(float3(alpha * Ve.x, alpha * Ve.y, Ve.z));
+		float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+		float3 T1 = lensq > 0.0f ? float3(-Vh.y, Vh.x, 0.0f) * rsqrt(lensq) : float3(1.0f, 0.0f, 0.0f);
+		float3 T2 = cross(Vh, T1);
+		float r = sqrt(u.x);
+		float phi = 6.28318530718f * u.y;
+		float t1 = r * cos(phi);
+		float t2 = r * sin(phi);
+		float s = 0.5f * (1.0f + Vh.z);
+		t2 = (1.0f - s) * sqrt(max(0.0f, 1.0f - t1 * t1)) + s * t2;
+		float3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0f, 1.0f - t1 * t1 - t2 * t2)) * Vh;
+		return normalize(float3(alpha * Nh.x, alpha * Nh.y, max(0.0f, Nh.z)));
+}
 [numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID) {
 		if (id.x >= g2.z || id.y >= g2.w) return;
 		int2 gPixel = RTGBufferPixel(id.xy);
 		float depth = RTLoadDepth(g0.z, gPixel);
 		float4 nr = RTLoad4(g0.w, gPixel);
-		if (depth >= 0.99999f || nr.a > config.x) {
+		if (depth >= 0.99999f || nr.a < 0.0f || nr.a > config.x) {
 		RTStore(g1.z, id.xy, float4(0.0f, 0.0f, 0.0f, 0.0f));
 		return;
 		}
@@ -231,76 +297,75 @@ const REFLECTION = `
 		float3 position = RTReconstruct(depth, uv);
 		float3 viewDirection = normalize(cameraPosition.xyz - position);
 		float roughness = clamp(nr.a, 0.01f, 1.0f);
+		bool splitLighting = (asuint(configPadding.z) & 4u) != 0u;
+		bool hasEnvMap = asuint(configPadding.y) != 0xffffffffu;
 		RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[g0.x];
 		StructuredBuffer<RTSceneRecord> table = ResourceDescriptorHeap[g0.y];
-		float3 helper = abs(normal.y) < 0.95f ? float3(0.0f, 1.0f, 0.0f) :
-			float3(1.0f, 0.0f, 0.0f);
+		float3 helper = abs(normal.y) < 0.95f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
 		float3 tangent = normalize(cross(helper, normal));
 		float3 bitangent = cross(normal, tangent);
 		float alpha = max(roughness * roughness, 1.0e-4f);
 		float alpha2 = alpha * alpha;
+		float coneSpread = max(0.002f, sqrt(alpha2) * 0.35f);
+		if (splitLighting && roughness > 0.78f && SharcIsActive()) {
+			float3 reflDir = reflect(-viewDirection, normal);
+			float3 cacheSpec = SHARCQuery(position, reflDir, cameraPosition.xyz);
+			if (hasEnvMap) cacheSpec += RTEnvironmentRadiance(reflDir, roughness) * 0.25f;
+			RTStore(g1.z, id.xy, float4(cacheSpec, 4.0f));
+			return;
+		}
+		float3 viewLocal = float3(dot(viewDirection, tangent), dot(viewDirection, bitangent), max(dot(viewDirection, normal), 1.0e-4f));
 		float3 accumulated = float3(0.0f, 0.0f, 0.0f);
 		float nearestDistance = 10000.0f;
 		uint reflectionSamples = clamp((asuint(configPadding.z) >> 8u) & 0xffu, 1u, 4u);
 		uint baseSeed = id.x + id.y * g2.z + g3.w * 1973u + 17u;
 		for (uint sampleIndex = 0u; sampleIndex < reflectionSamples; sampleIndex++) {
 			uint seed = baseSeed + sampleIndex * 0x9e3779b9u;
-			float xi0 = max(RTUnit(seed), 1.0e-5f);
-			float xi1 = max(RTUnit(seed + 19u), 1.0e-5f);
-			float phi = 6.28318530718f * xi0;
-			float cosTheta = sqrt(saturate((1.0f - xi1) /
-				max(1.0f + (alpha2 - 1.0f) * xi1, 1.0e-5f)));
-			float sinTheta = sqrt(saturate(1.0f - cosTheta * cosTheta));
-			float3 halfDirection = normalize(tangent * (cos(phi) * sinTheta) +
-				bitangent * (sin(phi) * sinTheta) + normal * cosTheta);
+			float2 u = float2(RTUnit(seed), RTUnit(seed + 19u));
+			float3 hLocal = RTSampleGgxVndf(viewLocal, alpha, u);
+			float3 halfDirection = normalize(tangent * hLocal.x + bitangent * hLocal.y + normal * hLocal.z);
 			float3 direction = reflect(-viewDirection, halfDirection);
 			if (dot(direction, normal) <= 0.0f) direction = reflect(-viewDirection, normal);
-			RTHit hit = RTTrace(tlas, table, position + normal * config.y,
-				direction, 10000.0f, 0x01u);
-			float3 color = RTEnvironmentRadiance(direction, roughness);
+			RTHit hit = RTTraceCone(tlas, table, position + normal * config.y, direction, 10000.0f, 0x01u, coneSpread);
+			float3 color = (splitLighting && !hasEnvMap) ? float3(0.0f, 0.0f, 0.0f) : RTEnvironmentRadiance(direction, roughness);
 			if (hit.hit) {
 			color = hit.surface.emission;
 			if (g3.x > 0u && g1.w != 0u) {
 			StructuredBuffer<LightData> lights = ResourceDescriptorHeap[g1.w];
 			uint count = min(g3.x, 8u);
-			// Trace 1 stochastic shadow ray on the secondary hit and evaluate remaining lights analytically.
 			uint shadowPick = min((uint)(RTUnit(seed + 71u) * float(count)), count - 1u);
 			for (uint i = 0u; i < count; i++) {
 			LightData light = lights[i];
-			float3 L = light.directionIntensity.xyz;
-			float attenuation = 1.0f;
-			float maxDist = 10000.0f;
-			if (light.colorType.w > 0.5f) {
-			float3 delta = light.positionRange.xyz - hit.surface.position;
-			float d2 = max(dot(delta, delta), 1.0e-4f);
-			L = delta * rsqrt(d2);
-			attenuation = 1.0f / (1.0f + d2);
-			maxDist = max(sqrt(d2) - 0.01f, 0.0f);
-			}
-			L = normalize(L);
+			float3 L;
+			float maxDist;
+			float attenuation = casimirEvaluateLightAttenuation(light, hit.surface.position, L, maxDist);
 			float ndl = saturate(dot(hit.surface.normal, L));
-			if (ndl > 0.0f) {
+			if (ndl > 0.0f && attenuation > 0.0f) {
 			bool occluded = (i == shadowPick) && RTTraceVisibility(tlas, table,
 				hit.surface.position + hit.surface.normal * config.y, L, maxDist, 0x02u);
 			if (!occluded) {
-			color += hit.surface.baseColor / 3.14159265f *
-				light.colorType.rgb * light.directionIntensity.w *
-				attenuation * ndl;
+			color += hit.surface.baseColor * (1.0f - hit.surface.metalness) / 3.14159265f *
+				light.colorType.rgb * attenuation * ndl;
 			}
 			}
 			}
-			color += hit.surface.baseColor * 0.08f + RTEnvironmentRadiance(direction, roughness) * 0.04f;
-			} else {
+			} else if (!splitLighting) {
 			color += hit.surface.baseColor * max(dot(hit.surface.normal, -direction), 0.0f)
 				/ 3.14159265f + RTEnvironmentRadiance(direction, roughness) * 0.08f;
 			}
+			float3 bounceAlbedo = min(hit.surface.baseColor, 0.85f) * (1.0f - hit.surface.metalness);
+			color += bounceAlbedo * SHARCQuery(hit.surface.position, hit.surface.normal, cameraPosition.xyz);
 			}
 			accumulated += color;
 			if (hit.hit) nearestDistance = min(nearestDistance, hit.distance);
 		}
 		float3 colorValue = accumulated / float(reflectionSamples);
-		colorValue *= lerp(1.0f, 0.30f, roughness);
-		if (g2.x != 0u && g3.y > 1u && roughness > 0.06f) {
+		if (splitLighting && roughness > 0.55f && SharcIsActive()) {
+			float tailBlend = smoothstep(0.55f, 0.80f, roughness);
+			float3 reflDir = reflect(-viewDirection, normal);
+			colorValue = lerp(colorValue, SHARCQuery(position, reflDir, cameraPosition.xyz), tailBlend);
+		}
+		if (!splitLighting && g2.x != 0u && g3.y > 1u && roughness > 0.06f) {
 			float2 motion = RTLoad2(g1.y, gPixel);
 			float2 previousUv = uv + motion;
 			if (all(previousUv >= 0.0f) && all(previousUv < 1.0f)) {
@@ -315,7 +380,7 @@ const REFLECTION = `
 			}
 			}
 		}
-		RTStore(g1.z, id.xy, float4(colorValue, nearestDistance));
+		RTStore(g1.z, id.xy, float4(colorValue, nearestDistance < 9999.0f ? nearestDistance : 0.0f));
 }`;
 
 const AO = `
@@ -363,143 +428,6 @@ const AO = `
 		RTStore(g1.z, id.xy, value);
 }`;
 
-const LIGHTING = `
-float3 RTLightSurface(LightData light,RTSurface surface,uint lightCount){
-		float3 l=light.directionIntensity.xyz;
-		float attenuation=1.0f;
-		if(light.colorType.w>0.5f){
-		float3 delta=light.positionRange.xyz-surface.position;
-		float dist2=max(dot(delta,delta),0.0001f);
-		l=delta*rsqrt(dist2); attenuation=1.0f/(1.0f+dist2);
-		}
-		float ndl=RTDiffuse(surface.normal,l);
-		float metallic=saturate(surface.metalness);
-		float3 diffuse=surface.baseColor*(1.0f-metallic)/3.14159265f;
-		float3 spec=surface.baseColor*metallic/(3.14159265f);
-		return (diffuse+spec)*light.colorType.rgb*light.directionIntensity.w*
-		ndl*attenuation*float(max(lightCount,1u));
-}
-[numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID){
-		if(id.x>=g2.z||id.y>=g2.w)return;
-		float2 uv=(float2(id.xy)+0.5f)/float2(g2.z,g2.w);
-		float3 origin; RTSurface surface=RTScreenSurface(id.xy,origin);
-		RaytracingAccelerationStructure tlas=ResourceDescriptorHeap[g0.x];
-		StructuredBuffer<RTSceneRecord> table=ResourceDescriptorHeap[g0.y];
-		StructuredBuffer<LightData> lights=ResourceDescriptorHeap[g1.w];
-		uint seed=id.x+id.y*g2.z+g3.w*747796405u;
-		uint lightCount=g3.x;
-		float3 color=float3(0.0f,0.0f,0.0f);
-#if defined(RT_MODE_GI)
-		float3 bounce=RTCosineDirection(surface.normal,RTUnit3(seed).xy);
-		RTHit hit=RTTrace(tlas,table,surface.position+surface.normal*config.y,
-		bounce,config.x,0x01u);
-		if(hit.hit&&lightCount>0u){
-		uint selected=min((uint)(RTUnit(seed+91u)*(float)lightCount),lightCount-1u);
-		float3 toLight=lights[selected].directionIntensity.xyz;
-		if(lights[selected].colorType.w>0.5f)
-		toLight=lights[selected].positionRange.xyz-hit.surface.position;
-		float3 direction=normalize(toLight);
-		if(!RTTraceVisibility(tlas,table,hit.surface.position+
-			hit.surface.normal*config.y,direction,config.z,0x02u))
-		color=hit.surface.baseColor*lights[selected].colorType.rgb*
-			lights[selected].directionIntensity.w*RTDiffuse(hit.surface.normal,direction)
-			*float(lightCount);
-		}else if(!hit.hit){color=RTSky(bounce)*surface.baseColor;}
-#else
-		if(lightCount>0u){
-		uint selected=min((uint)(RTUnit(seed)*(float)lightCount),lightCount-1u);
-		float3 toLight=lights[selected].directionIntensity.xyz;
-		if(lights[selected].colorType.w>0.5f)
-		toLight=lights[selected].positionRange.xyz-surface.position;
-		float3 direction=normalize(toLight);
-		if(!RTTraceVisibility(tlas,table,surface.position+surface.normal*config.y,
-			direction,config.z,0x02u))
-		color=RTLightSurface(lights[selected],surface,lightCount);
-		}
-#endif
-		if(g2.x!=0u&&g3.y>1u){float3 old=RTLoad4(g2.x,id.xy).rgb;
-		color=lerp(color,old,config.w);}
-		RTStore(g1.z,id.xy,float4(color,1.0f));
-}`;
-
-const DENOISE = `
-[numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID){
-		if(id.x>=g2.z||id.y>=g2.w)return;
-		int2 gCenter = RTGBufferPixel(id.xy);
-		float depth = RTLoadDepth(g0.z, gCenter);
-		float4 center = RTLoad4(g1.x, id.xy);
-		if (depth >= 0.999999f) {
-		RTStore(g1.z, id.xy, float4(center.rgb, 1.0f));
-		return;
-		}
-		float4 normalRoughnessCenter = RTLoad4(g0.w, gCenter);
-		float3 normal = normalize(normalRoughnessCenter.xyz * 2.0f - 1.0f);
-		float roughnessCenter = normalRoughnessCenter.a;
-		float lumCenter = dot(center.rgb, float3(0.2126f, 0.7152f, 0.0722f));
-		float3 sum = 0.0f; float weight = 0.0f; int step = max(1, (int)config.x);
-		float invDepth = config.z / max(abs(depth), 0.001f);
-		static const float kernel[3] = {0.25f, 0.5f, 0.25f};
-		[unroll] for (int ky = 0; ky < 3; ky++) {
-		[unroll] for (int kx = 0; kx < 3; kx++) {
-		int2 p = clamp(int2(id.xy) + int2((kx - 1) * step, (ky - 1) * step), 0, int2(g2.zw) - 1);
-		int2 gp = RTGBufferPixel(uint2(p));
-		float dn = abs(RTLoadDepth(g0.z, gp) - depth);
-		float4 normalRoughnessSample = RTLoad4(g0.w, gp);
-		float3 nn = normalize(normalRoughnessSample.xyz * 2.0f - 1.0f);
-		float4 sampleValue = RTLoad4(g1.x, p);
-		float lumSample = dot(sampleValue.rgb, float3(0.2126f, 0.7152f, 0.0722f));
-		float spatial = kernel[kx] * kernel[ky];
-		float w = spatial * exp(-dn * invDepth) *
-			pow(saturate(dot(normal, nn)), config.w) *
-			exp(-abs(normalRoughnessSample.a - roughnessCenter) * 8.0f) *
-			exp(-abs(lumSample - lumCenter) * 4.0f);
-		sum += sampleValue.rgb * w;
-		weight += w;
-		}
-		}
-		sum /= max(weight, 0.0001f);
-		RTStore(g1.z, id.xy, float4(sum, 1.0f));
-}`;
-
-const PATH = `
-float3 RTSampleBounce(RTSurface s,float3 incoming,float3 random){
-		if(s.metalness>0.5f)return reflect(incoming,s.normal);
-		return RTCosineDirection(s.normal,random.xy);
-}
-[numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID){
-		if(id.x>=g2.z||id.y>=g2.w)return;
-		float2 uv=(float2(id.xy)+0.5f)/float2(g2.z,g2.w);
-		float4 p0=mul(invViewProj,float4(uv.x*2.0f-1.0f,1.0f-uv.y*2.0f,0.0f,1.0f));
-		float4 p1=mul(invViewProj,float4(uv.x*2.0f-1.0f,1.0f-uv.y*2.0f,1.0f,1.0f));
-		float3 origin=p0.xyz/p0.w,direction=normalize(p1.xyz/p1.w-origin);
-		RaytracingAccelerationStructure tlas=ResourceDescriptorHeap[g0.x];
-		StructuredBuffer<RTSceneRecord> table=ResourceDescriptorHeap[g0.y];
-		uint seed=id.x+id.y*g2.z+g3.w*2891336453u;
-		float3 radiance=0.0f,throughput=float3(1.0f,1.0f,1.0f);
-		for(uint bounce=0u;bounce<(uint)config.x;bounce++){
-		RTHit hit=RTTrace(tlas,table,origin,direction,10000.0f,0x01u);
-		if(!hit.hit){radiance+=throughput*RTSky(direction);break;}
-		radiance+=throughput*hit.surface.emission;
-		throughput*=hit.surface.baseColor*(1.0f-hit.surface.metalness);
-		direction=RTSampleBounce(hit.surface,direction,RTUnit3(seed+bounce*199u));
-		origin=hit.surface.position+hit.surface.normal*config.y;
-		}
-		radiance=min(radiance,float3(config.z,config.z,config.z));
-		float4 previous=g2.x!=0u?RTLoad4(g2.x,id.xy):
-		float4(0.0f,0.0f,0.0f,0.0f);
-		float count=max(config.w,1.0f);
-		float3 accumulated=count>1.0f?(previous.rgb*(count-1.0f)+radiance)/count:radiance;
-		RTStore(g1.z,id.xy,float4(accumulated,count));
-		if (g2.y != 0u) {
-		float3 mapped = g3.z != 0u
-			? (accumulated * (2.51f * accumulated + 0.03f)) /
-			(accumulated * (2.43f * accumulated + 0.59f) + 0.14f)
-			: accumulated;
-		RWTexture2D<float4> target = ResourceDescriptorHeap[g2.y];
-		target[id.xy] = float4(saturate(mapped), 1.0f);
-		}
-}`;
-
 /**
 		* Builds the HLSL source for a ray-tracing pass mode.
 		* @param {string} mode - Shadow, reflection, AO, ReSTIR, GI, path, or denoise mode.
@@ -509,9 +437,9 @@ export function buildRTShader( mode ) {
 
 	const definitions = {
 		shadow: [ 'RT_MODE_SHADOW', SHADOWS ], reflection: [ 'RT_MODE_REFLECTION', REFLECTION ],
-		ao: [ 'RT_MODE_AO', AO ], di: [ 'RT_MODE_DI', LIGHTING ],
-		gi: [ 'RT_MODE_GI', LIGHTING ], denoise: [ 'RT_MODE_DENOISE', DENOISE ],
-		path: [ 'RT_MODE_PATH', PATH ],
+		ao: [ 'RT_MODE_AO', AO ], di: [ 'RT_MODE_DI', RT_MODE_LIGHTING_HLSL ],
+		gi: [ 'RT_MODE_GI', RT_MODE_LIGHTING_HLSL ], denoise: [ 'RT_MODE_DENOISE', RT_MODE_DENOISE_HLSL ],
+		path: [ 'RT_MODE_PATH', RT_MODE_PATH_HLSL ],
 	};
 	const [ name, body ] = definitions[ mode ] || definitions.shadow;
 	return `#define ${name} 1\n${RT_COMMON_HEADER}\n${body}`;

@@ -9,7 +9,11 @@ export class ReSTIRDIPass extends RTPassBase {
 		*/
 	constructor( options = {} ) {
 
-		super( options, 'di' ); this.type = 'ReSTIRDIPass'; this.id = options.id || this.type; this.name = options.name || this.id;
+		super( options, 'di' );
+		this.type = 'ReSTIRDIPass';
+		this.id = options.id || this.type;
+		this.name = options.name || this.id;
+		this.excludeLightIndex = Number.isInteger( options.excludeLightIndex ) ? options.excludeLightIndex : - 1;
 
 	}
 	_shaderSource() {

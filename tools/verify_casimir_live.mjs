@@ -606,7 +606,9 @@ async function runPerformanceMatrix() {
 	} );
 	await waitFrames( 4 );
 	rasterMode.shouldUseRasterGBuffer = renderer._shouldUseRasterGBuffer( engine.scene ) === true;
-	rasterMode.rasterGBufferActive = renderer.rasterGBufferPipeline.active === true;
+	rasterMode.rasterGBufferActive = ( renderer.rasterGBufferPipeline.active === true ||
+		renderer.gBuffer?.mode === 'depth-only' || renderer.gBuffer?.mode === 'mrt' ) &&
+		renderer.gBufferPipeline.active !== true;
 	modes.push( rasterMode );
 	return { modes, capabilities: engine.capabilities,
 		rasterEvidence: { shouldUse: rasterMode.shouldUseRasterGBuffer, active: rasterMode.rasterGBufferActive } };

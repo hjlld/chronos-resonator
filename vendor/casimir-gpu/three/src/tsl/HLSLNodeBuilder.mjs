@@ -4,6 +4,9 @@ import HLSLNodeParser from './HLSLNodeParser.mjs';
 import {
 	attributeSemantics, createFacade, expandScalarSplats, methods, numericHelpers, samplerState, textureHelpers, types,
 } from './HLSLNodeBuilderUtilities.mjs';
+import {
+	MRT_SPLIT_UNIFORM_MATRICES, attachSplitLightingFlows, emitMrtSplitShaders,
+} from './HLSLNodeMrtHelper.mjs';
 
 export { expandScalarSplats } from './HLSLNodeBuilderUtilities.mjs';
 
@@ -18,8 +21,20 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 		this.allowEarlyReturns = true;
 		this.includeHelpers = new Set();
 		this.includeModels = false;
+		this.mrtSplitLighting = false;
 		this.builtinNames = [ 'modelMatrix', 'viewMatrix', 'projectionMatrix', 'modelViewMatrix',
 			'normalMatrix', 'cameraPosition', 'time', 'deltaTime', 'lightsIndex', 'lightCount', 'ambientColor' ];
+
+	}
+
+	prebuild() {
+
+		super.prebuild();
+		if ( this.mrtSplitLighting === true && this.material !== null ) {
+
+			attachSplitLightingFlows( this );
+
+		}
 
 	}
 
@@ -325,6 +340,20 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 
 		}
 
+		if ( this.mrtSplitLighting === true && this.material !== null ) {
+
+			for ( const name of MRT_SPLIT_UNIFORM_MATRICES ) {
+
+				if ( ! uniforms.some( ( uniform ) => uniform.name === name ) ) {
+
+					declaration.push( `\tfloat4x4 ${ name };` );
+
+				}
+
+			}
+
+		}
+
 		for ( const uniform of uniforms ) {
 
 			if ( uniform.type === 'texture' || uniform.type === 'depthTexture' || uniform.type === 'cubeTexture' || uniform.type === 'texture3D' || uniform.type === 'storageTexture' || uniform.type === 'buffer' || uniform.type === 'storageBuffer' || uniform.type === 'indirectStorageBuffer' ) {
@@ -356,14 +385,16 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 	_emitFlow( shaderStage ) {
 
 		let code = this.flowCode[ shaderStage ] || '', result = '0.0';
+		const results = [];
 		const nodes = this.flowNodes[ shaderStage ];
 		for ( const node of nodes ) {
 
 			const data = this.getFlowData( node ); code += `\n${ data.code }`; result = data.result || result;
+			results.push( data.result || '0.0' );
 
 		}
 
-		return { code, result };
+		return { code, result, results };
 
 	}
 
@@ -407,6 +438,16 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 			.map( ( uniform ) => `${ this._storageDescriptor( uniform.name )?.resource || 'RWByteAddressBuffer' } ${
 				uniform.name } = ResourceDescriptorHeap[ NonUniformResourceIndex( ${ uniform.name }_srvIndex ) ];` ).join( '\n' );
 		const rawClipPosition = this.material?.casimirRawClipPosition === true;
+		if ( this.mrtSplitLighting === true ) {
+
+			emitMrtSplitShaders( this, {
+				common, inputMembers, varyingMembers, attributeCopies, varyingVariables,
+				varyingCopies, vertexResources, vertex, fragment, interpolated, rawClipPosition,
+			} );
+			return;
+
+		}
+
 		this.vertexShader = `${ common }\nstruct CasimirVSInput {\n${ inputMembers }\n\tuint casimVertexIndex : SV_VertexID;\n\tuint casimInstanceIndex : SV_InstanceID;\n};\nstruct CasimirVSOutput {\n\tfloat4 position : SV_Position;\n${ varyingMembers }\n};\n${ this.getStructs( 'vertex' ) }\n${ vertexResources }\n${ this.getCodes( 'vertex' ) }\nCasimirVSOutput VSMain( CasimirVSInput input ) {\n\tuint casimirVertexIndex = input.casimVertexIndex;\n\tuint casimirInstanceIndex = input.casimInstanceIndex;\n${ attributeCopies }\n${ varyingVariables }\n${ this.getVars( 'vertex', true ) }\n${ vertex.code }\n\tCasimirVSOutput output;\n\toutput.position = ${ this.format( vertex.result, this.flowNodes.vertex.at( - 1 ).getNodeType( this ), 'vec4' ) };\n${ rawClipPosition ? '' : '\toutput.position.z = 0.5f * ( output.position.z + output.position.w );\n' }${ varyingCopies }\n\treturn output;\n}\n`;
 		this.fragmentShader = `${ common }\nstruct CasimirPSInput {\n\tfloat4 position : SV_Position;\n${ varyingMembers }\n\tbool casimirFrontFacing : SV_IsFrontFace;\n};\nstruct CasimirPSOutput {\n\tfloat4 color : SV_Target0;\n};\n${ this.getStructs( 'fragment' ) }\n${ this.getCodes( 'fragment' ) }\nCasimirPSOutput PSMain( CasimirPSInput input ) {\n\tfloat2 casimirFragCoord = input.position.xy;\n\tbool casimirFrontFacing = input.casimirFrontFacing;\n${ varyingVariables }\n${ this.getVars( 'fragment', true ) }\n${ fragment.code }\n\tCasimirPSOutput output;\n\toutput.color = ${ this.format( fragment.result, this.flowNodes.fragment.at( - 1 ).getNodeType( this ), 'vec4' ) };\n\treturn output;\n}\n`;
 

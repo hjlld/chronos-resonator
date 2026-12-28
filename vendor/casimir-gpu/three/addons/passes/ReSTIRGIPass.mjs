@@ -26,7 +26,7 @@ export class ReSTIRGIPass extends RTPassBase {
 	async compile( device, renderer ) {
 
 		await super.compile( device, renderer );
-		this._ensureReservoirs( 48 );
+		this._ensureReservoirs( 64 );
 		return this;
 
 	}

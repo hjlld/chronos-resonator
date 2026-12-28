@@ -150,11 +150,16 @@ function invert( matrix ) {
 
 	const source = Array.from( matrix );
 	const m = new Float64Array( 16 ), inv = new Float64Array( 16 );
-	for ( let row = 0; row < 4; row ++ ) for ( let column = 0; column < 4; column ++ )
-		m[ row * 4 + column ] = source[ column * 4 + row ];
+	for ( let row = 0; row < 4; row ++ ) {
+
+		inv[ row * 4 + row ] = 1;
+		for ( let column = 0; column < 4; column ++ )
+			m[ row * 4 + column ] = source[ column * 4 + row ];
+
+	}
+
 	for ( let i = 0; i < 4; i ++ ) {
 
-		inv[ i * 4 + i ] = 1;
 		let pivot = i;
 		for ( let row = i + 1; row < 4; row ++ ) if ( Math.abs( m[ row * 4 + i ] ) >
 		Math.abs( m[ pivot * 4 + i ] ) ) pivot = row;

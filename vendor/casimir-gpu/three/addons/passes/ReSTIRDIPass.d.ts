@@ -41,6 +41,10 @@ export interface ReSTIRDIPassOptions {
 
   height?: number;
   /**
+   * Optional deterministic primary shadow light index excluded from stochastic DI resampling.
+   */
+  excludeLightIndex?: number;
+  /**
    * Output resource or value.
    */
 
@@ -81,6 +85,10 @@ export declare class ReSTIRDIPass {
    */
 
   outputResource: TextureResource | null;
+  /**
+   * Optional deterministic primary shadow light index excluded from stochastic DI resampling.
+   */
+  excludeLightIndex: number;
   /**
    * Creates the native wrapper and prepares its resource bindings.
    * @param {ReSTIRDIPassOptions} [options] - Native tuning and limit overrides applied to the call.

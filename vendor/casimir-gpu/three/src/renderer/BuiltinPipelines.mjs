@@ -395,6 +395,7 @@ export class BuiltinPipelines {
 			if ( s?.shader ) this.device.destroy( s.shader );
 
 		}
+
 		this._compiled = null; this._variantPromises.clear();
 
 	}

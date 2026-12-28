@@ -1,8 +1,12 @@
 /**
- * Shared HLSL for ray generation, material lookup, and surface evaluation.
+ * Shared HLSL for ray generation, material lookup, Ray-Cone texture LOD, and surface evaluation.
  * @type {string}
  */
 export const RAY_TRACING_COMMON_HLSL = `
+#if !defined(CASIMIR_RT_WRAP_SAMPLER_DECLARED)
+#define CASIMIR_RT_WRAP_SAMPLER_DECLARED 1
+SamplerState CasimirLinearWrapSampler : register(s0);
+#endif
 struct RTSceneRecord {
   uint vertexSrv, indexSrv, vertexStride, indexOffsetBytes;
   uint vertexBase, positionOffset, normalSrv, normalBase;
@@ -21,6 +25,13 @@ struct RTPackedVertex {
   float4 position;
   float4 normal;
   float4 uv;
+};
+struct RTVgMaterialSlot {
+  float4 baseColor;
+  float4 emissiveAndCutoff;
+  float4 pbrParams;
+  uint4 texMaps0;
+  uint4 texMaps1;
 };
 float3 RTReadFloat3(uint srv, uint structureStride, uint byteOffset) {
   if (structureStride == 12u) {
@@ -76,9 +87,23 @@ float3 RTTransformNormal(const uint matrixRows[12], float3 value) {
       dot(cross(row2, row0), value),
       dot(cross(row0, row1), value)));
 }
-RTSurface RTEvaluateSurface(
+float RTComputeRayConeMip(
+    float2 uv0, float2 uv1, float2 uv2,
+    float3 wp0, float3 wp1, float3 wp2,
+    float2 texDims, float coneWidth, float absNoD) {
+  if (coneWidth <= 0.0f) return 0.0f;
+  float ta = texDims.x * texDims.y * abs(
+      (uv1.x - uv0.x) * (uv2.y - uv0.y) -
+      (uv2.x - uv0.x) * (uv1.y - uv0.y));
+  float pa = length(cross(wp1 - wp0, wp2 - wp0));
+  if (pa <= 1.0e-10f || ta <= 1.0e-10f) return 0.0f;
+  float baseLod = 0.5f * log2(ta / pa);
+  float footprint = max(coneWidth, 1.0e-5f) / max(absNoD, 0.15f);
+  return clamp(baseLod + log2(footprint), 0.0f, 12.0f);
+}
+RTSurface RTEvaluateSurfaceCone(
     StructuredBuffer<RTSceneRecord> table, uint instanceId,
-    uint primitiveIndex, float2 bary) {
+    uint primitiveIndex, float2 bary, float coneWidth, float absNoD) {
   RTSurface outSurface = (RTSurface)0;
   outSurface.alphaTest = 2.0f;
   RTSceneRecord rec = table[instanceId];
@@ -102,29 +127,40 @@ RTSurface RTEvaluateSurface(
   float3 localPosition = float3(0.0f, 0.0f, 0.0f);
   float3 localNormal = float3(0.0f, 0.0f, 0.0f);
   float2 uv = float2(0.0f, 0.0f);
+  float3 positions[3];
+  float2 uvs[3] = {float2(0.0f, 0.0f), float2(0.0f, 0.0f), float2(0.0f, 0.0f)};
+  float slotHint = 0.0f;
   if (rec.packed != 0u) {
     StructuredBuffer<RTPackedVertex> vertices =
         ResourceDescriptorHeap[NonUniformResourceIndex(rec.vertexSrv)];
     [unroll] for (uint i = 0u; i < 3u; ++i) {
       RTPackedVertex vertex = vertices[ids[i]];
+      positions[i] = vertex.position.xyz;
+      uvs[i] = vertex.uv.xy;
+      if (i == 0u) slotHint = vertex.uv.z;
       localPosition += weights[i] * vertex.position.xyz;
       localNormal += weights[i] * vertex.normal.xyz;
       uv += weights[i] * vertex.uv.xy;
     }
   } else {
-    float3 positions[3];
+    uint vStructStride = rec.vertexStructStride & 0xffffu;
+    uint nStructStride = rec.normalStructStride & 0xffffu;
+    uint uStructStride = rec.uvStructStride & 0xffffu;
     [unroll] for (uint j = 0u; j < 3u; ++j) {
       uint vertexByte = rec.vertexBase + ids[j] * rec.vertexStride;
       positions[j] = RTReadFloat3(
-          rec.vertexSrv, rec.vertexStructStride,
+          rec.vertexSrv, vStructStride,
           vertexByte + rec.positionOffset);
       localPosition += weights[j] * positions[j];
       if (rec.normalSrv != 0u) localNormal += weights[j] * RTReadFloat3(
-          rec.normalSrv, rec.normalStructStride,
+          rec.normalSrv, nStructStride,
           rec.normalBase + ids[j] * rec.normalStride);
-      if (rec.uvSrv != 0u) uv += weights[j] * RTReadFloat2(
-          rec.uvSrv, rec.uvStructStride,
-          rec.uvBase + ids[j] * rec.uvStride);
+      if (rec.uvSrv != 0u) {
+        uvs[j] = RTReadFloat2(
+            rec.uvSrv, uStructStride,
+            rec.uvBase + ids[j] * rec.uvStride);
+        uv += weights[j] * uvs[j];
+      }
     }
     if (rec.normalSrv == 0u) {
       float3 face = cross(positions[1] - positions[0],
@@ -133,29 +169,83 @@ RTSurface RTEvaluateSurface(
           normalize(face) : float3(0.0f, 0.0f, 1.0f);
     }
   }
+  float3 wp0 = RTTransformPoint(rec.world, positions[0]);
+  float3 wp1 = RTTransformPoint(rec.world, positions[1]);
+  float3 wp2 = RTTransformPoint(rec.world, positions[2]);
   float3 worldNormal = RTTransformNormal(rec.world, localNormal);
   if (any(isnan(worldNormal)) || any(isinf(worldNormal))) {
     worldNormal = float3(0.0f, 1.0f, 0.0f);
   }
+
   float4 baseColor = rec.baseColor;
-  float2 wrappedUv = frac(uv);
-  if (rec.baseMapIndex != 0u) {
+  float3 emissionRgb = rec.emissiveOpacity.rgb;
+  float roughness = rec.surface.x;
+  float metalness = rec.surface.y;
+  float alphaTest = rec.surface.z;
+  uint baseMapIdx = rec.baseMapIndex;
+  uint emissiveMapIdx = rec.emissiveMapIndex;
+  uint roughMapIdx = rec.vertexStructStride >> 16u;
+  uint metalMapIdx = rec.normalStructStride >> 16u;
+  bool packedMrGb = (rec.materialFlags & 2u) != 0u;
+
+  if (rec.packed != 0u && (rec.materialFlags & 0x100u) != 0u && rec.normalSrv != 0u) {
+    StructuredBuffer<RTVgMaterialSlot> multiMats =
+        ResourceDescriptorHeap[NonUniformResourceIndex(rec.normalSrv)];
+    uint slotCount = max(rec.normalStride, 1u);
+    uint slotIdx = min((uint)max(slotHint + 0.5f, 0.0f), slotCount - 1u);
+    RTVgMaterialSlot m = multiMats[rec.normalBase + slotIdx];
+    baseColor = m.baseColor;
+    emissionRgb = m.emissiveAndCutoff.rgb;
+    alphaTest = m.emissiveAndCutoff.w;
+    roughness = m.pbrParams.x;
+    metalness = m.pbrParams.y;
+    baseMapIdx = m.texMaps0.x;
+    roughMapIdx = m.texMaps0.z;
+    metalMapIdx = m.texMaps0.w;
+    emissiveMapIdx = m.texMaps1.x;
+    packedMrGb = (m.texMaps1.y & 4u) != 0u;
+  }
+
+  float2 uvFlip = float2(frac(uv.x), 1.0f - frac(uv.y));
+  if (baseMapIdx != 0u) {
     Texture2D<float4> tex = ResourceDescriptorHeap[
-        NonUniformResourceIndex(rec.baseMapIndex)];
+        NonUniformResourceIndex(baseMapIdx)];
     uint width, height;
     tex.GetDimensions(width, height);
-    baseColor *= tex.Load(int3(clamp(int2(wrappedUv * float2(width, height)),
-        0, int2(width - 1u, height - 1u)), 0));
+    float mip = RTComputeRayConeMip(uvs[0], uvs[1], uvs[2], wp0, wp1, wp2,
+        float2(width, height), coneWidth, absNoD);
+    baseColor *= tex.SampleLevel(CasimirLinearWrapSampler, uvFlip, mip);
   }
-  float4 emission = float4(rec.emissiveOpacity.rgb, 1.0f);
-  if (rec.emissiveMapIndex != 0u) {
+  if (emissiveMapIdx != 0u) {
     Texture2D<float4> map = ResourceDescriptorHeap[
-        NonUniformResourceIndex(rec.emissiveMapIndex)];
+        NonUniformResourceIndex(emissiveMapIdx)];
     uint ew, eh;
     map.GetDimensions(ew, eh);
-    emission.rgb *= map.Load(int3(clamp(int2(wrappedUv * float2(ew, eh)),
-        0, int2(ew - 1u, eh - 1u)), 0)).rgb;
+    float mip = RTComputeRayConeMip(uvs[0], uvs[1], uvs[2], wp0, wp1, wp2,
+        float2(ew, eh), coneWidth, absNoD);
+    emissionRgb *= map.SampleLevel(CasimirLinearWrapSampler, uvFlip, mip).rgb;
   }
+  if (roughMapIdx != 0u) {
+    Texture2D<float4> rTex = ResourceDescriptorHeap[
+        NonUniformResourceIndex(roughMapIdx)];
+    uint rw, rh;
+    rTex.GetDimensions(rw, rh);
+    float mip = RTComputeRayConeMip(uvs[0], uvs[1], uvs[2], wp0, wp1, wp2,
+        float2(rw, rh), coneWidth, absNoD);
+    float4 rSample = rTex.SampleLevel(CasimirLinearWrapSampler, uvFlip, mip);
+    roughness *= packedMrGb ? rSample.g : rSample.r;
+  }
+  if (metalMapIdx != 0u) {
+    Texture2D<float4> mTex = ResourceDescriptorHeap[
+        NonUniformResourceIndex(metalMapIdx)];
+    uint mw, mh;
+    mTex.GetDimensions(mw, mh);
+    float mip = RTComputeRayConeMip(uvs[0], uvs[1], uvs[2], wp0, wp1, wp2,
+        float2(mw, mh), coneWidth, absNoD);
+    float4 mSample = mTex.SampleLevel(CasimirLinearWrapSampler, uvFlip, mip);
+    metalness *= packedMrGb ? mSample.b : mSample.r;
+  }
+
   outSurface.position = RTTransformPoint(rec.world, localPosition);
   outSurface.previousPosition =
       RTTransformPoint(rec.previousWorld, localPosition);
@@ -163,12 +253,17 @@ RTSurface RTEvaluateSurface(
   outSurface.uv = uv;
   outSurface.baseColor = baseColor.rgb;
   outSurface.alpha = baseColor.a;
-  outSurface.emission = emission.rgb;
-  outSurface.roughness = rec.surface.x;
-  outSurface.metalness = rec.surface.y;
-  outSurface.alphaTest = rec.surface.z;
+  outSurface.emission = emissionRgb;
+  outSurface.roughness = clamp(roughness, 0.04f, 1.0f);
+  outSurface.metalness = saturate(metalness);
+  outSurface.alphaTest = alphaTest;
   outSurface.instanceId = instanceId;
   return outSurface;
+}
+RTSurface RTEvaluateSurface(
+    StructuredBuffer<RTSceneRecord> table, uint instanceId,
+    uint primitiveIndex, float2 bary) {
+  return RTEvaluateSurfaceCone(table, instanceId, primitiveIndex, bary, 0.0f, 1.0f);
 }
 bool RTAcceptHit(StructuredBuffer<RTSceneRecord> table, uint instanceId,
                  uint primitiveIndex, float2 bary) {

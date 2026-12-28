@@ -277,9 +277,14 @@ export class UpscalerPass {
 	guides( context ) {
 
 		const g = context.gBuffer || context.renderState?.gBuffer || {};
-		return { depth: g.depth, mvec: g.motionVectors, normalRoughness: g.normalRoughness,
-			albedoMetallic: g.albedoMetallic, diffAlbedo: g.albedoMetallic, specAlbedo: g.albedoMetallic,
-			normalRough: g.normalRoughness };
+		return {
+			depth: g.depth, mvec: g.motionVectors, normalRoughness: g.normalRoughness,
+			albedoMetallic: g.albedoMetallic,
+			diffAlbedo: g.diffuseAlbedo || g.albedoMetallic,
+			specAlbedo: g.specularAlbedo || g.albedoMetallic,
+			normalRough: g.normalRoughness,
+			...( g.specularHitDistance ? { specHitDist: g.specularHitDistance } : {} ),
+		};
 
 	}
 	/** Restores renderer state and removes the pass from its graph. */

@@ -181,7 +181,7 @@ function bindGameUi( engine ) {
 		const raster = name === 'medium' || name === 'performance';
 		engine.setRenderMode?.( 'hybrid' );
 		if ( caps.dxr && typeof engine.toggleDxr === 'function' ) engine.toggleDxr( dxrOn );
-		if ( caps.dxr && typeof engine.toggleGi === 'function' ) engine.toggleGi( name === 'ultra' );
+		if ( caps.dxr && typeof engine.toggleGi === 'function' ) engine.toggleGi( name === 'ultra' || name === 'high' );
 		if ( dlss && caps.dlssRr && typeof engine.toggleDlssRr === 'function' ) {
 
 			engine.toggleDlssRr( name === 'ultra' );

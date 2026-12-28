@@ -5,6 +5,7 @@ export default defineConfig( {
 	base: './',
 	resolve: {
 		alias: {
+			'@casimir-gpu/three/addons/virtual-geometry': resolve( __dirname, 'vendor/casimir-gpu/three/addons/virtual-geometry/index.mjs' ),
 			'@casimir-gpu/three/addons': resolve( __dirname, 'vendor/casimir-gpu/three/addons' ),
 			'@casimir-gpu/three/renderer': resolve( __dirname, 'vendor/casimir-gpu/three/renderer.mjs' ),
 			'@casimir-gpu/three/renderer.mjs': resolve( __dirname, 'vendor/casimir-gpu/three/renderer.mjs' ),

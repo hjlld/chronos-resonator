@@ -139,11 +139,34 @@ export class RTPassBase {
 
 	}
 
-	_disposeReservoirs() {
+	_retireResource( resource ) {
+
+		if ( ! resource?.handle ) return;
+		if ( Array.isArray( this._renderer?._retiredTargets ) ) {
+
+			this._renderer._retiredTargets.push( {
+				resource,
+				afterFrame: ( this._renderer.info?.render?.frame ?? 0 ) + 2,
+			} );
+
+		} else {
+
+			this._device?.destroy( resource );
+
+		}
+
+	}
+
+	_disposeReservoirs( defer = false ) {
 
 		for ( const buffer of this._reservoirs || [] ) {
 
-			if ( buffer?.handle ) this._device.destroy( buffer );
+			if ( buffer?.handle ) {
+
+				if ( defer ) this._retireResource( buffer );
+				else this._device.destroy( buffer );
+
+			}
 
 		}
 
@@ -220,15 +243,15 @@ export class RTPassBase {
 			this.height = height;
 			if ( ! this.output?.handle ) {
 
-				this._output?.handle && this._device.destroy( this._output );
+				this._retireResource( this._output );
 				this._output = null;
 
 			}
 
-			this._history?.handle && this._device.destroy( this._history );
+			this._retireResource( this._history );
 			this._history = null;
 			this._historyValid = false;
-			this._disposeReservoirs();
+			this._disposeReservoirs( true );
 			this.outputResource = null;
 			if ( this._reservoirStride ) this._ensureReservoirs( this._reservoirStride );
 
@@ -325,7 +348,8 @@ export class RTPassBase {
 		constants[ 15 ] = this._frame;
 		floats.set( this._configuration(), 16 );
 		const environment = context.scene?.environment;
-		const environmentAvailable = this._passKind === 'reflection' && environment?.isTexture === true;
+		const environmentAvailable = ( this._passKind === 'reflection' ||
+			this._passKind === 'gi' || this._passKind === 'path' ) && environment?.isTexture === true;
 		const env = environmentAvailable ? environmentInfo( renderer, environment ) : { index: 0xffffffff, isCube: false };
 		constants[ 21 ] = environmentAvailable ? env.index : 0xffffffff;
 		floats[ 20 ] = environmentAvailable
@@ -333,8 +357,9 @@ export class RTPassBase {
 			: 0;
 		const allOpaque = ! acceleration.instances?.some( ( instance ) =>
 			( ( instance.flags & 1 ) !== 0 ) || instance.blasRecord?.descriptor?.opaque === false );
+		const splitActive = renderer._needsSplitLighting?.() === true;
 		const spp = Math.max( 1, Math.min( 8, Math.trunc( this.samplesPerPixel || 1 ) ) );
-		constants[ 22 ] = ( allOpaque ? 1 : 0 ) | ( env.isCube ? 2 : 0 ) | ( spp << 8 );
+		constants[ 22 ] = ( allOpaque ? 1 : 0 ) | ( env.isCube ? 2 : 0 ) | ( splitActive ? 4 : 0 ) | ( spp << 8 );
 		const gW = gBuffer.depth?.width || fullWidth;
 		const gH = gBuffer.depth?.height || fullHeight;
 		constants[ 23 ] = ( gW & 0xffff ) | ( ( gH & 0xffff ) << 16 );
@@ -361,6 +386,23 @@ export class RTPassBase {
 
 			floats[ 60 ] = jitter[ 0 ];
 			floats[ 61 ] = jitter[ 1 ];
+
+		}
+
+		const sharc = context.renderState?.worldRadianceCache || renderer._worldRadianceCache;
+		const excludedLight = Number.isInteger( this.excludeLightIndex ) && this.excludeLightIndex >= 0
+			? ( this.excludeLightIndex + 1 ) & 0xffff : 0;
+		if ( sharc?.enabled && sharc.keysUavIndex > 0 && sharc.accumUavIndex > 0 && sharc.resolvedSrvIndex > 0 ) {
+
+			constants[ 59 ] = ( ( sharc.keysUavIndex & 0xffff ) | ( ( sharc.accumUavIndex & 0xffff ) << 16 ) ) >>> 0;
+			constants[ 62 ] = ( ( sharc.resolvedSrvIndex & 0xffff ) | ( excludedLight << 16 ) ) >>> 0;
+			floats[ 63 ] = sharc.baseCellSize;
+
+		} else {
+
+			constants[ 59 ] = 0;
+			constants[ 62 ] = ( excludedLight << 16 ) >>> 0;
+			floats[ 63 ] = 0;
 
 		}
 

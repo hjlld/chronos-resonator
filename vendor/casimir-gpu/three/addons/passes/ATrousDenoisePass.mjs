@@ -1,4 +1,4 @@
-import { BarrierKind, BarrierResourceKind, ResourceState } from '@casimir-gpu/gpu';
+import { BarrierKind, BarrierResourceKind, GpuTextureFormat, ResourceState, TextureUsage } from '@casimir-gpu/gpu';
 import { RTPassBase } from './RTPassBase.mjs';
 import { ATROUS_COMPOSE_SHADER, ATROUS_COPY_SHADER } from './ATrousDenoiseShader.mjs';
 import { waitNextFrame, waitShaderDiagnostic } from '../../src/renderer/UniformPacker.mjs';
@@ -77,17 +77,28 @@ export class ATrousDenoisePass extends RTPassBase {
 	_ensureOutputs() {
 
 		const width = this.width, height = this.height;
-		if ( this._ping?.width === width && this._ping?.height === height &&
-			this._frameSnapshot ) return;
-		for ( const texture of [ this._ping, this._pong, this._frameSnapshot ] ) {
+		const fullWidth = this._renderer?.renderWidth || this._renderer?.viewport?.width || width;
+		const fullHeight = this._renderer?.renderHeight || this._renderer?.viewport?.height || height;
+		if ( ! this._ping || this._ping.width !== width || this._ping.height !== height ) {
 
-			if ( texture?.handle ) this._device.destroy( texture );
+			this._retireResource( this._ping );
+			this._retireResource( this._pong );
+			this._ping = this._createTexture();
+			this._pong = this._createTexture();
 
 		}
 
-		this._ping = this._createTexture();
-		this._pong = this._createTexture();
-		this._frameSnapshot = this._createTexture();
+		if ( ! this._frameSnapshot || this._frameSnapshot.width !== fullWidth || this._frameSnapshot.height !== fullHeight ) {
+
+			this._retireResource( this._frameSnapshot );
+			this._frameSnapshot = this._device.createTexture( {
+				width: fullWidth, height: fullHeight,
+				format: GpuTextureFormat.RGBA16_FLOAT, bindless: true,
+				usage: TextureUsage.STORAGE | TextureUsage.SAMPLED | TextureUsage.COPY_DST,
+				label: `${this.name} snapshot`,
+			} );
+
+		}
 
 	}
 
@@ -130,17 +141,26 @@ export class ATrousDenoisePass extends RTPassBase {
 
 		if ( this.enabled === false ) return this;
 		const renderer = this._renderer;
-		const width = renderer.renderWidth || renderer.viewport.width;
-		const height = renderer.renderHeight || renderer.viewport.height;
+		const fullWidth = renderer.renderWidth || renderer.viewport.width;
+		const fullHeight = renderer.renderHeight || renderer.viewport.height;
+		const width = Math.max( 1, Math.round( fullWidth * this.resolutionScale ) );
+		const height = Math.max( 1, Math.round( fullHeight * this.resolutionScale ) );
 		if ( this._autoSize && renderer?.viewport &&
 			( this.width !== width || this.height !== height ) ) {
 
 			this.width = width;
 			this.height = height;
-			if ( this._ping?.handle ) this._device.destroy( this._ping );
-			if ( this._pong?.handle ) this._device.destroy( this._pong );
-			if ( this._frameSnapshot?.handle ) this._device.destroy( this._frameSnapshot );
-			this._ping = null; this._pong = null; this._frameSnapshot = null;
+			this._retireResource( this._ping );
+			this._retireResource( this._pong );
+			this._ping = null; this._pong = null;
+
+		}
+
+		if ( this._frameSnapshot &&
+			( this._frameSnapshot.width !== fullWidth || this._frameSnapshot.height !== fullHeight ) ) {
+
+			this._retireResource( this._frameSnapshot );
+			this._frameSnapshot = null;
 
 		}
 
@@ -175,6 +195,8 @@ export class ATrousDenoisePass extends RTPassBase {
 
 			const gpu = this._device, target = context.renderState?.colorTarget || context.frameTarget;
 			const composeOut = context.renderState ? this._frameSnapshot : target;
+			const fullWidth = renderer.renderWidth || renderer.viewport.width;
+			const fullHeight = renderer.renderHeight || renderer.viewport.height;
 			const descriptor = ( resource, view ) => resource?.handle
 				? gpu.getDescriptorIndex( resource, view ) : 0;
 			const channel = ( key ) => active[ key ] ? descriptor(
@@ -194,9 +216,9 @@ export class ATrousDenoisePass extends RTPassBase {
 				encoder.barrier?.( [ srv( target ), uav( this._frameSnapshot ) ] );
 				const copy = new Uint32Array( 16 );
 				copy.set( [ descriptor( target, 'srv' ),
-					descriptor( this._frameSnapshot, 'uav' ), this.width, this.height ] );
+					descriptor( this._frameSnapshot, 'uav' ), fullWidth, fullHeight ] );
 				encoder.dispatchCompute( { pipeline: this._auxiliary.copy.pipeline,
-					workgroups: [ Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 ],
+					workgroups: [ Math.ceil( fullWidth / 8 ), Math.ceil( fullHeight / 8 ), 1 ],
 					constants: copy, explicitSync: true } );
 				baseTex = this._frameSnapshot;
 
@@ -211,8 +233,6 @@ export class ATrousDenoisePass extends RTPassBase {
 			}
 
 			encoder.barrier?.( composeBarriers );
-			const fullWidth = renderer.renderWidth || renderer.viewport.width;
-			const fullHeight = renderer.renderHeight || renderer.viewport.height;
 			const constants = new Uint32Array( 64 );
 			const floats = new Float32Array( constants.buffer );
 			constants.set( [

@@ -15,6 +15,10 @@ import type {
 } from '../exporters/OfflineExporter.js';
 import type { PhysicsWorld, PhysicsWorldOptions } from '../physics/PhysicsWorld.js';
 import type { PhysicsBodyEntry, PhysicsBodyOptions } from '../physics/PhysicsWorld.js';
+import type { AutoExposurePass } from '../passes/AutoExposurePass.js';
+import type { CasimirRadiancePass, CasimirRadiancePassOptions } from '../passes/CasimirRadiancePass.js';
+import type { PostCompositePass } from '../passes/PostCompositePass.js';
+import type { SkyAtmospherePass } from '../passes/SkyAtmospherePass.js';
 import type {
   JsonObject, NativeRenderer, Object3D, PerspectiveCamera, RenderGraphDiagnosticSnapshot, Scene,
 } from '@casimir-gpu/three';
@@ -44,6 +48,16 @@ export interface DirectorStageOptions {
   physicsOptions?: PhysicsWorldOptions;
   /** Publish the stage as `globalThis.__casimirDirectorStage` for browser automation. */
   exposeGlobal?: boolean;
+  /** Stage lighting rig preset (`'classic'` three-point default or `'physical-sky'` Hillaire atmosphere + CasimirRadiancePass + AgX). */
+  lightingPreset?: 'classic' | 'physical-sky';
+  /** Initial solar elevation angle in degrees when `lightingPreset` is `'physical-sky'`. */
+  sunElevation?: number;
+  /** Initial solar azimuth angle in degrees when `lightingPreset` is `'physical-sky'`. */
+  sunAzimuth?: number;
+  /** Atmospheric turbidity in `[1, 10]` when `lightingPreset` is `'physical-sky'`. */
+  turbidity?: number;
+  /** Optional multi-scale global illumination settings forwarded to CasimirRadiancePass. */
+  radianceOptions?: CasimirRadiancePassOptions;
 }
 
 /** Transform and appearance values used to spawn a stage entity. */
@@ -248,6 +262,16 @@ export declare class DirectorStage implements DirectorTelemetryStage {
   readonly audioTracks: readonly DirectorAudioTrack[];
   /** Active camera shot, or null. */
   readonly activeShot: DirectorActiveShot | null;
+  /** Active stage lighting rig preset (`'classic'` or `'physical-sky'`). */
+  readonly lightingPreset: 'classic' | 'physical-sky';
+  /** Physical atmosphere pass owned by `'physical-sky'` preset, or null. */
+  readonly skyPass: SkyAtmospherePass | null;
+  /** Unified global illumination orchestrator owned by `'physical-sky'` preset, or null. */
+  readonly radiancePass: CasimirRadiancePass | null;
+  /** Histogram auto-exposure pass owned by `'physical-sky'` preset, or null. */
+  readonly autoExposurePass: AutoExposurePass | null;
+  /** AgX fused post-composite pass owned by `'physical-sky'` preset, or null. */
+  readonly postCompositePass: PostCompositePass | null;
   /** Registers one unique asset and returns its frozen descriptor. */
   registerAsset(asset: DirectorAsset): Readonly<DirectorAsset>;
   /** Returns descriptors of all registered assets. */

@@ -67,6 +67,7 @@ export function installAdapterBindings( device, context ) {
 					bindlessSm66: false,
 					int64TypedAtomics: false,
 					int64GroupSharedAtomics: false,
+					int64DescriptorHeapAtomics: false,
 					waveOps: false,
 					nativeFp16: false,
 					vrsTier2: false,

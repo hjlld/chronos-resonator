@@ -35,6 +35,7 @@ export class NativeGpuDevice {}
 
 let sharedWebGpuPromise = null;
 let sharedWebGpuRecord = null;
+let sharedWebGpuRetryAfterMs = 0;
 
 /**
  * Acquires the page-wide WebGPU device used only to drive Dawn's native canvas
@@ -45,28 +46,43 @@ export function ensureSharedWebGpuDevice() {
 
 	if ( sharedWebGpuRecord ) return Promise.resolve( sharedWebGpuRecord );
 	if ( sharedWebGpuPromise ) return sharedWebGpuPromise;
+	const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+	if ( sharedWebGpuRetryAfterMs > 0 && now < sharedWebGpuRetryAfterMs ) return Promise.resolve( null );
 	const gpu = globalThis.navigator?.gpu;
 	if ( ! gpu || typeof gpu.requestAdapter !== 'function' ) return Promise.resolve( null );
 	sharedWebGpuPromise = Promise.resolve()
 		.then( () => gpu.requestAdapter( { powerPreference: 'high-performance' } ) )
 		.then( async ( adapter ) => {
 
-			if ( ! adapter ) return null;
+			if ( ! adapter ) {
+
+				sharedWebGpuRetryAfterMs = ( typeof performance !== 'undefined' ? performance.now() : Date.now() ) + 500;
+				return null;
+
+			}
+
 			const device = await adapter.requestDevice();
 			const format = gpu.getPreferredCanvasFormat?.() || 'bgra8unorm';
 			const record = { adapter, device, format };
 			sharedWebGpuRecord = record;
+			sharedWebGpuRetryAfterMs = 0;
 			device.lost?.then?.( () => {
 
 				if ( sharedWebGpuRecord !== record ) return;
 				sharedWebGpuRecord = null;
 				sharedWebGpuPromise = null;
+				sharedWebGpuRetryAfterMs = ( typeof performance !== 'undefined' ? performance.now() : Date.now() ) + 500;
 
 			} ).catch?.( () => {} );
 			return record;
 
 		} )
-		.catch( () => null )
+		.catch( () => {
+
+			sharedWebGpuRetryAfterMs = ( typeof performance !== 'undefined' ? performance.now() : Date.now() ) + 500;
+			return null;
+
+		} )
 		.finally( () => {
 
 			if ( ! sharedWebGpuRecord ) sharedWebGpuPromise = null;
@@ -199,10 +215,16 @@ export function requestNativeDevice( options = {} ) {
 		return !! gpuCtx;
 
 	};
+
 	const reconfigureCanvas = () => {
 
 		if ( ! isNative || ! boundCanvas || ! boundGpuCtx || ! sharedWebGpuRecord ) return false;
-		try { boundGpuCtx.unconfigure?.(); } catch {}
+		try {
+
+			boundGpuCtx.unconfigure?.();
+
+		} catch {}
+
 		resetConfiguration();
 		return configureCanvas( boundCanvas, boundGpuCtx, sharedWebGpuRecord );
 

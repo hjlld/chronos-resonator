@@ -152,6 +152,22 @@ export function installDirectorStageLifecycle( DirectorStage ) {
 
 			this._entities.clear();
 			this._audio.length = 0;
+			this.postCompositePass?.dispose?.();
+			if ( this.autoExposurePass ) {
+
+				try {
+
+					this.renderer?.renderGraph?.removePass?.( this.autoExposurePass.id );
+
+				} catch {}
+
+				this.autoExposurePass.dispose?.();
+
+			}
+
+			this.radiancePass?.dispose?.();
+			this.skyPass?.dispose?.();
+			this.postCompositePass = this.autoExposurePass = this.radiancePass = this.skyPass = null;
 			if ( this._ownsPhysics ) this.physicsWorld.dispose?.();
 			if ( globalThis.__casimirDirectorStage === this ) delete globalThis.__casimirDirectorStage;
 			this._disposed = true;

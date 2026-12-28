@@ -125,6 +125,7 @@
       "@casimir-gpu/three/renderer": "./vendor/casimir-gpu/three/renderer.mjs?v=3.0.12",
       "@casimir-gpu/three/renderer.mjs": "./vendor/casimir-gpu/three/renderer.mjs?v=3.0.12",
       "@casimir-gpu/three/addons/": "./vendor/casimir-gpu/three/addons/",
+      "@casimir-gpu/three/addons/virtual-geometry": "./vendor/casimir-gpu/three/addons/virtual-geometry/index.mjs?v=3.0.12",
       "@casimir-gpu/three/tsl": "./vendor/casimir-gpu/three/tsl.mjs?v=3.0.12",
       "@casimir-gpu/three/tsl.mjs": "./vendor/casimir-gpu/three/tsl.mjs?v=3.0.12",
       "@casimir-gpu/three/upstream": "./vendor/casimir-gpu/three/src/upstream/index.mjs?v=3.0.12",
@@ -224,7 +225,7 @@
             <div class="setting"><div class="setting-title">Rendering Architecture<small>Hybrid uses real-time DXR; reference mode accumulates path samples.</small></div>
               <select id="architecture-select"><option value="hybrid">Hybrid Real-Time</option><option value="pathtrace">Reference Path Tracer</option></select></div>
             <div class="setting"><div class="setting-title">Ray-Traced Reflections, Soft Shadows &amp; RTAO<small>Off switches to the fast RasterGBufferPipeline.</small></div><button id="dxr-toggle" class="control-btn" type="button">On</button></div>
-            <div class="setting"><div class="setting-title">Ray-Traced Global Illumination (ReSTIR GI)<small>One-bounce diffuse reconstruction in the hybrid DXR pass.</small></div><button id="gi-toggle" class="control-btn" type="button">Off</button></div>
+            <div class="setting"><div class="setting-title">Ray-Traced Global Illumination (SHaRC + Bent Normals)<small>4-cascade multi-bounce spatial hash cache + HZB Visibility-Bitmask Bent Normals.</small></div><button id="gi-toggle" class="control-btn" type="button">On</button></div>
             <div class="setting"><div class="setting-title">DLSS Ray Reconstruction<small id="rr-status">Requires DLSS and active ray tracing.</small></div><button id="rr-toggle" class="control-btn" type="button">Off</button></div>
           </section>
           <section class="category-panel" data-panel="atmosphere" hidden>

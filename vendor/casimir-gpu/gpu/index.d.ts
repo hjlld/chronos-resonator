@@ -2067,6 +2067,8 @@ export interface AdapterFeatures {
   int64TypedAtomics: boolean;
   /** Group-shared 64-bit atomic operations. */
   int64GroupSharedAtomics: boolean;
+  /** Descriptor-heap 64-bit atomic operations (D3D12 Options11). */
+  int64DescriptorHeapAtomics: boolean;
   /** Wave intrinsic support. */
   waveOps: boolean;
   /** Native half-precision support. */
@@ -2446,6 +2448,16 @@ export interface RenderPassDescriptor {
    */
 
   stencilClear?: number;
+  /**
+   * Explicit render-pass width in pixels for attachment-less UAV-only passes.
+   */
+
+  width?: number;
+  /**
+   * Explicit render-pass height in pixels for attachment-less UAV-only passes.
+   */
+
+  height?: number;
   /**
    * Variable-rate shading attachment and its per-pass decoding state.
    */

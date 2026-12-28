@@ -220,6 +220,7 @@ export class JoltWorld {
 			}
 
 		}
+
 		this.lastStepStats = stats ?? EMPTY_STEP_STATS;
 		return this.lastStepStats;
 
