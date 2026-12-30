@@ -182,7 +182,7 @@ export class HLSLMaterial extends Material {
 			vertexShader, fragmentShader, inputStreams: activeInputStreams,
 			cullMode: this.side === 0 ? CullMode.BACK : this.side === 1 ? CullMode.FRONT : CullMode.NONE,
 			depthTest: this.depthTest ? 1 : 0, depthWrite: this.depthWrite ? 1 : 0,
-			depthFunc: this.depthFunc ?? DepthFunc.LESS_EQUAL, blendMode: this.blending ?? BlendMode.OPAQUE,
+			depthFunc: this.depthFunc ?? DepthFunc.GREATER_EQUAL, blendMode: this.blending ?? BlendMode.OPAQUE,
 			colorFormat: GpuTextureFormat.RGBA16_FLOAT,
 			depthFormat: this.depthTest ? GpuTextureFormat.D32_FLOAT : GpuTextureFormat.INVALID,
 		} );

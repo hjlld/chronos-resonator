@@ -1,11 +1,12 @@
 import { GpuTextureFormat, TextureUsage } from '@casimir-gpu/gpu';
+import { isReversedZ, remapProjectionToD3D12 } from '../internal/renderer/DepthConvention.mjs';
 import {
 	RAY_TRACING_COMMON_HLSL, RT_SURFACE_STRUCT,
 } from '../raytracing/RayTracingCommonHlsl.mjs';
 import { RayTracingSceneTable } from '../raytracing/RayTracingSceneTable.mjs';
 import { waitNextFrame, waitShaderDiagnostic } from './UniformPacker.mjs';
 
-const SOURCE = ( opaqueOnly ) => `
+const SOURCE = ( opaqueOnly, reversedZ = true ) => `
 cbuffer Params : register(b0) { uint4 gParams[16]; };
 ${RT_SURFACE_STRUCT}
 ${RAY_TRACING_COMMON_HLSL}
@@ -75,7 +76,7 @@ void GBufferMain(uint3 id : SV_DispatchThreadID) {
 		` }
 		float4 albedo = float4(0.0f, 0.0f, 0.0f, 0.0f);
 		float4 normal = float4(0.0f, 0.0f, 0.0f, 0.0f);
-		float depth = 1.0f;
+		float depth = ${ reversedZ ? '0.0f' : '1.0f' };
 		float2 motion = float2(0.0f, 0.0f);
 		if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		RTSurface surface = RTEvaluateSurface(table,
@@ -229,10 +230,11 @@ export class GBufferPipeline {
 	async compile() {
 
 		if ( this.compiled ) return;
+		const reversedZ = isReversedZ( this.renderer );
 		const compileVariant = async ( key, opaqueOnly ) => {
 
 			const shader = this.device.createShaderModule( {
-				source: SOURCE( opaqueOnly ), stage: 'compute', entryPoint: 'GBufferMain',
+				source: SOURCE( opaqueOnly, reversedZ ), stage: 'compute', entryPoint: 'GBufferMain',
 				target: 'cs_6_6',
 			} );
 			await waitShaderDiagnostic( this.device, shader, `GBufferPipeline ${key}` );
@@ -299,15 +301,7 @@ export class GBufferPipeline {
 
 	_viewProjection( camera ) {
 
-		const projection = camera.projectionMatrix.clone();
-		const clip = projection.elements;
-		for ( let c = 0; c < 4; c ++ ) {
-
-			const z = c * 4 + 2, w = c * 4 + 3;
-			clip[ z ] = 0.5 * ( clip[ z ] + clip[ w ] );
-
-		}
-
+		const projection = remapProjectionToD3D12( camera.projectionMatrix.clone(), isReversedZ( this.renderer ) );
 		return multiply( projection.elements, camera.matrixWorldInverse.elements );
 
 	}

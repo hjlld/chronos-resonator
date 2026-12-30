@@ -13,10 +13,23 @@ function bytesOf( data ) {
 
 }
 
+function needsPadTo4( attribute ) {
+
+	if ( ! attribute || attribute.isInterleavedBufferAttribute || attribute.gpuBuffer?.isStorageBuffer ) return false;
+	const arr = attribute.array;
+	return attribute.itemSize === 3 && (
+		arr instanceof Int16Array || arr instanceof Uint16Array ||
+		arr instanceof Int8Array || arr instanceof Uint8Array ||
+		arr instanceof Uint8ClampedArray
+	);
+
+}
+
 function strideOf( attribute ) {
 
 	if ( attribute.isInterleavedBufferAttribute ) return attribute.data.stride * ( attribute.data.array.BYTES_PER_ELEMENT || 4 );
 	if ( attribute.byteStride ) return attribute.byteStride;
+	if ( needsPadTo4( attribute ) ) return 4 * ( attribute.array.BYTES_PER_ELEMENT || 1 );
 	return attribute.itemSize * ( attribute.array.BYTES_PER_ELEMENT || 4 );
 
 }
@@ -24,6 +37,29 @@ function strideOf( attribute ) {
 function rawBytes( attribute ) {
 
 	if ( attribute.isInterleavedBufferAttribute ) return bytesOf( attribute.data.array );
+	if ( needsPadTo4( attribute ) ) {
+
+		const src = attribute.array;
+		const count = Math.floor( src.length / 3 );
+		const Ctor = src.constructor;
+		const dst = new Ctor( count * 4 );
+		const padVal = attribute.normalized === true
+			? ( src instanceof Uint8Array || src instanceof Uint8ClampedArray ? 255
+				: src instanceof Uint16Array ? 65535 : 0 )
+			: 0;
+		for ( let i = 0; i < count; i ++ ) {
+
+			dst[ i * 4 ] = src[ i * 3 ];
+			dst[ i * 4 + 1 ] = src[ i * 3 + 1 ];
+			dst[ i * 4 + 2 ] = src[ i * 3 + 2 ];
+			dst[ i * 4 + 3 ] = padVal;
+
+		}
+
+		return bytesOf( dst );
+
+	}
+
 	return bytesOf( attribute.array );
 
 }
@@ -32,20 +68,41 @@ const spritePositions = new Float32Array( [ - 0.5, - 0.5, 0, 0.5, - 0.5, 0, 0.5,
 const spriteUVs = new Float32Array( [ 0, 0, 1, 0, 1, 1, 0, 1 ] );
 const spriteIndices = new Uint16Array( [ 0, 1, 2, 0, 2, 3 ] );
 
+function attributeVersionOf( attribute ) {
+
+	return attribute?.isInterleavedBufferAttribute
+		? ( attribute.data?.version ?? 0 )
+		: ( attribute?.version ?? 0 );
+
+}
+
 function geometrySignature( owner, geometry ) {
 
 	if ( owner?.isSprite ) return 'sprite';
-	const positionVersion = geometry.attributes?.position?.version ?? 0;
-	const indexVersion = geometry.index?.version ?? 0;
-	const drawRange = geometry.drawRange, range = drawRange ? `${drawRange.start ?? 0}:${drawRange.count ?? Infinity}` : '';
-	const pointSize = owner?.isPoints ? Number( owner.material?.size ) || 1 : '';
 	const kind = owner?.isPoints ? 'points' : owner?.isLineSegments ? 'line-segments' :
 		owner?.isLineLoop ? 'line-loop' : owner?.isLine ? 'line' : 'mesh';
+	const drawRange = geometry.drawRange, range = drawRange ? `${drawRange.start ?? 0}:${drawRange.count ?? Infinity}` : '';
+	const pointSize = owner?.isPoints ? Number( owner.material?.size ) || 1 : '';
 	const instance = owner?.isInstancedMesh
 		? `:m:${Boolean( owner.instanceMatrix )}:${owner.instanceMatrix?.array?.byteLength ?? 0}` +
 			`:c:${Boolean( owner.instanceColor )}:${owner.instanceColor?.array?.byteLength ?? 0}`
 		: '';
-	return `${kind}:${positionVersion}:${indexVersion}:${range}:${pointSize}${instance}`;
+	if ( kind !== 'mesh' ) {
+
+		const positionVersion = attributeVersionOf( geometry.attributes?.position );
+		const colorVersion = attributeVersionOf( geometry.attributes?.color );
+		const indexVersion = geometry.index?.version ?? 0;
+		return `${kind}:${positionVersion}:${colorVersion}:${indexVersion}:${range}:${pointSize}${instance}`;
+
+	}
+
+	const attrLayout = Object.entries( geometry.attributes || {} )
+		.map( ( [ name, attr ] ) => `${name}:${attr?.gpuBuffer?.isStorageBuffer ? 's' : rawBytes( attr ).byteLength}:${strideOf( attr )}:${attr?.isInstancedBufferAttribute ? 1 : 0}` )
+		.join( ',' );
+	const indexLayout = geometry.index
+		? `${rawBytes( geometry.index ).byteLength}:${geometry.index.array?.BYTES_PER_ELEMENT || 2}`
+		: `synth:${geometry.attributes?.position?.count ?? 0}`;
+	return `${kind}:${attrLayout}|${indexLayout}:${range}${instance}`;
 
 }
 
@@ -112,6 +169,7 @@ export class GpuResourceCache {
 
 			if ( cached.signature === signature ) {
 
+				this._syncGeometryAttributes( sourceGeometry, cached );
 				this._updateInstanceData( object, cached );
 				this._updateMorphGeometry( object, cached );
 				return cached;
@@ -191,7 +249,8 @@ export class GpuResourceCache {
 		}
 
 		const record = { geometry, signature, attributes: new Map(), views: [], index: null, instanceMatrix: null, instanceColor: null,
-			instanceMatrixVersion: object?.instanceMatrix?.version ?? - 1, instanceColorVersion: object?.instanceColor?.version ?? - 1, resources: [] };
+			instanceMatrixVersion: object?.instanceMatrix?.version ?? - 1, instanceColorVersion: object?.instanceColor?.version ?? - 1,
+			attributeVersions: new Map(), interleavedVersions: new Map(), indexVersion: geometry.index?.version ?? - 1, resources: [] };
 		const interleaved = new Map();
 		for ( const [ name, attribute ] of Object.entries( geometry.attributes || {} ) ) {
 
@@ -206,6 +265,7 @@ export class GpuResourceCache {
 
 					const shared = this._buffer( { sizeBytes: attribute.data.array.byteLength, usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, bindless: true, label: `${name} interleaved` }, rawBytes( attribute ) );
 					interleaved.set( attribute.data, shared ); record.resources.push( shared );
+					record.interleavedVersions.set( attribute.data, { resource: shared, version: attribute.data.version ?? 0 } );
 
 				}
 
@@ -215,6 +275,7 @@ export class GpuResourceCache {
 
 				resource = this._buffer( { sizeBytes: rawBytes( attribute ).byteLength, usage: BufferUsage.VERTEX | BufferUsage.COPY_DST, bindless: true, label: `${name} vertices` }, rawBytes( attribute ) );
 				record.resources.push( resource );
+				record.attributeVersions.set( name, attribute.version ?? 0 );
 
 			}
 
@@ -269,7 +330,7 @@ export class GpuResourceCache {
 
 			if ( object.instanceMatrix?.array?.byteLength ) {
 
-				record.instanceMatrix = this._buffer( { sizeBytes: object.instanceMatrix.array.byteLength, usage: BufferUsage.STORAGE | BufferUsage.COPY_DST,
+				record.instanceMatrix = this._buffer( { sizeBytes: object.instanceMatrix.array.byteLength, usage: BufferUsage.VERTEX | BufferUsage.STORAGE | BufferUsage.COPY_DST,
 					structureStride: 64, bindless: true, label: 'instance matrices' }, bytesOf( object.instanceMatrix.array ) );
 				record.resources.push( record.instanceMatrix );
 
@@ -277,7 +338,7 @@ export class GpuResourceCache {
 
 			if ( object.instanceColor?.array?.byteLength ) {
 
-				record.instanceColor = this._buffer( { sizeBytes: object.instanceColor.array.byteLength, usage: BufferUsage.STORAGE | BufferUsage.COPY_DST,
+				record.instanceColor = this._buffer( { sizeBytes: object.instanceColor.array.byteLength, usage: BufferUsage.VERTEX | BufferUsage.STORAGE | BufferUsage.COPY_DST,
 					bindless: true, label: 'instance colors' }, bytesOf( object.instanceColor.array ) );
 				record.resources.push( record.instanceColor );
 
@@ -294,6 +355,65 @@ export class GpuResourceCache {
 		variants.set( family, record );
 		this.info.geometries = [ ...this._geometries.values() ].reduce( ( total, entries ) => total + entries.size, 0 );
 		return record;
+
+	}
+	_syncGeometryAttributes( sourceGeometry, record ) {
+
+		if ( ! sourceGeometry || record.geometry !== sourceGeometry ) return;
+		for ( const [ data, entry ] of record.interleavedVersions ) {
+
+			const version = data?.version ?? 0;
+			if ( version !== entry.version && data?.array?.byteLength ) {
+
+				if ( ! this.device.writeBuffer( entry.resource, 0, bytesOf( data.array ) ) ) {
+
+					throw new Error( 'GpuResourceCache failed to update interleaved vertex attribute' );
+
+				}
+
+				entry.version = version;
+
+			}
+
+		}
+
+		for ( const [ name, view ] of record.attributes ) {
+
+			const attribute = sourceGeometry.attributes?.[ name ];
+			if ( ! attribute || attribute.isInterleavedBufferAttribute || attribute.gpuBuffer?.isStorageBuffer ) continue;
+			const version = attribute.version ?? 0;
+			if ( version !== record.attributeVersions.get( name ) ) {
+
+				const bytes = rawBytes( attribute );
+				if ( bytes.byteLength > 0 && ! this.device.writeBuffer( view.resource, 0, bytes ) ) {
+
+					throw new Error( `GpuResourceCache failed to update vertex attribute ${name}` );
+
+				}
+
+				record.attributeVersions.set( name, version );
+
+			}
+
+		}
+
+		if ( sourceGeometry.index && record.index && ! record.index.synthesized ) {
+
+			const version = sourceGeometry.index.version ?? 0;
+			if ( version !== record.indexVersion ) {
+
+				const bytes = rawBytes( sourceGeometry.index );
+				if ( bytes.byteLength > 0 && ! this.device.writeBuffer( record.index.resource, 0, bytes ) ) {
+
+					throw new Error( 'GpuResourceCache failed to update index buffer' );
+
+				}
+
+				record.indexVersion = version;
+
+			}
+
+		}
 
 	}
 	_updateInstanceData( object, record ) {

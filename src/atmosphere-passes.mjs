@@ -33,7 +33,7 @@ function d3d12ViewProjection( THREE, camera, target ) {
 	for ( let column = 0; column < 4; column ++ ) {
 
 		const z = column * 4 + 2;
-		e[ z ] = 0.5 * ( e[ z ] + e[ column * 4 + 3 ] );
+		e[ z ] = 0.5 * ( e[ column * 4 + 3 ] - e[ z ] );
 
 	}
 	return target.multiply( camera.matrixWorldInverse );
@@ -337,9 +337,9 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float time = cameraPosAndTime.w;
 	float3 sunDir = normalize( sunDirAndDensity.xyz );
 	float densityControl = max( sunDirAndDensity.w, 0.0 );
-	float3 surface = ReconstructWorld( depth, uv );
+	float3 surface = ReconstructWorld( max( depth, 0.0001 ), uv );
 	float3 rayDelta = surface - cameraPos;
-	if ( depth >= 0.99999 ) rayDelta = normalize( rayDelta + float3( 0.0, 1.0e-5, 0.0 ) ) * 32.0;
+	if ( depth <= 0.00001 ) rayDelta = normalize( rayDelta + float3( 0.0, 1.0e-5, 0.0 ) ) * 32.0;
 	float rayLength = min( max( length( rayDelta ), 0.05 ), 30.0 );
 	float3 rayDir = normalize( rayDelta );
 	// Interleaved Gradient Noise: clean blue-noise-like spatial dithering without clumping or temporal shimmer
@@ -448,7 +448,7 @@ cbuffer BlurParams : register( b0 ) {
 };
 
 float ReconstructDistance( float depth, float2 uv ) {
-	if ( depth >= 0.99999 ) return 32.0;
+	if ( depth <= 0.00001 ) return 32.0;
 	float2 ndc = float2( uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0 );
 	float4 w = invCol0 * ndc.x + invCol1 * ndc.y + invCol2 * depth + invCol3;
 	float3 worldPos = w.xyz / max( abs( w.w ), 1.0e-6 );
@@ -530,7 +530,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		( 1.0 - fracH.x ) * ( 1.0 - fracH.y ), fracH.x * ( 1.0 - fracH.y ),
 		( 1.0 - fracH.x ) * fracH.y, fracH.x * fracH.y
 	};
-	float depthScale = 1.0 / max( 0.0006, ( 1.0 - centerDepth ) * 0.14 );
+	float depthScale = 1.0 / max( 0.0006, centerDepth * 0.14 );
 	float4 sumVol = 0.0;
 	float sumW = 0.0;
 	[unroll]

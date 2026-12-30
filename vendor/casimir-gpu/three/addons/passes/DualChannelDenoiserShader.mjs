@@ -68,7 +68,9 @@ void TemporalDualCS(uint3 tid : SV_DispatchThreadID) {
 	int2 gPx = MapGBufferPx(tid.xy);
 	float depth = depthTex.Load(int3(gPx, 0));
 	float4 nr = nrTex.Load(int3(gPx, 0));
-	if (depth >= 0.99999f || nr.w < 0.0f) {
+	bool isRevZ = (srvs2.w & 2u) != 0u;
+	bool isSky = isRevZ ? (depth <= 1.0e-5f) : (depth >= 0.99999f);
+	if (isSky || nr.w < 0.0f) {
 		outDiff[tid.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
 		outSpec[tid.xy] = float4(0.0f, 0.0f, 0.0f, 0.0f);
 		outShad[tid.xy] = float4(1.0f, 1.0f, 1.0f, 0.0f);
@@ -136,7 +138,8 @@ void TemporalDualCS(uint3 tid : SV_DispatchThreadID) {
 		float prevDepth = depthTex.Load(int3(prevGPx, 0));
 		float4 prevNr = nrTex.Load(int3(prevGPx, 0));
 		float3 prevNormal = normalize(prevNr.xyz * 2.0f - 1.0f);
-		bool surfaceConsistent = prevDepth < 0.99999f && prevNr.w >= 0.0f &&
+		bool prevValid = isRevZ ? (prevDepth > 1.0e-5f) : (prevDepth < 0.99999f);
+		bool surfaceConsistent = prevValid && prevNr.w >= 0.0f &&
 			abs(prevDepth - depth) <= max(0.01f, 0.03f * abs(depth)) &&
 			dot(prevNormal, normal) >= 0.88f;
 
@@ -186,7 +189,8 @@ void TemporalDualCS(uint3 tid : SV_DispatchThreadID) {
 			float prevDepth = depthTex.Load(int3(checkGPx, 0));
 			float4 prevNr = nrTex.Load(int3(checkGPx, 0));
 			float3 prevNormal = normalize(prevNr.xyz * 2.0f - 1.0f);
-			bool specConsistent = prevDepth < 0.99999f && prevNr.w >= 0.0f &&
+			bool specPrevValid = isRevZ ? (prevDepth > 1.0e-5f) : (prevDepth < 0.99999f);
+			bool specConsistent = specPrevValid && prevNr.w >= 0.0f &&
 				abs(prevNr.w - roughness) <= 0.12f &&
 				dot(prevNormal, normal) >= lerp(0.985f, 0.88f, saturate(roughness * 2.0f));
 
@@ -267,7 +271,9 @@ void SpatialATrousDualCS(uint3 tid : SV_DispatchThreadID) {
 	float4 specC = inSpec.Load(int3(centerPx, 0));
 	float4 shadC = inShad.Load(int3(centerPx, 0));
 
-	if (depthC >= 0.99999f || nrC.w < 0.0f) {
+	bool isRevZ = (srvs1.w & 8u) != 0u;
+	bool centerSky = isRevZ ? (depthC <= 1.0e-5f) : (depthC >= 0.99999f);
+	if (centerSky || nrC.w < 0.0f) {
 		outDiff[tid.xy] = diffC;
 		outSpec[tid.xy] = specC;
 		outShad[tid.xy] = shadC;
@@ -318,7 +324,7 @@ void SpatialATrousDualCS(uint3 tid : SV_DispatchThreadID) {
 				int2 gp = MapGPx(uint2(p), dims.xy, uavs.w);
 				float dS = depthTex.Load(int3(gp, 0));
 				float4 nrS = nrTex.Load(int3(gp, 0));
-				if (dS < 0.99999f && nrS.w >= 0.0f) {
+				if ((isRevZ ? (dS > 1.0e-5f) : (dS < 0.99999f)) && nrS.w >= 0.0f) {
 					float3 posS = ReconstructP((float2(p) + 0.5f) * invSize, dS);
 					float planeDist = abs(dot(normC, posS - posC));
 					float3 normS = normalize(nrS.xyz * 2.0f - 1.0f);
@@ -337,7 +343,7 @@ void SpatialATrousDualCS(uint3 tid : SV_DispatchThreadID) {
 				int2 gp = MapGPx(uint2(p), dims.xy, uavs.w);
 				float dS = depthTex.Load(int3(gp, 0));
 				float4 nrS = nrTex.Load(int3(gp, 0));
-				if (dS < 0.99999f && nrS.w >= 0.0f) {
+				if ((isRevZ ? (dS > 1.0e-5f) : (dS < 0.99999f)) && nrS.w >= 0.0f) {
 					float3 posS = ReconstructP((float2(p) + 0.5f) * invSize, dS);
 					float planeDist = abs(dot(normC, posS - posC));
 					float3 normS = normalize(nrS.xyz * 2.0f - 1.0f);
@@ -358,7 +364,7 @@ void SpatialATrousDualCS(uint3 tid : SV_DispatchThreadID) {
 				int2 gp = MapGPx(uint2(p), dims.xy, uavs.w);
 				float dS = depthTex.Load(int3(gp, 0));
 				float4 nrS = nrTex.Load(int3(gp, 0));
-				if (dS < 0.99999f && nrS.w >= 0.0f) {
+				if ((isRevZ ? (dS > 1.0e-5f) : (dS < 0.99999f)) && nrS.w >= 0.0f) {
 					float3 posS = ReconstructP((float2(p) + 0.5f) * invSize, dS);
 					float planeDist = abs(dot(normC, posS - posC));
 					float3 normS = normalize(nrS.xyz * 2.0f - 1.0f);

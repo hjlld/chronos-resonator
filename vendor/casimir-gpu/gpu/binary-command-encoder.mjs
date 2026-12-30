@@ -257,7 +257,8 @@ export class BinaryCommandEncoder {
 		const vHandles = desc.vertexBufferHandles || vertices.map( ( entry ) => entry?.buffer ?? entry );
 		const vOffsets = desc.vertexBufferOffsets || vertices.map( ( entry ) => entry?.offset ?? entry?.offsetBytes ?? 0 );
 		const vStrides = desc.vertexBufferStrides || vertices.map( ( entry ) => entry?.stride ?? entry?.strideBytes ?? 0 );
-		const payload = this._begin( OP.DRAW_INDEXED )._u32( handle( desc.pipeline ) )._u32( count( vHandles.length, 0, 8 ) );
+		const vbCount = count( vHandles.length, 0, 16 );
+		const payload = this._begin( OP.DRAW_INDEXED )._u32( handle( desc.pipeline ) )._u32( vbCount );
 		for ( let index = 0; index < 8; index ++ ) payload._u32( handle( vHandles[ index ] ) );
 		for ( let index = 0; index < 8; index ++ ) payload._u32( count( vOffsets[ index ] ) );
 		for ( let index = 0; index < 8; index ++ ) payload._u32( count( vStrides[ index ] ) );
@@ -273,6 +274,14 @@ export class BinaryCommandEncoder {
 		const srvs = desc.srvs || desc.srvTextures;
 		for ( let index = 0; index < 16; index ++ ) payload._u32( handle( srvs?.[ index ] ) );
 		for ( let index = 0; index < 16; index ++ ) payload._u32( count( desc.samplerModes?.[ index ] ) );
+		if ( vbCount > 8 ) {
+
+			for ( let index = 8; index < 16; index ++ ) payload._u32( handle( vHandles[ index ] ) );
+			for ( let index = 8; index < 16; index ++ ) payload._u32( count( vOffsets[ index ] ) );
+			for ( let index = 8; index < 16; index ++ ) payload._u32( count( vStrides[ index ] ) );
+
+		}
+
 		return this._push( OP.DRAW_INDEXED );
 
 	}

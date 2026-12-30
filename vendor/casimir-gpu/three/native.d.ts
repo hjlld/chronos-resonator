@@ -800,6 +800,24 @@ export class StorageBuffer {
 
   readonly uavIndex: number;
   /**
+   * Configures automatic full-scene traversal (`'auto'`) or explicit dirty-only updates (`'manual'`).
+   * @param {'auto' | 'manual'} mode - Update scheduling mode.
+   * @returns {this}
+   */
+  setUpdateMode(mode: 'auto' | 'manual'): this;
+  /**
+   * Marks one ray-traced object dirty so its BLAS and transform refresh on the next frame.
+   * @param {Object3D} object - Scene object to refresh.
+   * @returns {this}
+   */
+  markDirty(object: Object3D): this;
+  /**
+   * Marks scene ray-tracing membership dirty so the next `ensure()` rebuilds the visible instance list.
+   * @param {Scene | null} [scene] - Optional specific scene, or null for all tracked scenes.
+   * @returns {this}
+   */
+  markStructureDirty(scene?: Scene | null): this;
+  /**
    * Creates the required resource when it is not already present.
    * @param {NativeGpuDevice} [device] - Native Casimir GPU device that owns and executes the resource.
    * @returns {BufferResource}
@@ -1723,6 +1741,11 @@ export interface NativeRendererOptions {
    */
 
   gBufferMode?: 'auto' | 'rayquery';
+  /**
+   * Enables Reversed-Z depth (near=1, far=0, clear=0, GREATER_EQUAL). Defaults to `true`.
+   */
+
+  reversedDepthBuffer?: boolean;
 }
 /**
  * Three-compatible renderer that records scenes into an explicit native render graph.
@@ -1785,6 +1808,36 @@ export class NativeRenderer {
 
   gBufferMode: 'auto' | 'rayquery';
   /**
+   * Whether the renderer uses Reversed-Z depth (default `true`).
+   */
+
+  reversedDepthBuffer: boolean;
+  /**
+   * Depth clear value matching the active depth convention (`0.0` for Reversed-Z, `1.0` for Forward-Z).
+   */
+
+  readonly depthClearValue: number;
+  /**
+   * Depth comparison function matching the active depth convention (`DepthFunc.GREATER_EQUAL` or `DepthFunc.LESS_EQUAL`).
+   */
+
+  readonly depthCompare: number;
+  /**
+   * Clip-space coordinate system constant (`2001` / WebGPU & D3D12 `[0, 1]` depth).
+   */
+
+  readonly coordinateSystem: number;
+  /**
+   * Whether render passes automatically clear color and depth attachments.
+   */
+
+  autoClear: boolean;
+  /**
+   * Three.js XR compatibility stub (`{ enabled: false }`).
+   */
+
+  readonly xr: { enabled: boolean };
+  /**
    * Numeric setting or measurement for `info`.
    */
 
@@ -1812,9 +1865,55 @@ export class NativeRenderer {
   /**
    * Returns the y for NativeRenderer.
    * @param {Scene} [scene] - Root scene graph to render.
+   * @param {Camera | null} [camera] - Optional camera for NodeMaterial compilation.
+   * @param {{ visibleOnly?: boolean; concurrency?: number }} [options] - Pre-compilation options.
    * @returns {Promise<boolean>}
    */
-  ready(scene?: Scene): Promise<boolean>;
+  ready(scene?: Scene, camera?: Camera | null, options?: { visibleOnly?: boolean; concurrency?: number }): Promise<boolean>;
+  /**
+   * Computes the D3D12 clip-space view-projection matrix matching the active depth convention.
+   * @param {Camera} camera - Camera supplying view and projection matrices.
+   * @param {Matrix4} [target] - Optional output matrix.
+   * @returns {Matrix4}
+   */
+  getViewProjectionMatrix(camera: Camera, target?: Matrix4): Matrix4;
+  /**
+   * Binds an offscreen Three.js RenderTarget (or CubeRenderTarget) for subsequent `render()` calls, or `null` for the default swapchain.
+   * @param {RenderTarget | null} renderTarget - Target to bind, or null to restore the default framebuffer.
+   * @param {number} [activeCubeFace] - Active cube face index (`0..5`).
+   * @param {number} [activeMipmapLevel] - Active mipmap level.
+   * @returns {this}
+   */
+  setRenderTarget(renderTarget: RenderTarget | null, activeCubeFace?: number, activeMipmapLevel?: number): this;
+  /**
+   * Returns the currently bound offscreen RenderTarget, or `null` when targeting the swapchain.
+   * @returns {RenderTarget | null}
+   */
+  getRenderTarget(): RenderTarget | null;
+  /**
+   * Returns the active cube face index bound via `setRenderTarget`.
+   * @returns {number}
+   */
+  getActiveCubeFace(): number;
+  /**
+   * Returns the active mipmap level bound via `setRenderTarget`.
+   * @returns {number}
+   */
+  getActiveMipmapLevel(): number;
+  /**
+   * Compiles one NodeMaterial on demand without traversing the entire scene.
+   * @param {Object3D} object - Render object owning the geometry and material.
+   * @param {Material} material - NodeMaterial to compile.
+   * @param {Scene | null} [scene] - Active scene for light nodes.
+   * @param {Camera | null} [camera] - Active camera.
+   * @returns {Promise<unknown>}
+   */
+  compileMaterial(object: Object3D, material: Material, scene?: Scene | null, camera?: Camera | null): Promise<unknown>;
+  /**
+   * Returns whether the renderer can currently submit a frame.
+   * @returns {boolean}
+   */
+  canSubmitFrame(): boolean;
   /**
    * Sets the size represented by this NativeRenderer.
    * @param {number} width - Width in the coordinate space used by the owning declaration.
@@ -1918,6 +2017,138 @@ export class NativeRenderer {
    * Releases native resources held by this NativeRenderer.
    * @returns {void} Completes without returning a value.
    */
+  dispose(): void;
+}
+
+/**
+ * Native D3D12 color and depth attachment bundle allocated for a Three.js RenderTarget.
+ */
+export interface OffscreenRenderTargetBundle {
+  /** Native device owning the attachments. */
+  readonly device: NativeGpuDevice;
+  /** Color render-target texture (2D or Cube). */
+  readonly color: TextureResource;
+  /** Depth-stencil texture (`D32_FLOAT`). */
+  readonly depth: TextureResource;
+  /** Attachment width in pixels. */
+  readonly width: number;
+  /** Attachment height in pixels. */
+  readonly height: number;
+  /** True when the color attachment is a 6-layer cube texture. */
+  readonly isCube: boolean;
+}
+
+/**
+ * Options accepted by `recordOffscreenView` and `OffscreenViewPass`.
+ */
+export interface OffscreenViewPassOptions {
+  /** Stable pass identifier. */
+  id?: string;
+  /** Display name used in diagnostics. */
+  name?: string;
+  /** Whether the pass executes. */
+  enabled?: boolean;
+  /** Pass dependencies. */
+  dependencies?: RenderGraphPassReference[];
+  /** Scene override (defaults to graph context scene). */
+  scene?: Scene | null;
+  /** Camera override (defaults to graph context camera). */
+  camera?: Camera | null;
+  /** Three.js RenderTarget or WebGLCubeRenderTarget to render into. */
+  renderTarget?: RenderTarget | null;
+  /** Explicit native color attachment texture. */
+  colorTarget?: TextureResource | null;
+  /** Explicit native depth attachment texture. */
+  depthTarget?: TextureResource | null;
+  /** Target width override in pixels. */
+  width?: number;
+  /** Target height override in pixels. */
+  height?: number;
+  /** Active cube face index (`0..5`). */
+  activeCubeFace?: number;
+  /** Active mipmap level. */
+  activeMipmapLevel?: number;
+  /** Whether to clear color before drawing (default `true`). */
+  clear?: boolean;
+  /** Whether to clear depth before drawing (default `true`). */
+  clearDepth?: boolean;
+  /** Clear color override. */
+  clearColor?: number | string | Color;
+  /** Clear alpha override. */
+  clearAlpha?: number;
+  /** Optional hook invoked immediately before recording. */
+  beforeRecord?: ((context: PassRecordContext, pass: OffscreenViewPass) => void) | null;
+}
+
+/**
+ * Ensures native D3D12 color and depth textures exist for a Three.js RenderTarget and binds them to `renderTarget.texture.gpuResource`.
+ */
+export declare function ensureRenderTargetResources(device: NativeGpuDevice, renderTarget: RenderTarget): OffscreenRenderTargetBundle;
+
+/**
+ * Records a lightweight offscreen forward+depth scene view into native color+depth targets without main-frame G-Buffer/DXR/Upscaler overhead.
+ */
+export declare function recordOffscreenView(
+  renderer: NativeRenderer,
+  encoder: BinaryCommandEncoder,
+  scene: Scene,
+  camera: Camera,
+  options?: OffscreenViewPassOptions,
+): boolean;
+
+/**
+ * Atomic, composable RenderGraph pass for offscreen multi-camera rendering (mirrors, reflections, cubemaps, portals).
+ */
+export class OffscreenViewPass {
+  /** Read-only pass marker. */
+  readonly isRenderPass: true;
+  /** Pass type string. */
+  readonly type: 'OffscreenViewPass';
+  /** Stable pass identifier. */
+  id: string;
+  /** Pass display name. */
+  name: string;
+  /** Whether the pass executes. */
+  enabled: boolean;
+  /** Pass dependencies. */
+  dependencies: RenderGraphPassReference[];
+  /** Scene override. */
+  scene: Scene | null;
+  /** Camera override. */
+  camera: Camera | null;
+  /** Bound RenderTarget. */
+  renderTarget: RenderTarget | null;
+  /** Explicit native color target. */
+  colorTarget: TextureResource | null;
+  /** Explicit native depth target. */
+  depthTarget: TextureResource | null;
+  /** Active cube face index. */
+  activeCubeFace: number;
+  /** Active mipmap level. */
+  activeMipmapLevel: number;
+  /** Whether to clear color. */
+  clear: boolean;
+  /** Whether to clear depth. */
+  clearDepth: boolean;
+  /** Optional clear color override. */
+  clearColor?: number | string | Color;
+  /** Optional clear alpha override. */
+  clearAlpha?: number;
+  /** Optional pre-record hook. */
+  beforeRecord: ((context: PassRecordContext, pass: OffscreenViewPass) => void) | null;
+  /**
+   * Creates an OffscreenViewPass.
+   * @param {OffscreenViewPassOptions} [options] - Scene, camera, target, and clear options.
+   */
+  constructor(options?: OffscreenViewPassOptions);
+  /**
+   * Records the offscreen camera view into its configured target.
+   * @param {BinaryCommandEncoder} encoder - Active command encoder.
+   * @param {PassRecordContext} [context] - RenderGraph pass context.
+   * @returns {this}
+   */
+  record(encoder: BinaryCommandEncoder, context?: PassRecordContext): this;
+  /** Releases resources owned by this pass's RenderTarget. */
   dispose(): void;
 }
 
@@ -2204,6 +2435,24 @@ export class AccelerationStructureManager {
     createBLAS: number; updateBLAS: number; createTLAS: number; updateTLAS: number;
     blasResources: number; tlasResources: number;
   };
+  /**
+   * Configures automatic full-scene traversal (`'auto'`) or explicit dirty-only updates (`'manual'`).
+   * @param {'auto' | 'manual'} mode - Update scheduling mode.
+   * @returns {this}
+   */
+  setUpdateMode(mode: 'auto' | 'manual'): this;
+  /**
+   * Marks one ray-traced object dirty so its BLAS and transform refresh on the next frame.
+   * @param {Object3D} object - Scene object to refresh.
+   * @returns {this}
+   */
+  markDirty(object: Object3D): this;
+  /**
+   * Marks scene ray-tracing membership dirty so the next `ensure()` rebuilds the visible instance list.
+   * @param {Scene | null} [scene] - Optional specific scene, or null for all tracked scenes.
+   * @returns {this}
+   */
+  markStructureDirty(scene?: Scene | null): this;
   /**
    * Creates the required resource when it is not already present.
    * @param {Scene} scene - Root scene graph to render.

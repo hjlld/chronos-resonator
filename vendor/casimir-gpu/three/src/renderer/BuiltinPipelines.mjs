@@ -1,6 +1,7 @@
 import {
-	BlendMode, CBufferPacker, CullMode, DepthFunc, GpuTextureFormat, VertexFormat,
+	BlendMode, CBufferPacker, CullMode, GpuTextureFormat, VertexFormat,
 } from '@casimir-gpu/gpu';
+import { depthCompareOf } from '../internal/renderer/DepthConvention.mjs';
 import { waitNextFrame, waitShaderDiagnostic } from './UniformPacker.mjs';
 import { packBuiltinDraw, packLegacyBuiltinUniforms } from './BuiltinUniformEncoder.mjs';
 import {
@@ -104,10 +105,11 @@ export class BuiltinPipelines {
 		* Creates a compiler.
 		* @param {ConstructorParameters<typeof import('@casimir-gpu/three').BuiltinPipelines>[0]} device - Native graphics device.
 		* @param {ConstructorParameters<typeof import('@casimir-gpu/three').BuiltinPipelines>[1]} cache - Resource cache.
+		* @param {import('./NativeRenderer.mjs').NativeRenderer | null} [renderer=null] - Active renderer.
 		*/
-	constructor( device, cache ) {
+	constructor( device, cache, renderer = null ) {
 
-		this.device = device; this.cache = cache; this._compiled = null;
+		this.device = device; this.cache = cache; this.renderer = renderer; this._compiled = null;
 		this._building = null;
 		this._variantPromises = new Map();
 
@@ -126,7 +128,7 @@ export class BuiltinPipelines {
 			vertexShader: vs.shader, fragmentShader: fs.shader,
 			inputStreams: variant.streams.map( ( { attributeName: _attributeName, ...stream } ) => stream ),
 			colorFormat: GpuTextureFormat.RGBA16_FLOAT, depthFormat: GpuTextureFormat.D32_FLOAT,
-			depthTest: 1, depthWrite: 1, depthFunc: DepthFunc.LESS_EQUAL,
+			depthTest: 1, depthWrite: 1, depthFunc: depthCompareOf( this.renderer ),
 			cullMode: state.cullMode ?? CullMode.BACK, blendMode: state.blendMode ?? BlendMode.OPAQUE,
 		};
 		if ( Array.isArray( state.colorFormats ) ) desc.colorFormats = state.colorFormats;

@@ -1,4 +1,4 @@
-import { BufferUsage } from '@casimir-gpu/gpu';
+import { BufferUsage, VertexFormat } from '@casimir-gpu/gpu';
 
 const IDENTITY = Object.freeze( [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 ] );
 const sourceIds = new WeakMap();
@@ -99,11 +99,64 @@ export class AccelerationStructureManager {
 		this.scenes = new WeakMap();
 		this._liveScenes = new Set();
 		this._blasBindings = new WeakMap();
+		this._updateMode = 'auto';
+		this._dirtyObjects = new WeakSet();
 		this.stats = {
 			createBLAS: 0, updateBLAS: 0, createTLAS: 0, updateTLAS: 0,
 			blasResources: 0, tlasResources: 0,
 		};
 		this._disposed = false;
+
+	}
+
+	/**
+	 * Configures automatic full-scene traversal ('auto') or explicit dirty-only updates ('manual').
+	 * @param {'auto' | 'manual'} mode - Update scheduling mode.
+	 * @returns {this} This manager.
+	 */
+	setUpdateMode( mode ) {
+
+		this._updateMode = mode === 'manual' ? 'manual' : 'auto';
+		return this;
+
+	}
+
+	/**
+	 * Marks one ray-traced object dirty so its BLAS and transform refresh on the next frame.
+	 * @param {import('@casimir-gpu/three').Object3D} object - Scene object to refresh.
+	 * @returns {this} This manager.
+	 */
+	markDirty( object ) {
+
+		if ( object ) this._dirtyObjects.add( object );
+		return this;
+
+	}
+
+	/**
+	 * Marks scene object membership dirty so the next ensure() re-traverses visible meshes.
+	 * @param {import('@casimir-gpu/three').Scene | null} [scene=null] - Optional target scene, or null for all tracked scenes.
+	 * @returns {this} This manager.
+	 */
+	markStructureDirty( scene = null ) {
+
+		if ( scene ) {
+
+			const rec = this.scenes.get( scene );
+			if ( rec ) rec._structureDirty = true;
+
+		} else {
+
+			for ( const s of this._liveScenes ) {
+
+				const rec = this.scenes.get( s );
+				if ( rec ) rec._structureDirty = true;
+
+			}
+
+		}
+
+		return this;
 
 	}
 
@@ -179,9 +232,38 @@ export class AccelerationStructureManager {
 		const indexByteOffset = index?.offset ?? 0;
 		const topology = object.geometry.userData?.allowUpdate === true ||
 		position.attribute?.gpuBuffer?.isStorageBuffer === true;
+		const posAttr = position.attribute;
+		const posArray = posAttr?.isInterleavedBufferAttribute ? posAttr.data?.array : posAttr?.array;
+		let vertexFormat = VertexFormat.FLOAT3;
+		let needsFloat32Unpack = false;
+		if ( posArray && ! ( posArray instanceof Float32Array ) ) {
+
+			if ( posArray instanceof Int16Array && posAttr.normalized === true && position.stride === 8 && ( position.offset & 1 ) === 0 ) {
+
+				vertexFormat = VertexFormat.SHORT4_SNORM;
+
+			} else if ( typeof Float16Array !== 'undefined' && posArray instanceof Float16Array && position.stride === 8 && ( position.offset & 1 ) === 0 ) {
+
+				vertexFormat = VertexFormat.HALF4;
+
+			} else {
+
+				needsFloat32Unpack = true;
+
+			}
+
+		} else if ( position.stride < 12 || ( position.stride & 3 ) !== 0 || ( position.offset & 3 ) !== 0 ) {
+
+			needsFloat32Unpack = true;
+
+		}
+
 		return {
 			source: object.geometry,
 			vertexBuffer: position.resource,
+			vertexAttribute: posAttr,
+			vertexFormat,
+			needsFloat32Unpack,
 			vertexCount: position.count,
 			vertexStride: position.stride,
 			vertexByteOffset: position.offset,
@@ -197,6 +279,57 @@ export class AccelerationStructureManager {
 				object.geometry.userData?.topologyVersion ?? 0,
 				position.count, indexCount,
 			] ),
+		};
+
+	}
+
+	_ensureBlasVertices( descriptor, record ) {
+
+		if ( ! descriptor.needsFloat32Unpack ) {
+
+			return {
+				vertexBuffer: descriptor.vertexBuffer,
+				vertexStride: descriptor.vertexStride,
+				vertexByteOffset: descriptor.vertexByteOffset,
+				vertexFormat: descriptor.vertexFormat ?? VertexFormat.FLOAT3,
+			};
+
+		}
+
+		const attr = descriptor.vertexAttribute;
+		const count = descriptor.vertexCount;
+		const unpacked = new Float32Array( count * 3 );
+		for ( let i = 0; i < count; i ++ ) {
+
+			unpacked[ i * 3 ] = attr.getX( i );
+			unpacked[ i * 3 + 1 ] = attr.getY( i );
+			unpacked[ i * 3 + 2 ] = attr.getZ( i );
+
+		}
+
+		if ( ! record.generatedVertex || record.generatedVertex.sizeBytes < unpacked.byteLength ) {
+
+			if ( record.generatedVertex ) this.device.destroy( record.generatedVertex );
+			record.generatedVertex = this.device.createBuffer( {
+				sizeBytes: Math.max( unpacked.byteLength, 12 ),
+				usage: BufferUsage.VERTEX | BufferUsage.COPY_DST,
+				bindless: true,
+				label: 'Ray tracing unpacked positions',
+			} );
+
+		}
+
+		if ( ! record.generatedVertex?.handle || ! this.device.writeBuffer( record.generatedVertex, 0, unpacked ) ) {
+
+			throw new Error( 'Failed to upload unpacked ray tracing vertex buffer' );
+
+		}
+
+		return {
+			vertexBuffer: record.generatedVertex,
+			vertexStride: 12,
+			vertexByteOffset: 0,
+			vertexFormat: VertexFormat.FLOAT3,
 		};
 
 	}
@@ -279,8 +412,9 @@ export class AccelerationStructureManager {
 
 		if ( record.blas && record.signature === descriptor.signature ) return record;
 		const indexBuffer = this._ensureIndices( descriptor, record );
-		const build = { vertexBuffer: descriptor.vertexBuffer, vertexCount: descriptor.vertexCount, vertexStride: descriptor.vertexStride,
-			vertexByteOffset: descriptor.vertexByteOffset, indexBuffer, indexByteOffset: descriptor.indexByteOffset,
+		const vertexData = this._ensureBlasVertices( descriptor, record );
+		const build = { vertexBuffer: vertexData.vertexBuffer, vertexCount: descriptor.vertexCount, vertexStride: vertexData.vertexStride,
+			vertexByteOffset: vertexData.vertexByteOffset, vertexFormat: vertexData.vertexFormat, indexBuffer, indexByteOffset: descriptor.indexByteOffset,
 			indexCount: descriptor.indexCount, allowUpdate: descriptor.allowUpdate, opaque: ! alphaCutout,
 			geometryFlags: alphaCutout ? 1 : 0 };
 		if ( ! record.blas ) {
@@ -357,15 +491,39 @@ export class AccelerationStructureManager {
 
 	_collect( scene, encoder ) {
 
-		scene.updateMatrixWorld?.();
-		const record = this.scenes.get( scene ) ?? {
+		const existing = this.scenes.get( scene );
+		const record = existing ?? {
 			blas: new Map(), tlas: null, instances: [], mapping: new Map(),
 			signature: 0, pendingEncoder: null, _instanceCount: 0,
-			_collectVisible: null, _visibleObjects: [],
+			_collectVisible: null, _visibleObjects: [], _slots: new WeakMap(),
+			_initialized: false, _structureDirty: true,
 		};
 		this.scenes.set( scene, record );
 		this._liveScenes.add( scene );
 		record.pendingEncoder = encoder ?? null;
+
+		if ( this._updateMode === 'manual' && record._initialized && ! record._structureDirty ) {
+
+			for ( const object of record._visibleObjects ) {
+
+				const isStatic = object.userData?.rtStatic === true;
+				const dirty = this._dirtyObjects.has( object );
+				if ( isStatic && ! dirty ) continue;
+				if ( dirty ) this._dirtyObjects.delete( object );
+				object.updateWorldMatrix?.( false, false );
+				const slot = record._slots.get( object );
+				if ( ! slot ) continue;
+				const blasRecord = this._ensureBlas( object, record );
+				if ( blasRecord ) this._instancesForObject( object, blasRecord.blas, blasRecord, record.instances, slot.start );
+
+			}
+
+			record.pendingEncoder = null;
+			return record;
+
+		}
+
+		scene.updateMatrixWorld?.();
 		record._collectVisible ??= ( object ) => {
 
 			if ( isRayTracingObject( object ) ) record._visibleObjects.push( object );
@@ -378,15 +536,31 @@ export class AccelerationStructureManager {
 		let instanceCount = 0;
 		for ( const object of objects ) {
 
+			const prevSlot = record._slots.get( object );
+			const isStatic = object.userData?.rtStatic === true;
+			const dirty = this._dirtyObjects.has( object );
+			if ( isStatic && ! dirty && prevSlot && prevSlot.start === instanceCount &&
+				record.instances[ instanceCount ]?.object === object && prevSlot.blasRecord?.blas ) {
+
+				instanceCount += prevSlot.count;
+				continue;
+
+			}
+
+			if ( dirty ) this._dirtyObjects.delete( object );
 			const blasRecord = this._ensureBlas( object, record );
 			if ( ! blasRecord ) continue;
-			instanceCount += this._instancesForObject( object, blasRecord.blas, blasRecord,
+			const added = this._instancesForObject( object, blasRecord.blas, blasRecord,
 				record.instances, instanceCount );
+			record._slots.set( object, { start: instanceCount, count: added, blasRecord } );
+			instanceCount += added;
 
 		}
 
 		record.instances.length = instanceCount;
 		record._instanceCount = instanceCount;
+		record._initialized = true;
+		record._structureDirty = false;
 		record.pendingEncoder = null;
 		record.objects = objects;
 		return record;
@@ -507,6 +681,7 @@ export class AccelerationStructureManager {
 			if ( ! record ) continue;
 			for ( const blas of record.blas.values() ) {
 
+				if ( blas.generatedVertex ) this.device.destroy( blas.generatedVertex );
 				if ( blas.generatedIndex ) this.device.destroy( blas.generatedIndex );
 				if ( blas.blas ) this.device.destroy( blas.blas );
 

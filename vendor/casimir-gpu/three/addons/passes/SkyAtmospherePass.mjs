@@ -495,11 +495,18 @@ export class SkyAtmospherePass {
 		const outTex = this._ensureOutput( width, height );
 
 		const camera = context.camera;
+		const reversedZ = ( context.renderer || this._renderer )?.reversedDepthBuffer !== false;
 		if ( camera?.projectionMatrix && camera?.matrixWorldInverse ) {
 
 			_clipProj.copy( camera.projectionMatrix );
 			const c = _clipProj.elements;
-			for ( let col = 0; col < 4; col ++ ) c[ col * 4 + 2 ] = 0.5 * ( c[ col * 4 + 2 ] + c[ col * 4 + 3 ] );
+			for ( let col = 0; col < 4; col ++ ) {
+
+				const z = col * 4 + 2, w = col * 4 + 3;
+				c[ z ] = reversedZ ? 0.5 * ( c[ w ] - c[ z ] ) : 0.5 * ( c[ z ] + c[ w ] );
+
+			}
+
 			_invViewProj.multiplyMatrices( _clipProj, camera.matrixWorldInverse ).invert();
 
 		} else {
@@ -524,6 +531,7 @@ export class SkyAtmospherePass {
 		floats[ 20 ] = Number( camPos?.x || 0 );
 		floats[ 21 ] = Number( camPos?.y || 0 );
 		floats[ 22 ] = Number( camPos?.z || 0 );
+		floats[ 23 ] = reversedZ ? 1.0 : 0.0;
 		floats.set( _invViewProj.elements, 24 );
 
 		encoder.barrier?.( [ {

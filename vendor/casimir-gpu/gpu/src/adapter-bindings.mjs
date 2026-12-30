@@ -33,6 +33,49 @@ export function installAdapterBindings( device, context ) {
 
 		},
 
+		getUploadQueueStats() {
+
+			if ( context.raw && typeof context.raw.getUploadQueueStats === 'function' ) {
+
+				return context.raw.getUploadQueueStats();
+
+			}
+
+			return { valid: false, usedBytes: 0, capacityBytes: 128 * 1024 * 1024, freeBytes: 128 * 1024 * 1024 };
+
+		},
+
+		getLastSubmitStatus() {
+
+			if ( context.raw && typeof context.raw.getLastSubmitStatus === 'function' ) {
+
+				return context.raw.getLastSubmitStatus();
+
+			}
+
+			return { code: 0, name: 'ok' };
+
+		},
+
+		async flushUploadQueue( options = {} ) {
+
+			const maxFrames = Math.max( 1, Math.trunc( Number( options.maxFrames ) || 30 ) );
+			for ( let step = 0; step < maxFrames; step ++ ) {
+
+				device._flushPendingBinaryCommands?.();
+				device.pumpFrame?.();
+				const stats = device.getUploadQueueStats();
+				if ( ! stats.valid || stats.usedBytes === 0 ) return true;
+				await new Promise( ( resolve ) => typeof requestAnimationFrame === 'function'
+					? requestAnimationFrame( () => resolve() ) : setTimeout( resolve, 4 ) );
+
+			}
+
+			const stats = device.getUploadQueueStats();
+			return ! stats.valid || stats.usedBytes === 0;
+
+		},
+
 		/**
 			* Returns backend, limits, features, and vendor support information.
 			* @function

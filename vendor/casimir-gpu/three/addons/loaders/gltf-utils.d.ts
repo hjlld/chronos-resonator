@@ -45,3 +45,10 @@ export declare function readIndices(
   buffers: readonly Uint8Array[],
   index?: number | null,
 ): GltfReadAttribute | null;
+
+/** Decompresses `EXT_meshopt_compression` bufferViews in place using the supplied decoder. */
+export declare function decompressMeshoptBufferViews(
+  json: GltfDocument,
+  buffers: Uint8Array[],
+  decoder: { ready?: Promise<void>; decodeGltfBuffer(dst: Uint8Array, count: number, size: number, src: Uint8Array, mode: string, filter?: string): void } | null | undefined,
+): Promise<void>;

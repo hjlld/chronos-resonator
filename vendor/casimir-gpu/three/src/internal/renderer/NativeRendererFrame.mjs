@@ -1,5 +1,7 @@
 import { Frustum, Matrix4, Sphere, Vector3 } from '../../math.mjs';
 import { isForwardObject, materialsAreTransparent, materialsAreVisible } from './NativeRendererDraw.mjs';
+import { isReversedZ, remapProjectionToD3D12 } from './DepthConvention.mjs';
+import { recordOffscreenView } from './OffscreenViewPass.mjs';
 
 const _frustum = new Frustum();
 const _projScreenMatrix = new Matrix4();
@@ -11,6 +13,19 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 	if ( renderer._disposed ) throw new Error( 'NativeRenderer is disposed' );
 	if ( ! renderer.isNative ) return false;
 	if ( ! renderer._ready ) throw new Error( 'NativeRenderer is not ready; await renderer.ready(scene) before rendering' );
+	if ( renderer._activeRenderTarget ) {
+
+		const encoder = renderer.device.createCommandEncoder();
+		const recorded = recordOffscreenView( renderer, encoder, scene, camera, {
+			renderTarget: renderer._activeRenderTarget,
+			activeCubeFace: renderer._activeCubeFace,
+			activeMipmapLevel: renderer._activeMipmapLevel,
+		} );
+		if ( ! recorded ) return false;
+		return encoder.submit( false ) === true;
+
+	}
+
 	const frameDeltaSeconds = Math.max( 0, Number( deltaSeconds ) || 0 );
 	renderer._elapsedSeconds += frameDeltaSeconds;
 	scene.updateMatrixWorld(); camera.updateMatrixWorld();
@@ -80,14 +95,9 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 
 	for ( const texture of videoTextures ) texture.update( deltaSeconds, encoder );
 	const lights = renderer._createLights( scene );
-	const projection = camera.projectionMatrix.clone();
+	const reversedZ = isReversedZ( renderer );
+	const projection = remapProjectionToD3D12( camera.projectionMatrix.clone(), reversedZ );
 	const clip = projection.elements;
-	for ( let column = 0; column < 4; column ++ ) {
-
-		const zIndex = column * 4 + 2, wIndex = column * 4 + 3;
-		clip[ zIndex ] = 0.5 * ( clip[ zIndex ] + clip[ wIndex ] );
-
-	}
 
 	const unjitteredViewProj = projection.clone().multiply( camera.matrixWorldInverse );
 	const jitter = renderer.gBufferPipeline?._jitter || [ 0, 0 ];
@@ -113,12 +123,14 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		unjitteredViewProj: unjitteredViewProj.elements,
 		previousUnjitteredViewProj: renderer._previousUnjitteredViewProj?.elements || unjitteredViewProj.elements,
 		ambient: lights?.ambient || [ 0.06, 0.06, 0.06 ],
+		reversedDepthBuffer: reversedZ,
 		mrtActive: useSinglePassMrt,
 		splitLightingActive,
 		textureIndexer: ( texture ) => renderer._textureIndex( texture ) };
 	renderer._packBuiltinUniforms( renderer._currentFrame );
 	renderer._renderState = {
 		renderer, camera, scene, frame: renderer.info.render.frame,
+		reversedDepthBuffer: reversedZ,
 		colorTarget: renderer._frameTarget, displayTarget: renderer._displayTarget,
 		gBuffer: null, previousCamera: renderer._previousCamera,
 		jitter: [ ...( renderer.gBufferPipeline?._jitter || [ 0, 0 ] ) ],
@@ -241,7 +253,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 			cameraFar: Number( camera.far ),
 			cameraFovVertical: Number( camera.fov ) * Math.PI / 180,
 			reset,
-			depthInverted: false,
+			depthInverted: reversedZ,
 			viewMatrix: camera.matrixWorldInverse.elements,
 			projectionMatrix: camera.projectionMatrix.elements,
 			cameraPosition: position,
@@ -260,7 +272,15 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 	renderer._renderState = null;
 	if ( ! encoder.submit( options.deferPump === true ? 'defer' : true ) ) {
 
-		throw new Error( 'NativeRenderer command submission failed' );
+		const status = renderer.device?.getLastSubmitStatus?.();
+		if ( status?.name === 'background_tab' || status?.name === 'retired' ) {
+
+			return false;
+
+		}
+
+		const reason = status?.name && status.name !== 'ok' ? ` (${status.name})` : '';
+		throw new Error( `NativeRenderer command submission failed${reason}` );
 
 	}
 

@@ -175,13 +175,15 @@ export class GltfParser {
 
 		const geometry = new BufferGeometry();
 		const names = Object.freeze( {
-			POSITION: 'position', NORMAL: 'normal', TEXCOORD_0: 'uv', COLOR_0: 'color',
-			JOINTS_0: 'skinIndex', WEIGHTS_0: 'skinWeight', TANGENT: 'tangent',
+			POSITION: 'position', NORMAL: 'normal', TEXCOORD_0: 'uv', TEXCOORD_1: 'uv1',
+			TEXCOORD_2: 'uv2', TEXCOORD_3: 'uv3', COLOR_0: 'color', COLOR_1: 'color1',
+			JOINTS_0: 'skinIndex', JOINTS_1: 'skinIndex1', WEIGHTS_0: 'skinWeight', WEIGHTS_1: 'skinWeight1',
+			TANGENT: 'tangent',
 		} );
 		for ( const [ semantic, accessor ] of Object.entries( primitive.attributes || {} ) ) {
 
-			const name = names[ semantic ];
-			if ( name ) geometry.setAttribute( name, readAttribute( this.json, this.buffers, accessor ) );
+			const name = names[ semantic ] || semantic.toLowerCase();
+			geometry.setAttribute( name, readAttribute( this.json, this.buffers, accessor ) );
 
 		}
 
@@ -303,7 +305,8 @@ export class GltfParser {
 
 		const textureDef = this.json.textures?.[ index ];
 		if ( ! textureDef ) throw new Error( `glTF texture ${index} is missing` );
-		const source = textureDef.extensions?.KHR_texture_basisu?.source ?? textureDef.source;
+		const source = textureDef.extensions?.KHR_texture_basisu?.source ??
+			textureDef.extensions?.EXT_texture_webp?.source ?? textureDef.source;
 		const image = this.json.images?.[ source ];
 		if ( ! image ) throw new Error( `glTF image for texture ${index} is missing` );
 		let bytes;
@@ -325,7 +328,20 @@ export class GltfParser {
 
 		}
 
-		const fallback = new Texture( { data: bytes, width: 0, height: 0, mimeType: image.mimeType } );
+		const mime = image.mimeType || ( textureDef.extensions?.EXT_texture_webp ? 'image/webp' : 'image/png' );
+		if ( typeof createImageBitmap === 'function' && typeof Blob === 'function' ) {
+
+			const bitmap = await createImageBitmap( new Blob( [ bytes ], { type: mime } ) );
+			const decoded = new Texture( bitmap );
+			decoded.flipY = false;
+			decoded.name = textureDef.name || image.name || `texture_${index}`;
+			decoded.userData = { ...( textureDef.extras || {} ), encodedImageBytes: bytes.byteLength };
+			return decoded;
+
+		}
+
+		const fallback = new Texture( { data: bytes, width: 0, height: 0, mimeType: mime } );
+		fallback.flipY = false;
 		fallback.name = textureDef.name || image.name || `texture_${index}`;
 		fallback.userData = { ...( textureDef.extras || {} ), encodedImageBytes: bytes.byteLength };
 		return fallback;

@@ -147,6 +147,52 @@ export async function resolveBuffer( json, index, baseUrl, binary ) {
 }
 
 /**
+ * Decompresses any EXT_meshopt_compression bufferViews in-place using a caller-supplied
+ * MeshoptDecoder (`decodeGltfBuffer`), keeping @casimir-gpu/three free of bundled WASM.
+ * @param {Record<string, any>} json - Parsed glTF JSON document.
+ * @param {Uint8Array[]} buffers - Resolved raw buffer byte arrays.
+ * @param {Record<string, any> | null} [meshoptDecoder=null] - Caller-supplied Meshopt decoder.
+ * @returns {Promise<void>} Completes when all compressed bufferViews are decoded.
+ */
+export async function decompressMeshoptBufferViews( json, buffers, meshoptDecoder = null ) {
+
+	const views = json?.bufferViews;
+	if ( ! Array.isArray( views ) ) return;
+	let waitedReady = false;
+	for ( const view of views ) {
+
+		const ext = view?.extensions?.EXT_meshopt_compression;
+		if ( ! ext ) continue;
+		if ( ! meshoptDecoder || typeof meshoptDecoder.decodeGltfBuffer !== 'function' ) {
+
+			throw new Error( 'glTF uses EXT_meshopt_compression; configure loader.setMeshoptDecoder(MeshoptDecoder)' );
+
+		}
+
+		if ( ! waitedReady && meshoptDecoder.ready ) {
+
+			await meshoptDecoder.ready;
+			waitedReady = true;
+
+		}
+
+		const sourceBuf = buffers[ ext.buffer ];
+		if ( ! sourceBuf ) throw new Error( `EXT_meshopt_compression references missing buffer ${ext.buffer}` );
+		const srcOffset = ext.byteOffset || 0;
+		const srcSlice = sourceBuf.subarray( srcOffset, srcOffset + ext.byteLength );
+		const target = new Uint8Array( ext.count * ext.byteStride );
+		meshoptDecoder.decodeGltfBuffer( target, ext.count, ext.byteStride, srcSlice, ext.mode, ext.filter );
+		const newBufferIndex = buffers.length;
+		buffers.push( target );
+		view.buffer = newBufferIndex;
+		view.byteOffset = 0;
+		view.byteLength = target.byteLength;
+
+	}
+
+}
+
+/**
 		* Resolves an image or resource URI.
 		* @param {string} uri - Data URI or relative URL.
 		* @param {string|null} baseUrl - Base URL for relative resources.

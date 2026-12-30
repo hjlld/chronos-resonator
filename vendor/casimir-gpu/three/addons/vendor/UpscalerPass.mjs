@@ -264,6 +264,7 @@ export class UpscalerPass {
 			prevProjMatrix: previous?.projection?.elements || camera?.projectionMatrix?.elements,
 			cameraPos: camera?.position ? [ camera.position.x, camera.position.y, camera.position.z, 1 ] :
 				[ 0, 0, 0, 1 ], resetHistory: this._resetHistory,
+			depthInverted: ( context.renderer || this.renderer )?.reversedDepthBuffer !== false,
 		} );
 		this._resetHistory = false;
 		state.colorTarget = state.displayTarget;

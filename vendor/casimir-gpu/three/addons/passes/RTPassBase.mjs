@@ -358,8 +358,9 @@ export class RTPassBase {
 		const allOpaque = ! acceleration.instances?.some( ( instance ) =>
 			( ( instance.flags & 1 ) !== 0 ) || instance.blasRecord?.descriptor?.opaque === false );
 		const splitActive = renderer._needsSplitLighting?.() === true;
+		const reversedZ = renderer?.reversedDepthBuffer !== false;
 		const spp = Math.max( 1, Math.min( 8, Math.trunc( this.samplesPerPixel || 1 ) ) );
-		constants[ 22 ] = ( allOpaque ? 1 : 0 ) | ( env.isCube ? 2 : 0 ) | ( splitActive ? 4 : 0 ) | ( spp << 8 );
+		constants[ 22 ] = ( allOpaque ? 1 : 0 ) | ( env.isCube ? 2 : 0 ) | ( splitActive ? 4 : 0 ) | ( reversedZ ? 8 : 0 ) | ( spp << 8 );
 		const gW = gBuffer.depth?.width || fullWidth;
 		const gH = gBuffer.depth?.height || fullHeight;
 		constants[ 23 ] = ( gW & 0xffff ) | ( ( gH & 0xffff ) << 16 );

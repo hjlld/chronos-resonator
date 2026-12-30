@@ -349,7 +349,7 @@ void HwRasterMaskedInt64PS(HwMaskedPsIn input) {
 		float alpha = mat.baseColor.a;
 		if (mat.texMaps0.x != 0u) {
 			Texture2D<float4> baseTex = ResourceDescriptorHeap[NonUniformResourceIndex(mat.texMaps0.x)];
-			alpha *= baseTex.Sample(CasimirLinearWrapSampler, float2(input.uv.x, 1.0f - input.uv.y)).a;
+			alpha *= baseTex.Sample(CasimirLinearWrapSampler, input.uv).a;
 		}
 		if (alpha < mat.emissiveAndCutoff.w) discard;
 	}
@@ -392,7 +392,7 @@ uint HwRasterMaskedFallbackPS(HwMaskedPsIn input) : SV_TARGET0 {
 		float alpha = mat.baseColor.a;
 		if (mat.texMaps0.x != 0u) {
 			Texture2D<float4> baseTex = ResourceDescriptorHeap[NonUniformResourceIndex(mat.texMaps0.x)];
-			alpha *= baseTex.Sample(CasimirLinearWrapSampler, float2(input.uv.x, 1.0f - input.uv.y)).a;
+			alpha *= baseTex.Sample(CasimirLinearWrapSampler, input.uv).a;
 		}
 		if (alpha < mat.emissiveAndCutoff.w) discard;
 	}

@@ -65,17 +65,15 @@ function selectPrimaryShadowLightIndex( scene, explicitIndex ) {
 
 function explicitSceneAmbient( scene ) {
 
-	let rgb = [ 0, 0, 0 ];
+	const rgb = [ 0, 0, 0 ];
 	scene?.traverseVisible?.( ( obj ) => {
 
 		if ( obj.isAmbientLight === true ) {
 
 			const i = Number( obj.intensity ?? 1 );
-			rgb = [
-				( obj.color?.r ?? 1 ) * i,
-				( obj.color?.g ?? 1 ) * i,
-				( obj.color?.b ?? 1 ) * i,
-			];
+			rgb[ 0 ] += ( obj.color?.r ?? 1 ) * i;
+			rgb[ 1 ] += ( obj.color?.g ?? 1 ) * i;
+			rgb[ 2 ] += ( obj.color?.b ?? 1 ) * i;
 
 		}
 
@@ -380,10 +378,12 @@ export class RadianceResolvePass {
 		u32[ 17 ] = height;
 		u32[ 18 ] = context.lights?.count || 0;
 		const primaryPlusOne = primaryIdx >= 0 ? ( ( primaryIdx + 1 ) & 0xffff ) : 0;
+		const reversedZ = renderer?.reversedDepthBuffer !== false;
 		u32[ 19 ] = ( primaryPlusOne |
 			( ( env.isCube ? 1 : 0 ) << 16 ) |
 			( ( debugCode & 0x7f ) << 17 ) |
-			( ( diTex?.handle ? 1 : 0 ) << 24 ) ) >>> 0;
+			( ( diTex?.handle ? 1 : 0 ) << 24 ) |
+			( ( reversedZ ? 1 : 0 ) << 25 ) ) >>> 0;
 
 		f32[ 20 ] = explicitAmbient[ 0 ];
 		f32[ 21 ] = explicitAmbient[ 1 ];

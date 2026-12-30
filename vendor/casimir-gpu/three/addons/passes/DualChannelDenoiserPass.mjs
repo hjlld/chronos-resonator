@@ -291,7 +291,8 @@ export class DualChannelDenoiserPass {
 		tc[ 8 ] = this._historyValid ? srvIndex( this._device, this._specHistory ) : 0;
 		tc[ 9 ] = this._historyValid ? srvIndex( this._device, this._shadHistory ) : 0;
 		tc[ 10 ] = this._historyValid ? srvIndex( this._device, momPrev ) : 0;
-		tc[ 11 ] = this._historyValid ? 1 : 0;
+		const reversedZ = renderer?.reversedDepthBuffer !== false;
+		tc[ 11 ] = ( this._historyValid ? 1 : 0 ) | ( reversedZ ? 2 : 0 );
 		tc[ 12 ] = uavIndex( this._device, this._diffPing[ 0 ] );
 		tc[ 13 ] = uavIndex( this._device, this._specPing[ 0 ] );
 		tc[ 14 ] = uavIndex( this._device, this._shadPing[ 0 ] );
@@ -369,7 +370,7 @@ export class DualChannelDenoiserPass {
 			sc[ 4 ] = srvIndex( this._device, srcShad );
 			sc[ 5 ] = srvIndex( this._device, momCurr );
 			sc[ 6 ] = 1 << r;
-			sc[ 7 ] = channelMask;
+			sc[ 7 ] = channelMask | ( reversedZ ? 8 : 0 );
 			sc[ 8 ] = uavIndex( this._device, dstDiff );
 			sc[ 9 ] = uavIndex( this._device, dstSpec );
 			sc[ 10 ] = uavIndex( this._device, dstShad );

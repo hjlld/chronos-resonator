@@ -70,7 +70,7 @@ float4 RTSampleDenoiseInput(uint idx, int2 p, uint2 dst) {
 		int2 gCenter = RTGBufferPixel(id.xy);
 		float depth = RTLoadDepth(g0.z, gCenter);
 		float4 center = RTSampleDenoiseInput(g1.x, int2(id.xy), g2.zw);
-		if (depth >= 0.999999f) { RTStore(g1.z, id.xy, float4(center.rgb, 1.0f)); return; }
+		if (RTIsSkyDepth(depth)) { RTStore(g1.z, id.xy, float4(center.rgb, 1.0f)); return; }
 		float4 nrC = RTLoad4(g0.w, gCenter);
 		float3 normal = normalize(nrC.xyz * 2.0f - 1.0f);
 		float lumC = dot(center.rgb, float3(0.2126f, 0.7152f, 0.0722f));
@@ -103,8 +103,8 @@ float3 RTSampleBounce(RTSurface s,float3 incoming,float3 random){
 [numthreads(8,8,1)] void Main(uint3 id : SV_DispatchThreadID){
 		if(id.x>=g2.z||id.y>=g2.w)return;
 		float2 uv=(float2(id.xy)+0.5f)/float2(g2.z,g2.w);
-		float4 p0=mul(invViewProj,float4(uv.x*2.0f-1.0f,1.0f-uv.y*2.0f,0.0f,1.0f));
-		float4 p1=mul(invViewProj,float4(uv.x*2.0f-1.0f,1.0f-uv.y*2.0f,1.0f,1.0f));
+		float4 p0=mul(invViewProj,float4(uv.x*2.0f-1.0f,1.0f-uv.y*2.0f,RTNearClipZ(),1.0f));
+		float4 p1=mul(invViewProj,float4(uv.x*2.0f-1.0f,1.0f-uv.y*2.0f,RTFarClipZ(),1.0f));
 		float3 origin=p0.xyz/p0.w,direction=normalize(p1.xyz/p1.w-origin);
 		RaytracingAccelerationStructure tlas=ResourceDescriptorHeap[g0.x];
 		StructuredBuffer<RTSceneRecord> table=ResourceDescriptorHeap[g0.y];

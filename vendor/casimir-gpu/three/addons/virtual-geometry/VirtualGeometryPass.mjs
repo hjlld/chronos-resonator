@@ -298,7 +298,8 @@ export class VirtualGeometryPass {
 		if ( this.compiled ) return this;
 		this.device = device;
 		const info = device.getAdapterInfo?.();
-		const meshSupported = info?.features?.meshShader === true || info?.apiSupport?.meshShader === true;
+		if ( ! info || info.valid === false ) throw new Error( 'VirtualGeometryPass could not read valid native GPU adapter info (device unavailable or resetting)' );
+		const meshSupported = info.features?.meshShader === true || info.apiSupport?.meshShader === true;
 		if ( ! meshSupported ) throw new Error( 'VirtualGeometryPass requires hardware mesh shader support (ms_6_6)' );
 
 		this.useInt64Atomics = info?.features?.int64DescriptorHeapAtomics === true && ! this.forceHardwareFallback;

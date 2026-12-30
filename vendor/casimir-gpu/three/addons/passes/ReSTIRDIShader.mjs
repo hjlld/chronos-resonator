@@ -59,7 +59,7 @@ bool DIConsistent(uint2 pixel, uint2 otherPixel, float centerDepth,
 		float otherDepth = RTLoadDepth(g0.z, otherPixel);
 		float3 otherNormal = normalize(RTLoad4(g0.w, otherPixel).xyz *
 		2.0f - 1.0f);
-		return otherDepth < 0.999999f &&
+		return !RTIsSkyDepth(otherDepth) &&
 		abs(otherDepth - centerDepth) <=
 			max(0.05f, 0.1f * abs(centerDepth)) &&
 		dot(centerNormal, otherNormal) >= 0.5f;
@@ -83,7 +83,7 @@ bool DIConsistent(uint2 pixel, uint2 otherPixel, float centerDepth,
 		DIReservoir reservoir = (DIReservoir)0;
 		uint excludedPlusOne = asuint(jitter.z) >> 16u;
 		uint activeLightCount = (excludedPlusOne > 0u && lightCount > 1u) ? (lightCount - 1u) : lightCount;
-		if (centerDepth < 0.999999f && surface.alpha > 0.0f && lightCount > 0u && !(excludedPlusOne == 1u && lightCount == 1u)) {
+		if (!RTIsSkyDepth(centerDepth) && surface.alpha > 0.0f && lightCount > 0u && !(excludedPlusOne == 1u && lightCount == 1u)) {
 		float3 viewDirection = normalize(cameraPosition.xyz - surface.position);
 		float targetPdf = 0.0f;
 		uint candidates = min(8u, activeLightCount);

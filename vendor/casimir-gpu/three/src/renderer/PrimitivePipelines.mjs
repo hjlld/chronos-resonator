@@ -1,4 +1,5 @@
-import { BlendMode, BufferUsage, CullMode, DepthFunc, GpuTextureFormat, VertexFormat } from '@casimir-gpu/gpu';
+import { BlendMode, BufferUsage, CullMode, GpuTextureFormat, VertexFormat } from '@casimir-gpu/gpu';
+import { depthCompareOf, remapProjectionToD3D12 } from '../internal/renderer/DepthConvention.mjs';
 import { waitShaderDiagnostic } from './UniformPacker.mjs';
 
 const VERTEX = `
@@ -140,9 +141,9 @@ function variantOf( record ) {
 export class PrimitivePipelines {
 
 	/** Creates a primitive pipeline cache for one native device. */
-	constructor( device ) {
+	constructor( device, renderer = null ) {
 
-		this.device = device; this._fragment = null; this._variants = new Map();
+		this.device = device; this.renderer = renderer; this._fragment = null; this._variants = new Map();
 		this._spritePipelines = null; this._disposed = false;
 
 	}
@@ -168,7 +169,7 @@ export class PrimitivePipelines {
 				const pipeline = this.device.createGraphicsPipeline( { vertexShader: vertex, fragmentShader: this._fragment,
 					inputStreams: descriptor.streams.map( ( { attributeName: _attributeName, ...stream } ) => stream ),
 					colorFormat: GpuTextureFormat.RGBA16_FLOAT, depthFormat: GpuTextureFormat.D32_FLOAT,
-					depthTest: 1, depthWrite: blend === BlendMode.OPAQUE ? 1 : 0, depthFunc: DepthFunc.LESS_EQUAL,
+					depthTest: 1, depthWrite: blend === BlendMode.OPAQUE ? 1 : 0, depthFunc: depthCompareOf( this.renderer ),
 					cullMode: CullMode.FRONT, blendMode: blend } );
 				await settlePipeline( this.device );
 				const lastError = this.device.getLastError?.();
@@ -209,7 +210,7 @@ export class PrimitivePipelines {
 				{ semanticName: 'TEXCOORD', semanticIndex: 0, format: VertexFormat.FLOAT2, inputSlot: 1,
 					alignedByteOffset: 0, stride: 8, stepRate: 0 } ],
 				topology: 'triangle-list', colorFormat: GpuTextureFormat.RGBA16_FLOAT, depthFormat: GpuTextureFormat.D32_FLOAT,
-				depthTest: 1, depthWrite: blend === BlendMode.OPAQUE ? 1 : 0, depthFunc: DepthFunc.LESS_EQUAL,
+				depthTest: 1, depthWrite: blend === BlendMode.OPAQUE ? 1 : 0, depthFunc: depthCompareOf( this.renderer ),
 				cullMode: CullMode.FRONT, blendMode: blend } );
 			await settlePipeline( this.device );
 			if ( ! pipeline?.handle || Number( this.device.getLastError?.().seq ?? 0 ) > errorBefore ) throw new Error( 'Sprite pipeline creation failed' );
@@ -271,16 +272,10 @@ export class PrimitivePipelines {
 export { variantOf as primitiveVariant };
 
 /** Converts a Three camera to the D3D12 [0,1] clip-space view-projection matrix. */
-export function primitiveViewProjection( camera ) {
+export function primitiveViewProjection( camera, reversedZ = true ) {
 
-	camera.updateMatrixWorld(); const projection = camera.projectionMatrix.clone(); const clip = projection.elements;
-	for ( let column = 0; column < 4; column ++ ) {
-
-		const z = column * 4 + 2, w = column * 4 + 3;
-		clip[ z ] = 0.5 * ( clip[ z ] + clip[ w ] );
-
-	}
-
+	camera.updateMatrixWorld();
+	const projection = remapProjectionToD3D12( camera.projectionMatrix.clone(), reversedZ );
 	return projection.multiply( camera.matrixWorldInverse ).elements;
 
 }
@@ -295,7 +290,7 @@ export function preparePrimitiveDraw( renderer, object, material, frame, geometr
 	if ( ! pipeline ) throw new Error( 'Primitive pipeline is not ready; await renderer.ready(scene)' );
 	const base = material.color ?? { r: 1, g: 1, b: 1 };
 	const bytes = renderer.primitivePipelines.pack( variant, {
-		model: object.matrixWorld.elements, viewProj: primitiveViewProjection( frame.camera ),
+		model: object.matrixWorld.elements, viewProj: primitiveViewProjection( frame.camera, renderer.reversedDepthBuffer !== false ),
 		baseColor: [ base.r, base.g, base.b, material.opacity ?? 1 ], materialParams: [ 0, 0, 0, 0 ],
 	} );
 	let entry = renderer._uniforms.get( object )?.get( material );
@@ -328,7 +323,7 @@ export function prepareSpriteDraw( renderer, object, material, frame ) {
 	const camera = frame.camera; camera.updateMatrixWorld();
 	const right = camera.matrixWorld.elements, base = material.color ?? { r: 1, g: 1, b: 1 };
 	const mapIndex = material.map ? renderer._textureIndex( material.map ) : 0;
-	const values = { model: object.matrixWorld.elements, viewProj: primitiveViewProjection( camera ),
+	const values = { model: object.matrixWorld.elements, viewProj: primitiveViewProjection( camera, renderer.reversedDepthBuffer !== false ),
 		baseColor: [ base.r, base.g, base.b, material.opacity ?? 1 ], materialParams: [ material.rotation ?? 0, 0, 0, 0 ],
 		cameraRight: [ right[ 0 ], right[ 1 ], right[ 2 ], 0 ], cameraUp: [ right[ 4 ], right[ 5 ], right[ 6 ], 0 ],
 		baseMapIndex: mapIndex };

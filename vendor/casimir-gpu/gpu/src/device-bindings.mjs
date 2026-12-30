@@ -227,6 +227,7 @@ export function installDeviceBindings( device, context ) {
 					flags,
 					opaque: desc.opaque !== false,
 					geometryFlags: desc.geometryFlags,
+					vertexFormat: desc.vertexFormat ?? 0,
 				} )
 				: 0;
 			return makeResource( context.raw, 'blas', h );

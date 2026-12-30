@@ -130,7 +130,7 @@ export function generateMoltenSlagTexture( THREE, options = {} ) {
 	const texture = new THREE.DataTexture( bytes, size, size, THREE.RGBAFormat );
 	texture.name = 'MoltenSlagBlackbody512';
 	texture.colorSpace = THREE.SRGBColorSpace ?? 'srgb';
-	texture.flipY = options.isWebGL === true;
+	texture.flipY = true;
 	texture.wrapS = THREE.RepeatWrapping;
 	texture.wrapT = THREE.RepeatWrapping;
 	texture.generateMipmaps = true;
@@ -154,22 +154,6 @@ function loadImageElement( url ) {
 		img.src = url;
 
 	} );
-
-}
-
-function flipRgbaRowsVertically( srcBytes, width, height ) {
-
-	const rowBytes = width * 4;
-	const out = new Uint8Array( srcBytes.byteLength );
-	for ( let y = 0; y < height; y ++ ) {
-
-		const srcOff = y * rowBytes;
-		const dstOff = ( height - 1 - y ) * rowBytes;
-		out.set( srcBytes.subarray( srcOff, srcOff + rowBytes ), dstOff );
-
-	}
-
-	return out;
 
 }
 
@@ -221,14 +205,9 @@ export function buildEngineTextures( THREE, rawSet, options = {} ) {
 
 	for ( const [ key, raw ] of Object.entries( rawSet ) ) {
 
-		// For glTF UV-mapped non-periodic UI atlases (telemetry_screens.jpg), glTF stores v=0 at top.
-		// BuiltinPipelines.mjs samples (uv.x, 1.0 - uv.y), so pre-flipping rows for D3D12 while using
-		// flipY=false in WebGL2 keeps CRT oscilloscope text right-side up in both engines.
-		const pixelBytes = ( raw.gltfAtlas && ! isWebGL )
-			? flipRgbaRowsVertically( raw.bytes, raw.width, raw.height )
-			: raw.bytes;
-
-		const tex = new THREE.DataTexture( pixelBytes, raw.width, raw.height, THREE.RGBAFormat );
+		// Unified Three.js flipY contract across WebGL2 and Casimir D3D12:
+		// glTF UV atlases use flipY = false (v=0 at top); standard PBR & equirect use flipY = true.
+		const tex = new THREE.DataTexture( raw.bytes, raw.width, raw.height, THREE.RGBAFormat );
 		tex.name = key;
 		tex.colorSpace = raw.srgb ? ( THREE.SRGBColorSpace ?? 'srgb' ) : ( THREE.LinearSRGBColorSpace ?? 'srgb-linear' );
 
@@ -240,7 +219,7 @@ export function buildEngineTextures( THREE, rawSet, options = {} ) {
 
 			}
 
-			tex.flipY = isWebGL;
+			tex.flipY = true;
 			tex.wrapS = THREE.RepeatWrapping;
 			tex.wrapT = THREE.ClampToEdgeWrapping;
 
@@ -252,7 +231,7 @@ export function buildEngineTextures( THREE, rawSet, options = {} ) {
 
 		} else {
 
-			tex.flipY = isWebGL;
+			tex.flipY = true;
 			tex.wrapS = THREE.RepeatWrapping;
 			tex.wrapT = THREE.RepeatWrapping;
 

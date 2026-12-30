@@ -247,7 +247,7 @@ export function buildPrefilteredEnvironment( texture ) {
 	if ( width < 2 || height < 2 ) return null;
 	const format = texture.colorSpace === 'srgb' ? 'rgba8unorm-srgb' :
 		texture.type === 1015 ? 'rgba32float' : texture.type === 1016 ? 'rgba16float' : 'rgba8unorm';
-	const decoded = decodeTexturePixels( texture, width, height, format );
+	const decoded = decodeTexturePixels( texture, width, height, format, { ignoreFlipY: true } );
 	if ( ! decoded ) return null;
 	let outputWidth = ENVIRONMENT_SIZE[ 0 ], outputHeight = ENVIRONMENT_SIZE[ 1 ];
 	const levels = [], rgb = [ 0, 0, 0 ];

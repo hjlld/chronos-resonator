@@ -39,7 +39,7 @@ export function computeD3D12ViewProjection( THREE, camera, targetMatrix ) {
 
 		const zIdx = col * 4 + 2;
 		const wIdx = col * 4 + 3;
-		clip[ zIdx ] = 0.5 * ( clip[ zIdx ] + clip[ wIdx ] );
+		clip[ zIdx ] = 0.5 * ( clip[ wIdx ] - clip[ zIdx ] );
 
 	}
 
@@ -273,7 +273,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float depth = depthTex.Load( int3( gPx, 0 ) );
 	Texture2D<float4> nrTex = ResourceDescriptorHeap[ u0.w ];
 	float4 nr = nrTex.Load( int3( gPx, 0 ) );
-	if ( depth >= 0.99999f || nr.a < 0.0f ) {
+	if ( depth <= 0.00001f || nr.a < 0.0f ) {
 		outTex[ id.xy ] = float4( 0.0f, 0.0f, 0.0f, 1.0f );
 		if ( u4.w != 0u ) {
 			RWTexture2D<float> hitOut = ResourceDescriptorHeap[ u4.w ];
@@ -406,7 +406,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 		Texture2D<float4> prevRtTex = ResourceDescriptorHeap[ u3.y ];
 		float2 motion = motionTex.Load( int3( gPx, 0 ) );
 		float motionLen = length( motion );
-		float relDepthTol = max( 0.0004f, ( 1.0f - depth ) * 0.06f );
+		float relDepthTol = max( 0.0004f, depth * 0.06f );
 
 		// 4a. Surface-locked channel (.a occlusion, and .rgb for diffuse-only GI pixels)
 		float2 prevSurfUv = uv + motion;
@@ -435,7 +435,7 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 				if ( all( prevReflUv > float2( 0.002f, 0.002f ) ) && all( prevReflUv < float2( 0.998f, 0.998f ) ) ) {
 					int2 prevReflPx = clamp( int2( prevReflUv * float2( u2.x, u2.y ) ), int2( 0, 0 ), int2( int( u2.x ) - 1, int( u2.y ) - 1 ) );
 					float prevReflDepth = prevDepthTex.Load( int3( prevReflPx, 0 ) );
-					if ( abs( prevReflDepth - depth ) < max( 0.0012f, ( 1.0f - depth ) * 0.16f ) ) {
+					if ( abs( prevReflDepth - depth ) < max( 0.0012f, depth * 0.16f ) ) {
 						float3 prevReflRgb = prevRtTex.SampleLevel( CasimirLinearClampSampler, prevReflUv, 0.0f ).rgb;
 						if ( !any( isnan( prevReflRgb ) ) && !any( isinf( prevReflRgb ) ) ) {
 							float roughNorm = saturate( roughness / max( maxRough, 0.05f ) );
@@ -514,14 +514,14 @@ void CSMain( uint3 id : SV_DispatchThreadID ) {
 	float4 nrC = nrTex.Load( int3( px, 0 ) );
 
 	bool writeGuides = ( u3.z & 2u ) != 0u && u2.w != 0u && u3.x != 0u && u3.y != 0u;
-	if ( centerDepth >= 0.99999f || nrC.a < 0.0f ) {
+	if ( centerDepth <= 0.00001f || nrC.a < 0.0f ) {
 		outTex[ id.xy ] = base;
 		if ( writeGuides ) {
 			RWTexture2D<float4> diffGuide = ResourceDescriptorHeap[ u2.w ];
 			RWTexture2D<float4> specGuide = ResourceDescriptorHeap[ u3.x ];
 			RWTexture2D<float> hitGuide = ResourceDescriptorHeap[ u3.y ];
-			diffGuide[ id.xy ] = float4( 0.0f, 0.0f, 0.0f, 1.0f );
-			specGuide[ id.xy ] = float4( 0.0f, 0.0f, 0.0f, 1.0f );
+			diffGuide[ id.xy ] = float4( saturate( max( base.rgb, 0.0f ) ), 1.0f );
+			specGuide[ id.xy ] = float4( 0.04f, 0.04f, 0.04f, 1.0f );
 			hitGuide[ id.xy ] = 64.0f;
 		}
 		return;

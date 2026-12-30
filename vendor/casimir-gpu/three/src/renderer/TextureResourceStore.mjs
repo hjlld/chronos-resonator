@@ -61,10 +61,42 @@ export class TextureResourceStore {
 
 	_writeTexture( resource, description, bytes ) {
 
+		const MAX_STRIP_BYTES = 16 * 1024 * 1024;
+		const bpr = Number( description.bytesPerRow ) || 0;
+		const h = Number( description.height ) || 0;
+		if ( bpr > 0 && h > 1 && bytes.byteLength > MAX_STRIP_BYTES ) {
+
+			const rowsPerStrip = Math.max( 1, Math.floor( MAX_STRIP_BYTES / bpr ) );
+			for ( let y = 0; y < h; y += rowsPerStrip ) {
+
+				const stripH = Math.min( rowsPerStrip, h - y );
+				const slice = bytes.subarray( y * bpr, ( y + stripH ) * bpr );
+				const stripDesc = { ...description, originY: ( description.originY || 0 ) + y, height: stripH };
+				const written = writeWithUploadRetry( this.device,
+					() => this.device.writeTexture( resource, stripDesc, slice ) );
+				if ( ! written ) return false;
+				recordUploadBytes( this.owner, slice.byteLength );
+
+			}
+
+			return true;
+
+		}
+
 		const written = writeWithUploadRetry( this.device,
 			() => this.device.writeTexture( resource, description, bytes ) );
 		if ( written ) recordUploadBytes( this.owner, bytes.byteLength );
 		return written;
+
+	}
+
+	_uploadError( baseMessage, byteLength ) {
+
+		const stats = this.device?.getUploadQueueStats?.();
+		const detail = stats?.valid
+			? ` (uploadQueue used=${stats.usedBytes}/${stats.capacityBytes}, requested=${byteLength}; call await device.flushUploadQueue() between large uploads)`
+			: '';
+		return new Error( `${baseMessage}${detail}` );
 
 	}
 
@@ -84,6 +116,7 @@ export class TextureResourceStore {
 		const { width, height } = textureSize( texture );
 		if ( ! width || ! height ) throw new Error( 'Texture upload requires numeric width and height' );
 		const format = textureFormat( texture );
+		const extraUsage = texture.isStorageTexture === true ? TextureUsage.STORAGE : 0;
 		if ( options.mipmapped !== false && shouldGenerateMipmaps( texture ) &&
 			width > 1 && height > 1 && MIP_FORMATS.has( format ) && this.gpuMips?.isPrepared( format ) ) {
 
@@ -93,13 +126,16 @@ export class TextureResourceStore {
 
 		const mipChain = options.mipmapped === false ? null : buildMipUploadChain( texture, width, height, format );
 		const resource = device.createTexture( { width, height, format, mipLevelCount: mipChain?.mipLevelCount ?? 1,
-			usage: TextureUsage.SAMPLED | TextureUsage.COPY_DST, bindless: true, label: texture.name || 'Texture' } );
+			usage: TextureUsage.SAMPLED | TextureUsage.COPY_DST | extraUsage, bindless: true, label: texture.name || 'Texture' } );
 		if ( ! resource?.handle ) throw new Error( 'Native GPU failed to create a texture' );
 		const bpp = bytesPerPixel( format );
 		const uploads = mipChain?.levels;
 		if ( ! uploads ) {
 
-			const data = texture.image?.data ?? texture.image;
+			const extracted = extractTextureBytes( texture, width, height, {
+				bytesPerPixel: bpp, ignoreFlipY: options.ignoreFlipY === true,
+			} );
+			const data = extracted ?? ( texture.image?.data ?? texture.image );
 			const bytes = data ? bytesOf( data ) : new Uint8Array();
 			if ( bytes.byteLength ) return this._upload( texture, resource, format, bpp,
 				[ { mipLevel: 0, width, height, data: bytes } ] );
@@ -117,7 +153,7 @@ export class TextureResourceStore {
 	_ensureGpuMipmapped( texture, format, width, height ) {
 
 		const bpp = bytesPerPixel( format );
-		const source = extractTextureBytes( texture, width, height )?.subarray( 0, width * height * bpp );
+		const source = extractTextureBytes( texture, width, height, { bytesPerPixel: bpp } )?.subarray( 0, width * height * bpp );
 		if ( ! source || source.byteLength < width * height * bpp ) return this.ensureTexture( texture, { mipmapped: false } );
 		const mipLevelCount = Math.floor( Math.log2( Math.max( width, height ) ) ) + 1;
 		const resource = this.device.createTexture( { width, height, format, mipLevelCount,
@@ -128,7 +164,7 @@ export class TextureResourceStore {
 			bytesPerRow: width * bpp }, source ) ) {
 
 			this.device.destroy( resource );
-			throw new Error( 'Native GPU failed to upload texture mip zero' );
+			throw this._uploadError( 'Native GPU failed to upload texture mip zero', source.byteLength );
 
 		}
 
@@ -150,12 +186,17 @@ export class TextureResourceStore {
 
 	_upload( texture, resource, format, bpp, uploads ) {
 
-		for ( const upload of uploads ) if ( ! this._writeTexture( resource, {
-			mipLevel: upload.mipLevel, width: upload.width, height: upload.height, bytesPerRow: upload.width * bpp,
-		}, bytesOf( upload.data ) ) ) {
+		for ( const upload of uploads ) {
 
-			this.device.destroy( resource );
-			throw new Error( 'Native GPU failed to upload texture data' );
+			const payload = bytesOf( upload.data );
+			if ( ! this._writeTexture( resource, {
+				mipLevel: upload.mipLevel, width: upload.width, height: upload.height, bytesPerRow: upload.width * bpp,
+			}, payload ) ) {
+
+				this.device.destroy( resource );
+				throw this._uploadError( 'Native GPU failed to upload texture data', payload.byteLength );
+
+			}
 
 		}
 
@@ -207,16 +248,16 @@ export class TextureResourceStore {
 
 	ensureEnvironmentSource( texture ) {
 
-		const resource = this.ensureTexture( texture, { mipmapped: false } );
+		const resource = this.ensureTexture( texture, { mipmapped: false, ignoreFlipY: true } );
 		const version = texture.version ?? 0;
 		if ( this.environmentSourceVersions.get( texture ) !== version ) {
 
 			const { width, height } = textureSize( texture );
 			const format = textureFormat( texture );
-			const bytesPerPixel = format === 'rgba32float' ? 16 : format === 'rgba16float' ? 8 : 4;
-			const bytes = extractTextureBytes( texture, width, height )?.subarray( 0, width * height * bytesPerPixel );
+			const bpp = format === 'rgba32float' ? 16 : format === 'rgba16float' ? 8 : 4;
+			const bytes = extractTextureBytes( texture, width, height, { bytesPerPixel: bpp, ignoreFlipY: true } )?.subarray( 0, width * height * bpp );
 			if ( bytes && ! this._writeTexture( resource, { mipLevel: 0, width, height,
-				bytesPerRow: width * bytesPerPixel }, bytes ) ) throw new Error( 'Environment source upload failed' );
+				bytesPerRow: width * bpp }, bytes ) ) throw new Error( 'Environment source upload failed' );
 			this.environmentSourceVersions.set( texture, version );
 
 		}

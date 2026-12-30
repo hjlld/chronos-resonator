@@ -26,7 +26,7 @@ bool GIConsistent(uint2 pixel, uint2 otherPixel, float centerDepth,
 		int2 gOther = RTGBufferPixel(otherPixel);
 		float otherDepth = RTLoadDepth(g0.z, gOther);
 		float3 otherNormal = normalize(RTLoad4(g0.w, gOther).xyz * 2.0f - 1.0f);
-		return otherDepth < 0.999999f &&
+		return !RTIsSkyDepth(otherDepth) &&
 		abs(otherDepth - centerDepth) <= max(0.05f, 0.1f * abs(centerDepth)) &&
 		dot(centerNormal, otherNormal) >= 0.5f;
 }
@@ -93,14 +93,14 @@ void MergeGI(inout GIReservoir current, GIReservoir old,
 		GIReservoir reservoir = (GIReservoir)0;
 		reservoir.visiblePosition = surface.position;
 		float outHitDist = 0.0f;
-		if (centerDepth < 0.999999f && surface.alpha > 0.0f) {
+		if (!RTIsSkyDepth(centerDepth) && surface.alpha > 0.0f) {
 		float3 bounce = RTCosineDirection(surface.normal, RTUnit3(seed).xy);
 		float cosInit = max(dot(surface.normal, bounce), 0.0f);
 		RTHit hit = RTTraceCone(tlas, table, surface.position +
 			surface.normal * config.y, bounce, config.z, 0x01u, 0.06f);
 		float3 radiance = hasEnvMap
 			? RTEnvironmentRadiance(bounce, 1.0f)
-			: (splitLighting ? float3(0.0f, 0.0f, 0.0f) : RTSky(bounce) * 0.25f);
+			: (splitLighting ? casimirSampleHemisphereLight(g1.w, bounce) : RTSky(bounce) * 0.25f);
 		if (hit.hit) {
 		radiance = hit.surface.emission;
 		float3 bounceAlbedo = min(hit.surface.baseColor, 0.85f) * (1.0f - hit.surface.metalness);

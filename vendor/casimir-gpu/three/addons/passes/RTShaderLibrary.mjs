@@ -64,6 +64,10 @@ float3 RTReconstruct(float depth, float2 uv) {
 		float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, depth, 1.0f));
 		return worldPoint.xyz / max(abs(worldPoint.w), 1.0e-6f);
 }
+bool RTIsReversedZ() { return (asuint(configPadding.z) & 8u) != 0u; }
+bool RTIsSkyDepth(float depth) { return RTIsReversedZ() ? (depth <= 1.0e-5f) : (depth >= 0.99999f); }
+float RTNearClipZ() { return RTIsReversedZ() ? 1.0f : 0.0f; }
+float RTFarClipZ() { return RTIsReversedZ() ? 0.0f : 1.0f; }
 int2 RTGBufferPixel(uint2 pixel) {
 		uint packed = asuint(configPadding.w);
 		uint gW = packed & 0xffffu;
@@ -197,8 +201,8 @@ RTSurface RTScreenSurface(uint2 pixel, out float3 origin) {
 		surface.roughness = nr.a;
 		surface.baseColor = am.rgb;
 		surface.metalness = am.a;
-		surface.alpha = (depth < 0.999999f && nr.a >= 0.0f) ? 1.0f : 0.0f;
-		if (depth >= 0.999999f || nr.a < 0.0f) return (RTSurface)0;
+		surface.alpha = (!RTIsSkyDepth(depth) && nr.a >= 0.0f) ? 1.0f : 0.0f;
+		if (RTIsSkyDepth(depth) || nr.a < 0.0f) return (RTSurface)0;
 		return surface;
 }
 float RTDiffuse(float3 normal, float3 lightDirection) {
@@ -224,7 +228,7 @@ uint RTSelectPrimaryLight(StructuredBuffer<LightData> lights, uint lightCount) {
 		float depth = RTLoadDepth(g0.z, gPixel);
 		float4 nrSample = RTLoad4(g0.w, gPixel);
 		uint lightCount = g3.x;
-		if (depth >= 0.999999f || nrSample.a < 0.0f || lightCount == 0u) {
+		if (RTIsSkyDepth(depth) || nrSample.a < 0.0f || lightCount == 0u) {
 		RTStore(g1.z, id.xy, float4(1.0f, 1.0f, 1.0f, 0.0f));
 		return;
 		}
@@ -288,7 +292,7 @@ float3 RTSampleGgxVndf(float3 Ve, float alpha, float2 u) {
 		int2 gPixel = RTGBufferPixel(id.xy);
 		float depth = RTLoadDepth(g0.z, gPixel);
 		float4 nr = RTLoad4(g0.w, gPixel);
-		if (depth >= 0.99999f || nr.a < 0.0f || nr.a > config.x) {
+		if (RTIsSkyDepth(depth) || nr.a < 0.0f || nr.a > config.x) {
 		RTStore(g1.z, id.xy, float4(0.0f, 0.0f, 0.0f, 0.0f));
 		return;
 		}
@@ -327,7 +331,9 @@ float3 RTSampleGgxVndf(float3 Ve, float alpha, float2 u) {
 			float3 direction = reflect(-viewDirection, halfDirection);
 			if (dot(direction, normal) <= 0.0f) direction = reflect(-viewDirection, normal);
 			RTHit hit = RTTraceCone(tlas, table, position + normal * config.y, direction, 10000.0f, 0x01u, coneSpread);
-			float3 color = (splitLighting && !hasEnvMap) ? float3(0.0f, 0.0f, 0.0f) : RTEnvironmentRadiance(direction, roughness);
+			float3 color = (splitLighting && !hasEnvMap)
+				? casimirSampleHemisphereLight(g1.w, direction)
+				: RTEnvironmentRadiance(direction, roughness);
 			if (hit.hit) {
 			color = hit.surface.emission;
 			if (g3.x > 0u && g1.w != 0u) {
@@ -373,7 +379,7 @@ float3 RTSampleGgxVndf(float3 Ve, float alpha, float2 u) {
 			int2 prevGPix = RTGBufferPixel(uint2(prevPix));
 			float prevDepth = RTLoadDepth(g0.z, prevGPix);
 			float3 prevNormal = normalize(RTLoad4(g0.w, prevGPix).xyz * 2.0f - 1.0f);
-			if (prevDepth < 0.99999f && abs(prevDepth - depth) <= max(0.01f, 0.03f * abs(depth)) &&
+			if (!RTIsSkyDepth(prevDepth) && abs(prevDepth - depth) <= max(0.01f, 0.03f * abs(depth)) &&
 				dot(prevNormal, normal) >= 0.92f) {
 			float3 old = RTLoad4(g2.x, prevPix).rgb;
 			colorValue = lerp(colorValue, old, 0.65f);
@@ -388,7 +394,7 @@ const AO = `
 		if (id.x >= g2.z || id.y >= g2.w) return;
 		int2 gPixel = RTGBufferPixel(id.xy);
 		float depth = RTLoadDepth(g0.z, gPixel);
-		if (depth >= 0.999999f) {
+		if (RTIsSkyDepth(depth)) {
 		RTStore(g1.z, id.xy, float4(1.0f, 1.0f, 1.0f, 1.0f));
 		return;
 		}
@@ -416,7 +422,7 @@ const AO = `
 		int2 prevGPixel = RTGBufferPixel(uint2(previousPixel));
 		float previousDepth = RTLoadDepth(g0.z, prevGPixel);
 		float3 previousNormal = normalize(RTLoad4(g0.w, prevGPixel).xyz * 2.0f - 1.0f);
-		bool consistent = previousDepth < 0.999999f &&
+		bool consistent = !RTIsSkyDepth(previousDepth) &&
 			abs(previousDepth - depth) <= max(0.01f, 0.03f * abs(depth)) &&
 			dot(previousNormal, normal) >= 0.9f;
 		if (consistent) {

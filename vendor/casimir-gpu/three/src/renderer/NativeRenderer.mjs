@@ -19,6 +19,8 @@ import { NodeMaterialRuntime } from './NodeMaterialRuntime.mjs';
 import { renderFrame } from '../internal/renderer/NativeRendererFrame.mjs';
 import { allocateRendererTargets, disposeRenderer, prepareRenderer } from '../internal/renderer/NativeRendererLifecycle.mjs';
 import { createLights } from '../internal/renderer/NativeRendererLights.mjs';
+import { depthClearOf, depthCompareOf, remapProjectionToD3D12 } from '../internal/renderer/DepthConvention.mjs';
+import { Matrix4 } from '../math.mjs';
 
 /** Three-compatible renderer that records scenes into an explicit native render graph. */
 export class NativeRenderer {
@@ -44,6 +46,13 @@ export class NativeRenderer {
 		this.compositeMode = options.compositeMode ?? 'replace';
 		this.outputColorSpace = options.outputColorSpace ?? 'srgb';
 		this.toneMapping = options.toneMapping ?? 'aces';
+		this.reversedDepthBuffer = options.reversedDepthBuffer !== false;
+		this.coordinateSystem = 2001;
+		this.autoClear = true;
+		this.xr = { enabled: false };
+		this._activeRenderTarget = null;
+		this._activeCubeFace = 0;
+		this._activeMipmapLevel = 0;
 		this._toneMappingActive = false;
 		this.viewport = { x: 0, y: 0, width: this.width, height: this.height };
 		this.scissor = { x: 0, y: 0, width: this.width, height: this.height };
@@ -52,8 +61,8 @@ export class NativeRenderer {
 		this._previousCamera = null;
 		this.info = { render: { frame: 0, calls: 0, triangles: 0 }, memory: { geometries: 0, textures: 0, buffers: 0 } };
 		this.lighting = { enabled: true };
-		this.cache = new GpuResourceCache( this.device ); this.builtins = new BuiltinPipelines( this.device, this.cache );
-		this.primitivePipelines = new PrimitivePipelines( this.device );
+		this.cache = new GpuResourceCache( this.device ); this.builtins = new BuiltinPipelines( this.device, this.cache, this );
+		this.primitivePipelines = new PrimitivePipelines( this.device, this );
 		this.accelerationStructures = new AccelerationStructureManager( this.device, this.cache );
 		this.gBufferPipeline = new GBufferPipeline( this.device, this );
 		this.gBufferMode = options.gBufferMode ?? 'auto';
@@ -76,7 +85,7 @@ export class NativeRenderer {
 		this._uniformPackResources = { renderer: this, cache: this.cache, variantFlags: 0, geometryRecord: null, skeletonIndex: 0 };
 		this._uniformRingDrawCount = 0;
 		this._displayTarget = null; this._depthTarget = null; this._lightsBuffer = null;
-		this._lightsData = new Float32Array( 16 * 128 );
+		this._lightsData = new Float32Array( 16 * 129 );
 		this._retiredTargets = [];
 		this._lastPresentedTarget = null;
 		this._loop = 0; this._disposed = false; this._ready = false; this._readyPromise = null;
@@ -423,6 +432,21 @@ export class NativeRenderer {
 
 		return prepareRenderer( this, scene );
 
+	}
+	/**
+		* Compiles one NodeMaterial on demand without traversing the entire scene.
+		* @param {import('@casimir-gpu/three').Object3D} object - Render object owning the geometry and material.
+		* @param {import('@casimir-gpu/three').Material} material - NodeMaterial to compile.
+		* @param {import('@casimir-gpu/three').Scene|null} [scene=null] - Active scene for light nodes.
+		* @param {import('@casimir-gpu/three').Camera|null} [camera=null] - Active camera.
+		* @returns {Promise<unknown>} Compiled NodeMaterial runtime record.
+		*/
+	async compileMaterial( object, material, scene = null, camera = null ) {
+
+		if ( this._disposed ) throw new Error( 'NativeRenderer is disposed' );
+		if ( ! material?.isNodeMaterial ) return null;
+		return this.nodeMaterials.compile( object, material, scene, camera );
+
 	}	_materials( scene ) {
 
 		const materials = []; scene?.traverse?.( ( object ) => {
@@ -450,7 +474,104 @@ export class NativeRenderer {
 		*/
 	render( scene, camera, deltaSeconds = 1 / 60, options = {} ) {
 
-		return renderFrame( this, scene, camera, deltaSeconds, options );
+		if ( this._renderingFrame ) return false;
+		this._renderingFrame = true;
+		try {
+
+			return renderFrame( this, scene, camera, deltaSeconds, options );
+
+		} finally {
+
+			this._renderingFrame = false;
+
+		}
+
+	}
+	/**
+		* Returns whether the renderer can currently submit a frame without
+		* colliding with an in-progress render or disposed state.
+		* @returns {boolean} Whether frame submission is currently allowed.
+		*/
+	canSubmitFrame() {
+
+		if ( this._disposed || ! this._ready || this._renderingFrame ) return false;
+		const status = this.device?.getLastSubmitStatus?.();
+		return status?.name !== 'retired';
+
+	}
+	/**
+		* Depth clear value matching the active depth convention (0 for Reversed-Z, 1 for Forward-Z).
+		* @type {number}
+		*/
+	get depthClearValue() {
+
+		return depthClearOf( this );
+
+	}
+	/**
+		* Default depth comparison function matching the active depth convention.
+		* @type {number}
+		*/
+	get depthCompare() {
+
+		return depthCompareOf( this );
+
+	}
+	/**
+		* Computes a D3D12 clip-space view-projection matrix matching this renderer's
+		* depth convention (Reversed-Z by default, or Forward-Z when reversedDepthBuffer is false).
+		* @param {import('@casimir-gpu/three').Camera} camera - Active camera.
+		* @param {Matrix4} [target] - Optional output Matrix4.
+		* @returns {Matrix4} D3D12 clip-space view-projection matrix.
+		*/
+	getViewProjectionMatrix( camera, target = new Matrix4() ) {
+
+		camera.updateMatrixWorld?.();
+		const proj = remapProjectionToD3D12( camera.projectionMatrix.clone(), this.reversedDepthBuffer );
+		return target.multiplyMatrices( proj, camera.matrixWorldInverse );
+
+	}
+	/**
+		* Binds a Three.js RenderTarget (or CubeRenderTarget) as the active offscreen target,
+		* or pass null to resume rendering to the main swapchain RenderGraph.
+		* @param {Record<string, any> | null} renderTarget - Offscreen RenderTarget, or null for main screen.
+		* @param {number} [activeCubeFace=0] - Cube face index (0..5) when targeting a CubeRenderTarget.
+		* @param {number} [activeMipmapLevel=0] - Target mip level.
+		* @returns {this} This renderer.
+		*/
+	setRenderTarget( renderTarget, activeCubeFace = 0, activeMipmapLevel = 0 ) {
+
+		this._activeRenderTarget = renderTarget ?? null;
+		this._activeCubeFace = Math.max( 0, Math.trunc( Number( activeCubeFace ) || 0 ) );
+		this._activeMipmapLevel = Math.max( 0, Math.trunc( Number( activeMipmapLevel ) || 0 ) );
+		return this;
+
+	}
+	/**
+		* Returns the currently bound offscreen RenderTarget, or null for the main screen.
+		* @returns {Record<string, any> | null} Active RenderTarget.
+		*/
+	getRenderTarget() {
+
+		return this._activeRenderTarget;
+
+	}
+	/**
+		* Returns the active cube face index bound by setRenderTarget().
+		* @returns {number} Active cube face index (0..5).
+		*/
+	getActiveCubeFace() {
+
+		return this._activeCubeFace;
+
+	}
+	/**
+		* Returns the active mipmap level bound by setRenderTarget().
+		* @returns {number} Active mip level.
+		*/
+	getActiveMipmapLevel() {
+
+		return this._activeMipmapLevel;
 
 	}
 	/**

@@ -1,6 +1,7 @@
 import {
-	BlendMode, CBufferPacker, CullMode, DepthFunc, GpuTextureFormat,
+	BlendMode, CBufferPacker, CullMode, GpuTextureFormat,
 } from '@casimir-gpu/gpu';
+import { depthCompareOf } from '../internal/renderer/DepthConvention.mjs';
 import { macroPrelude, waitNextFrame, waitShaderDiagnostic } from '../renderer/UniformPacker.mjs';
 import { MESHLET_SHADER_SOURCES } from './MeshletShaders.mjs';
 import { builtinCullMode } from '../renderer/BuiltinPipelines.mjs';
@@ -20,11 +21,12 @@ function constantsFromReflection( reflection, values ) {
 /** Mesh-shader pipeline for meshlet amplification, culling, rasterization, and shading. */
 export class MeshletPipeline {
 
-	constructor( device, asset, material ) {
+	constructor( device, asset, material, renderer = null ) {
 
 		this.device = device;
 		this.asset = asset;
 		this.material = material;
+		this.renderer = renderer;
 		this.shaders = null;
 		this.pipeline = null;
 		this.reflection = null;
@@ -91,7 +93,7 @@ export class MeshletPipeline {
 			colorFormats: [ GpuTextureFormat.RGBA16_FLOAT ],
 			depthFormat: GpuTextureFormat.D32_FLOAT,
 			depthWrite: this.material?.depthWrite ?? ! isTransparent,
-			depthCompare: DepthFunc.LESS_EQUAL, depthTest: true,
+			depthCompare: this.material?.depthFunc ?? depthCompareOf( this.renderer ), depthTest: true,
 			blendMode: isTransparent ? BlendMode.ALPHA : BlendMode.OPAQUE,
 			cullMode: builtinCullMode( null, this.material ),
 		} );

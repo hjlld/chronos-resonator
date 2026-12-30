@@ -1,7 +1,7 @@
 import { MeshStandardMaterial } from '@casimir-gpu/three';
 import { GltfParser, cloneTransform } from './gltf-parser.mjs';
 import {
-	bytesOf, parseGltf, resolveBuffer,
+	bytesOf, decompressMeshoptBufferViews, parseGltf, resolveBuffer,
 } from './gltf-utils.mjs';
 
 function triangleCount( geometry ) {
@@ -57,7 +57,34 @@ export class GLTFLoader {
 		};
 		this.device = options.device || null;
 		this.ktx2Loader = options.ktx2Loader || null;
+		this.meshoptDecoder = options.meshoptDecoder || null;
+		this.plugins = [];
 		this.isGLTFLoader = true;
+
+	}
+
+	/**
+		* Registers a pluggable Meshopt decoder for EXT_meshopt_compression without bundling WASM.
+		* @param {Record<string, any>} decoder - MeshoptDecoder compatible object (`decodeGltfBuffer`).
+		* @returns {this} This loader.
+		*/
+	setMeshoptDecoder( decoder ) {
+
+		this.meshoptDecoder = decoder || null;
+		this.options.meshoptDecoder = this.meshoptDecoder;
+		return this;
+
+	}
+
+	/**
+		* Registers an extension plugin callback invoked with the parsed glTF result.
+		* @param {(result: Record<string, any>, json: Record<string, any>) => void} plugin - Plugin callback.
+		* @returns {this} This loader.
+		*/
+	register( plugin ) {
+
+		if ( typeof plugin === 'function' ) this.plugins.push( plugin );
+		return this;
 
 	}
 
@@ -147,14 +174,26 @@ export class GLTFLoader {
 		const buffers = [];
 		for ( let index = 0; index < ( parsed.json.buffers?.length || 0 ); index ++ ) {
 
-			buffers.push( await resolveBuffer( parsed.json, index, baseUrl, parsed.binary ) );
+			const bufDef = parsed.json.buffers[ index ];
+			if ( bufDef?.extensions?.EXT_meshopt_compression?.fallback === true && bufDef.uri === undefined && ! parsed.binary ) {
+
+				buffers.push( new Uint8Array( bufDef.byteLength || 0 ) );
+
+			} else {
+
+				buffers.push( await resolveBuffer( parsed.json, index, baseUrl, parsed.binary ) );
+
+			}
 
 		}
+
+		await decompressMeshoptBufferViews( parsed.json, buffers, this.meshoptDecoder );
 
 		const parser = new GltfParser( parsed.json, buffers, {
 			...this.options, baseUrl, ktx2Loader: this.ktx2Loader, device: this.device,
 		} );
 		const result = await parser.parse();
+		for ( const plugin of this.plugins ) plugin( result, parsed.json );
 		if ( this.options.useMeshlets || this.options.meshletThreshold > 0 ) {
 
 			const { MeshletAsset, MeshletMesh } = await import( '@casimir-gpu/three' );

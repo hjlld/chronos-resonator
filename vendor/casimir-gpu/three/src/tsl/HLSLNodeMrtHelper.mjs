@@ -87,7 +87,7 @@ export function emitMrtSplitShaders( builder, parts ) {
 
 	const {
 		common, inputMembers, varyingMembers, attributeCopies, varyingVariables,
-		varyingCopies, vertexResources, vertex, fragment, interpolated, rawClipPosition,
+		varyingCopies, vertexResources, vertex, fragment, interpolated, rawClipPosition, clipZRemap,
 	} = parts;
 
 	const baseSem = interpolated.length;
@@ -125,7 +125,7 @@ export function emitMrtSplitShaders( builder, parts ) {
 		`\tuint casimirVertexIndex = input.casimVertexIndex;\n\tuint casimirInstanceIndex = input.casimInstanceIndex;\n` +
 		`${ attributeCopies }\n${ varyingVariables }\n${ builder.getVars( 'vertex', true ) }\n${ vertex.code }\n` +
 		`\tCasimirVSOutput output;\n\toutput.position = ${ clipExpr };\n` +
-		`${ rawClipPosition ? '' : '\toutput.position.z = 0.5f * ( output.position.z + output.position.w );\n' }` +
+		`${ clipZRemap !== undefined ? clipZRemap : ( rawClipPosition ? '' : '\toutput.position.z = 0.5f * ( output.position.w - output.position.z );\n' ) }` +
 		`\toutput.casimirStableClip = mul( casimirCurrUnjitteredVP, float4( ${ worldExpr }, 1.0f ) );\n` +
 		`\toutput.casimirPrevStableClip = mul( casimirPrevUnjitteredVP, mul( casimirPrevModelMatrix, float4( ${ localExpr }, 1.0f ) ) );\n` +
 		`${ varyingCopies }\n\treturn output;\n}\n`;

@@ -154,7 +154,8 @@ export class ScreenSpaceBentNormalPass {
 			stateBefore: ResourceState.DEPTH_WRITE,
 			stateAfter: ResourceState.SHADER_READ_NON_PIXEL,
 		} ] );
-		this._ownHzb.recordBuild( encoder, depthSrv, fullWidth, fullHeight, true );
+		const reversedZ = ( context.renderer || this._renderer )?.reversedDepthBuffer !== false;
+		this._ownHzb.recordBuild( encoder, depthSrv, fullWidth, fullHeight, ! reversedZ );
 		const built = {
 			pyramid: this._ownHzb,
 			srv: this._ownHzb.latestBuiltSrv,
@@ -272,7 +273,8 @@ export class ScreenSpaceBentNormalPass {
 		u32[ 12 ] = this._historyValid ? bindlessIndex( this._device, prevContact, 'srv' ) : 0;
 		u32[ 13 ] = hzbInfo.mipCount;
 		u32[ 14 ] = context.lights?.count || 0;
-		u32[ 15 ] = ( ( ++ this._frame ) & 0xffff ) | ( this._historyValid ? 0x10000 : 0 );
+		const reversedZ = renderer?.reversedDepthBuffer !== false;
+		u32[ 15 ] = ( ( ++ this._frame ) & 0xffff ) | ( this._historyValid ? 0x10000 : 0 ) | ( reversedZ ? 0x20000 : 0 );
 
 		f32[ 16 ] = this.radius;
 		f32[ 17 ] = this.thickness;

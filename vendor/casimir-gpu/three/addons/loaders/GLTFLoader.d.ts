@@ -36,6 +36,11 @@ export interface GLTFLoaderOptions {
 
   scene?: number;
   /**
+   * Optional MeshoptDecoder instance (`EXT_meshopt_compression`).
+   */
+
+  meshoptDecoder?: { ready?: Promise<void>; decodeGltfBuffer(dst: Uint8Array, count: number, size: number, src: Uint8Array, mode: string, filter?: string): void } | null;
+  /**
    * Text identifier or label for `baseUrl`.
    */
 
@@ -125,6 +130,18 @@ export class GLTFLoader {
    * @returns {this} Returns this instance for method chaining.
    */
   setMeshletOptions(options: { useMeshlets?: boolean; meshletThreshold?: number }): this;
+  /**
+   * Registers an optional MeshoptDecoder instance for `EXT_meshopt_compression`.
+   * @param {{ ready?: Promise<void>; decodeGltfBuffer(dst: Uint8Array, count: number, size: number, src: Uint8Array, mode: string, filter?: string): void } | null} decoder - MeshoptDecoder implementation.
+   * @returns {this} Returns this instance for method chaining.
+   */
+  setMeshoptDecoder(decoder: { ready?: Promise<void>; decodeGltfBuffer(dst: Uint8Array, count: number, size: number, src: Uint8Array, mode: string, filter?: string): void } | null): this;
+  /**
+   * Registers a glTF loader extension plugin factory.
+   * @param {(loader: GLTFLoader) => unknown} plugin - Extension factory callback.
+   * @returns {this} Returns this instance for method chaining.
+   */
+  register(plugin: (loader: GLTFLoader) => unknown): this;
   /**
    * Loads and resolves the requested resource for GLTFLoader.
    * @param {string} url - Address supplying the url resource.

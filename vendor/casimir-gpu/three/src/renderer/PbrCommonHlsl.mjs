@@ -114,6 +114,20 @@ float3 casimirEvaluateDirectBrdf(
 		float3 diffuse = base * (1.0f - metalness) / 3.14159265f;
 		return (diffuse + specular) * (lightColor * attenuation * ndl);
 }
+
+float3 casimirSampleHemisphereLight(uint lightsIndex, float3 direction) {
+		if (lightsIndex == 0u) return float3(0.0f, 0.0f, 0.0f);
+		StructuredBuffer<LightData> lights = ResourceDescriptorHeap[NonUniformResourceIndex(lightsIndex)];
+		uint numLights = 0u, stride = 0u;
+		lights.GetDimensions(numLights, stride);
+		if (numLights <= 128u) return float3(0.0f, 0.0f, 0.0f);
+		LightData hemi = lights[128u];
+		if (hemi.positionRange.w <= 0.5f) return float3(0.0f, 0.0f, 0.0f);
+		float3 up = length(hemi.directionIntensity.xyz) > 1.0e-6f
+			? normalize(hemi.directionIntensity.xyz) : float3(0.0f, 1.0f, 0.0f);
+		float t = saturate(dot(normalize(direction), up) * 0.5f + 0.5f);
+		return lerp(hemi.positionRange.rgb, hemi.colorType.rgb, t);
+}
 `;
 
 export const PBR_COMMON_BRDF_HLSL = `
@@ -140,14 +154,16 @@ float3 casimirEvaluatePbrSurface(
 		float3 kD = saturate(1.0f - fssEss - fmsEms) * (1.0f - metalness);
 		float3 reflection = reflect(-view, n);
 		float3 result = emission;
+		float3 hemiDiffuse = casimirSampleHemisphereLight(lightsIndex, n);
 		if (envMapIndex == 0xffffu) {
 		float skyT = saturate(reflection.y * 0.5f + 0.5f);
-		float3 envSpecular = ambientColor * lerp(0.55f, 1.35f, skyT);
-		result += kD * base * ambientColor + fssEss * envSpecular + fmsEms * ambientColor;
+		float3 hemiSpec = casimirSampleHemisphereLight(lightsIndex, reflection);
+		float3 envSpecular = ambientColor * lerp(0.55f, 1.35f, skyT) + hemiSpec;
+		result += kD * base * (ambientColor + hemiDiffuse) + fssEss * envSpecular + fmsEms * (ambientColor + hemiDiffuse);
 		} else {
 		float3 envSpecular = casimirSampleEnvDirection(envMapIndex, envIsCube, envIntensity, reflection, clamp(roughness * 4.0f, 0.0f, 4.0f));
 		float3 envDiffuse = casimirSampleEnvDirection(envMapIndex, envIsCube, envIntensity, n, 5.0f);
-		result += kD * base * (ambientColor + envDiffuse) + fssEss * envSpecular + fmsEms * envDiffuse;
+		result += kD * base * (ambientColor + hemiDiffuse + envDiffuse) + fssEss * envSpecular + fmsEms * (hemiDiffuse + envDiffuse);
 		}
 		uint count = min(lightCount, 128u);
 		if (count == 0u || lightsIndex == 0u) return result;

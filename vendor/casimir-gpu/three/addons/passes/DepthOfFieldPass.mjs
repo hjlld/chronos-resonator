@@ -237,6 +237,7 @@ export class DepthOfFieldPass {
 		c1[ 19 ] = constantFloat( this.maxBlur );
 		c1[ 20 ] = constantFloat( Number( context.camera?.near ?? 0.1 ) );
 		c1[ 21 ] = constantFloat( Number( context.camera?.far ?? 1000 ) );
+		c1[ 22 ] = ( context.renderer || this.renderer )?.reversedDepthBuffer !== false ? 1 : 0;
 		this._pipelines.prefilter.record( encoder, {
 			workgroups: DISPATCH( t.halfW, t.halfH ),
 			constants: c1,

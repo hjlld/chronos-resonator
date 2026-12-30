@@ -86,6 +86,10 @@ export const ShadingRateCombiner = Object.freeze( {
 export const VertexFormat = Object.freeze( {
 	FLOAT: 0, FLOAT2: 1, FLOAT3: 2, FLOAT4: 3,
 	UINT: 4, UINT2: 5, UINT3: 6, UINT4: 7, UCHAR4_NORMALIZED: 8,
+	SINT: 9, SINT2: 10, SINT3: 11, SINT4: 12,
+	SHORT2_SNORM: 13, SHORT4_SNORM: 14, USHORT2_UNORM: 15, USHORT4_UNORM: 16,
+	SHORT2: 17, SHORT4: 18, USHORT2: 19, USHORT4: 20,
+	HALF2: 21, HALF4: 22, BYTE4_SNORM: 23, UCHAR4: 24, BYTE4: 25,
 } );
 /**
 		* Depth and stencil comparison operations.

@@ -53,9 +53,9 @@ float3 TracePathSample(uint2 pixel, uint2 size, uint sampleSeed) {
 		: float2(RTUnit(sampleSeed), RTUnit(sampleSeed + 17u));
 		float2 uv = (float2(pixel) + sampleOffset) / float2(size);
 		float4 nearH = mul(invViewProj, float4(uv.x * 2.0f - 1.0f,
-		1.0f - uv.y * 2.0f, 0.0f, 1.0f));
+		1.0f - uv.y * 2.0f, RTNearClipZ(), 1.0f));
 		float4 farH = mul(invViewProj, float4(uv.x * 2.0f - 1.0f,
-		1.0f - uv.y * 2.0f, 1.0f, 1.0f));
+		1.0f - uv.y * 2.0f, RTFarClipZ(), 1.0f));
 		float3 origin = nearH.xyz / nearH.w;
 		float3 direction = normalize(farH.xyz / farH.w - origin);
 		RaytracingAccelerationStructure tlas = ResourceDescriptorHeap[g0.x];

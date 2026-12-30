@@ -60,7 +60,8 @@ ${ATROUS_PROTECTION_SHADER}
   float depth = Load1(p.y, pixel);
   float4 normalRoughness = Load4(p.z, pixel);
   RWTexture2D<float4> target = ResourceDescriptorHeap[p.w];
-  if (depth >= 0.999999f) { target[id.xy] = base; return; }
+  bool isRevZ = cameraPosition.w > 0.5f;
+  if (isRevZ ? (depth <= 1.0e-5f) : (depth >= 0.999999f)) { target[id.xy] = base; return; }
   float4 nr = normalRoughness;
   float4 am = Load4(q.x, pixel);
   float3 normal = normalize(nr.xyz * 2.0f - 1.0f);

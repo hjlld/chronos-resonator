@@ -1,6 +1,7 @@
 import {
-	BlendMode, BufferUsage, CullMode, DepthFunc, GpuTextureFormat,
+	BlendMode, BufferUsage, CullMode, GpuTextureFormat,
 } from '@casimir-gpu/gpu';
+import { depthClearOf, depthCompareOf } from '../internal/renderer/DepthConvention.mjs';
 import { builtinCullMode, builtinVariant } from '../renderer/BuiltinPipelines.mjs';
 import { waitNextFrame, waitShaderDiagnostic } from '../renderer/UniformPacker.mjs';
 
@@ -186,7 +187,7 @@ export class RasterGBufferPipeline {
 
 			const pipeline = this.device.createGraphicsPipeline( {
 				vertexShader: vertex, fragmentShader: fragment, inputStreams, cullMode,
-				depthTest: 1, depthWrite: 1, depthFunc: DepthFunc.LESS_EQUAL, blendMode: BlendMode.OPAQUE,
+				depthTest: 1, depthWrite: 1, depthFunc: depthCompareOf( this.renderer ), blendMode: BlendMode.OPAQUE,
 				colorFormat: GpuTextureFormat.RGBA16_FLOAT,
 				colorFormats: [ GpuTextureFormat.RGBA16_FLOAT, GpuTextureFormat.RGBA16_FLOAT,
 					GpuTextureFormat.RG16_FLOAT, GpuTextureFormat.R32_FLOAT ],
@@ -329,14 +330,15 @@ export class RasterGBufferPipeline {
 		}
 
 		const target = this.renderer.gBufferPipeline.ensureTargets();
+		const dClear = depthClearOf( this.renderer );
 		encoder.beginRenderPass( {
 			colors: [
 				{ texture: target.normalRoughness, loadOp: 'clear', clear: [ 0.5, 0.5, 1, 1 ] },
 				{ texture: target.albedoMetallic, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
 				{ texture: target.motionVectors, loadOp: 'clear', clear: [ 0, 0, 0, 1 ] },
-				{ texture: target.depth, loadOp: 'clear', clear: [ 1, 1, 1, 1 ] },
+				{ texture: target.depth, loadOp: 'clear', clear: [ dClear, dClear, dClear, dClear ] },
 			],
-			depth: { texture: this.renderer._depthTarget, loadOp: 'clear', clear: 1 },
+			depth: { texture: this.renderer._depthTarget, loadOp: 'clear', clear: dClear },
 		} );
 		encoder.setViewportScissor( { x: 0, y: 0, width: target.width, height: target.height } );
 		for ( const object of objects ) {

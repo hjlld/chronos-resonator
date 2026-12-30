@@ -98,6 +98,7 @@ export class TAAPass extends PostPassBase {
 		constants[ 16 ] = constantFloat( this._resetHistory ? 1 : 0 );
 		constants[ 17 ] = constantFloat( this.historyBlend );
 		constants[ 18 ] = constantFloat( this.velocityWeight );
+		constants[ 19 ] = ( context.renderer || this.renderer )?.reversedDepthBuffer !== false ? 1 : 0;
 		return constants;
 
 	}

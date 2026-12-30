@@ -249,6 +249,8 @@ export class ATrousDenoisePass extends RTPassBase {
 
 			}
 
+			floats[ 15 ] = renderer?.reversedDepthBuffer !== false ? 1.0 : 0.0;
+
 			if ( renderer.gBufferPipeline._viewProjectionInverse ) {
 
 				floats.set( renderer.gBufferPipeline._viewProjectionInverse, 16 );

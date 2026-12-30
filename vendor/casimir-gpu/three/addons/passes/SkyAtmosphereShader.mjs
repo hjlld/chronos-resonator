@@ -361,7 +361,9 @@ void SkyCompositeCS(uint3 tid : SV_DispatchThreadID) {
 	int2 px = int2(tid.xy);
 	float depth = depthTex.Load(int3(px, 0));
 	float4 src = inColor.Load(int3(px, 0));
-	if (depth < 0.99999f) {
+	bool isRevZ = cameraPosPad.w > 0.5f;
+	bool isSky = isRevZ ? (depth <= 1.0e-5f) : (depth >= 0.99999f);
+	if (!isSky) {
 		outColor[tid.xy] = src;
 		return;
 	}
@@ -370,7 +372,8 @@ void SkyCompositeCS(uint3 tid : SV_DispatchThreadID) {
 	Texture2D<float4> skyTex = ResourceDescriptorHeap[NonUniformResourceIndex(lutIds.z)];
 
 	float2 uv = (float2(tid.xy) + 0.5f) / float2(max(width, 1u), max(height, 1u));
-	float4 farH = mul(invViewProj, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, 1.0f, 1.0f));
+	float farClipZ = isRevZ ? 0.0f : 1.0f;
+	float4 farH = mul(invViewProj, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, farClipZ, 1.0f));
 	float3 farPos = farH.xyz / max(abs(farH.w), 1.0e-6f);
 	float3 rd = normalize(farPos - cameraPosPad.xyz);
 

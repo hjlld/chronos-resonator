@@ -1,5 +1,6 @@
 import { BufferUsage } from '@casimir-gpu/gpu';
 import { Object3D } from '../scene.mjs';
+import { isReversedZ, remapProjectionToD3D12 } from '../internal/renderer/DepthConvention.mjs';
 import { MeshBasicMaterial, MeshStandardMaterial } from '../materials.mjs';
 import { Vector3 } from '../math.mjs';
 import { MeshletPipeline } from './MeshletPipeline.mjs';
@@ -26,18 +27,10 @@ function ambientColor( scene ) {
 
 }
 
-function cameraMatrices( camera ) {
+function cameraMatrices( camera, reversedZ = true ) {
 
 	camera.updateMatrixWorld?.();
-	const projection = camera.projectionMatrix.clone();
-	const clip = projection.elements;
-	for ( let column = 0; column < 4; column ++ ) {
-
-		const z = column * 4 + 2, w = column * 4 + 3;
-		clip[ z ] = 0.5 * ( clip[ z ] + clip[ w ] );
-
-	}
-
+	const projection = remapProjectionToD3D12( camera.projectionMatrix.clone(), reversedZ );
 	return projection.multiply( camera.matrixWorldInverse ).elements;
 
 }
@@ -97,7 +90,7 @@ export class MeshletMesh extends Object3D {
 
 			}
 
-			this._pipeline = new MeshletPipeline( device, this.asset, this.material );
+			this._pipeline = new MeshletPipeline( device, this.asset, this.material, renderer );
 			await this._pipeline.compile();
 			return this;
 
@@ -133,7 +126,7 @@ export class MeshletMesh extends Object3D {
 		const emissive = colorRgb( this.material.emissive );
 		const constants = this._pipeline.pack( {
 			model: this.matrixWorld.elements,
-			viewProj: cameraMatrices( camera ),
+			viewProj: cameraMatrices( camera, isReversedZ( frame.renderer ) ),
 			cameraPos: [ position.x, position.y, position.z, 1 ],
 			baseColor: [ ...base, this.material.opacity ?? 1 ],
 			materialParams: [ this.material.roughness ?? 1, this.material.metalness ?? 0,

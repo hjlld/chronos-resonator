@@ -64,7 +64,7 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 
 	isReservedKeyword( name ) {
 
-		return /^(?:AppendStructuredBuffer|asm|bool|break|case|cbuffer|class|compile|const|continue|ConsumeStructuredBuffer|default|do|double|else|extern|false|float|for|function|goto|groupshared|half|if|in|inline|inout|int|interface|line|lineadj|linear|matrix|namespace|nointerpolation|out|packoffset|pass|pixelfragment|precise|return|register|row_major|RWByteAddressBuffer|RWStructuredBuffer|sample|sampler|SamplerState|shared|snorm|stateblock|StaticSampler|string|struct|switch|tbuffer|technique|texture|Texture2D|true|try|typedef|uint|uniform|unorm|unsigned|vector|vertexfragment|void|volatile|while|ByteAddressBuffer|RWTexture2D)$/.test( name );
+		return /^(?:AppendStructuredBuffer|asm|bool|bool[234]|break|Buffer|ByteAddressBuffer|case|cbuffer|centroid|char|class|column_major|compile|const|ConsumeStructuredBuffer|continue|default|delete|discard|do|double|double[234]|else|enum|export|extern|false|float|float[234]|float[234]x[234]|for|function|goto|groupshared|half|half[234]|if|in|inline|inout|InputPatch|int|int[234]|interface|line|lineadj|linear|LineStream|long|matrix|min10float|min12int|min16float|min16int|min16uint|namespace|new|nointerpolation|noperspective|operator|out|OutputPatch|packoffset|pass|pixelfragment|point|PointStream|precise|register|return|row_major|RWBuffer|RWByteAddressBuffer|RWStructuredBuffer|RWTexture1D|RWTexture2D|RWTexture3D|sample|sampler|SamplerComparisonState|SamplerState|shared|short|signed|sizeof|snorm|stateblock|static|StaticSampler|string|struct|StructuredBuffer|switch|tbuffer|technique|template|texture|Texture1D|Texture2D|Texture2DArray|Texture3D|TextureCube|triangle|triangleadj|TriangleStream|true|try|typedef|typename|uint|uint[234]|uniform|union|unorm|unsigned|using|vector|vertexfragment|virtual|void|volatile|while)$/.test( name );
 
 	}
 
@@ -256,25 +256,53 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 
 	getAttribute( name, type ) {
 
+		const existing = this.attributes.find( ( entry ) => ( entry.sourceName ?? entry.name ) === name );
+		if ( existing ) return existing;
 		let semantic = attributeSemantics[ name ];
 		if ( ! semantic ) {
 
-			const used = new Set( this.attributes.map( ( attribute ) => attribute.semanticName ) );
-			let index = 0; while ( used.has( `TEXCOORD${ index }` ) ) index ++;
+			const used = new Set( this.attributes.map( ( entry ) => `${ entry.semanticName || 'TEXCOORD' }${ entry.semanticIndex ?? 0 }` ) );
+			let index = 2;
+			while ( used.has( `TEXCOORD${ index }` ) ) index ++;
 			semantic = [ 0, 'TEXCOORD', index ];
 
 		}
 
 		const attribute = super.getAttribute( name, type );
+		attribute.sourceName = name;
 		attribute.semanticName = semantic[ 1 ]; attribute.semanticIndex = semantic[ 2 ] ?? 0;
 		attribute.inputSlot = semantic[ 0 ]; attribute.binding = this.attributes.length;
 		return attribute;
 
 	}
 
+	_ensureBufferAttributeSemantics() {
+
+		if ( ! this.bufferAttributes?.length ) return;
+		const used = new Set( this.attributes.map( ( entry ) => `${ entry.semanticName || 'TEXCOORD' }${ entry.semanticIndex ?? 0 }` ) );
+		for ( const entry of this.bufferAttributes ) {
+
+			if ( entry.semanticName && entry.semanticIndex !== undefined ) {
+
+				used.add( `${ entry.semanticName }${ entry.semanticIndex }` );
+				continue;
+
+			}
+
+			let index = 2;
+			while ( used.has( `TEXCOORD${ index }` ) ) index ++;
+			entry.semanticName = 'TEXCOORD';
+			entry.semanticIndex = index;
+			used.add( `TEXCOORD${ index }` );
+
+		}
+
+	}
+
 	getAttributes( shaderStage ) {
 
 		if ( shaderStage !== 'vertex' ) return '';
+		this._ensureBufferAttributeSemantics();
 		const attributes = this.getAttributesArray();
 		return attributes.map( ( attribute, index ) => {
 
@@ -413,6 +441,7 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 		}
 
 		const vertex = this._emitFlow( 'vertex' ), fragment = this._emitFlow( 'fragment' );
+		this._ensureBufferAttributeSemantics();
 		const attributes = this.getAttributesArray();
 		const inputMembers = attributes.map( ( attribute ) => {
 
@@ -438,17 +467,22 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 			.map( ( uniform ) => `${ this._storageDescriptor( uniform.name )?.resource || 'RWByteAddressBuffer' } ${
 				uniform.name } = ResourceDescriptorHeap[ NonUniformResourceIndex( ${ uniform.name }_srvIndex ) ];` ).join( '\n' );
 		const rawClipPosition = this.material?.casimirRawClipPosition === true;
+		const reversedZ = this.nativeRenderer?.reversedDepthBuffer !== false;
+		const clipZRemap = rawClipPosition ? ''
+			: ( reversedZ
+				? '\toutput.position.z = 0.5f * ( output.position.w - output.position.z );\n'
+				: '\toutput.position.z = 0.5f * ( output.position.z + output.position.w );\n' );
 		if ( this.mrtSplitLighting === true ) {
 
 			emitMrtSplitShaders( this, {
 				common, inputMembers, varyingMembers, attributeCopies, varyingVariables,
-				varyingCopies, vertexResources, vertex, fragment, interpolated, rawClipPosition,
+				varyingCopies, vertexResources, vertex, fragment, interpolated, rawClipPosition, clipZRemap,
 			} );
 			return;
 
 		}
 
-		this.vertexShader = `${ common }\nstruct CasimirVSInput {\n${ inputMembers }\n\tuint casimVertexIndex : SV_VertexID;\n\tuint casimInstanceIndex : SV_InstanceID;\n};\nstruct CasimirVSOutput {\n\tfloat4 position : SV_Position;\n${ varyingMembers }\n};\n${ this.getStructs( 'vertex' ) }\n${ vertexResources }\n${ this.getCodes( 'vertex' ) }\nCasimirVSOutput VSMain( CasimirVSInput input ) {\n\tuint casimirVertexIndex = input.casimVertexIndex;\n\tuint casimirInstanceIndex = input.casimInstanceIndex;\n${ attributeCopies }\n${ varyingVariables }\n${ this.getVars( 'vertex', true ) }\n${ vertex.code }\n\tCasimirVSOutput output;\n\toutput.position = ${ this.format( vertex.result, this.flowNodes.vertex.at( - 1 ).getNodeType( this ), 'vec4' ) };\n${ rawClipPosition ? '' : '\toutput.position.z = 0.5f * ( output.position.z + output.position.w );\n' }${ varyingCopies }\n\treturn output;\n}\n`;
+		this.vertexShader = `${ common }\nstruct CasimirVSInput {\n${ inputMembers }\n\tuint casimVertexIndex : SV_VertexID;\n\tuint casimInstanceIndex : SV_InstanceID;\n};\nstruct CasimirVSOutput {\n\tfloat4 position : SV_Position;\n${ varyingMembers }\n};\n${ this.getStructs( 'vertex' ) }\n${ vertexResources }\n${ this.getCodes( 'vertex' ) }\nCasimirVSOutput VSMain( CasimirVSInput input ) {\n\tuint casimirVertexIndex = input.casimVertexIndex;\n\tuint casimirInstanceIndex = input.casimInstanceIndex;\n${ attributeCopies }\n${ varyingVariables }\n${ this.getVars( 'vertex', true ) }\n${ vertex.code }\n\tCasimirVSOutput output;\n\toutput.position = ${ this.format( vertex.result, this.flowNodes.vertex.at( - 1 ).getNodeType( this ), 'vec4' ) };\n${ clipZRemap }${ varyingCopies }\n\treturn output;\n}\n`;
 		this.fragmentShader = `${ common }\nstruct CasimirPSInput {\n\tfloat4 position : SV_Position;\n${ varyingMembers }\n\tbool casimirFrontFacing : SV_IsFrontFace;\n};\nstruct CasimirPSOutput {\n\tfloat4 color : SV_Target0;\n};\n${ this.getStructs( 'fragment' ) }\n${ this.getCodes( 'fragment' ) }\nCasimirPSOutput PSMain( CasimirPSInput input ) {\n\tfloat2 casimirFragCoord = input.position.xy;\n\tbool casimirFrontFacing = input.casimirFrontFacing;\n${ varyingVariables }\n${ this.getVars( 'fragment', true ) }\n${ fragment.code }\n\tCasimirPSOutput output;\n\toutput.color = ${ this.format( fragment.result, this.flowNodes.fragment.at( - 1 ).getNodeType( this ), 'vec4' ) };\n\treturn output;\n}\n`;
 
 	}

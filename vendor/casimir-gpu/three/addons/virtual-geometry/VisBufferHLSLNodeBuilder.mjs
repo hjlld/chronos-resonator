@@ -338,8 +338,8 @@ void ResolveBinCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID) {
 	float2 uvCoord = uv0 * bary.x + uv1 * bary.y + uv2 * bary.z;
 	float2 uvDxRaw = uv0 * dBaryDx.x + uv1 * dBaryDx.y + uv2 * dBaryDx.z;
 	float2 uvDyRaw = uv0 * dBaryDy.x + uv1 * dBaryDy.y + uv2 * dBaryDy.z;
-	gVgUvDx = float2(uvDxRaw.x, -uvDxRaw.y);
-	gVgUvDy = float2(uvDyRaw.x, -uvDyRaw.y);
+	gVgUvDx = uvDxRaw;
+	gVgUvDy = uvDyRaw;
 	float3 localN = normalize(n0 * bary.x + n1 * bary.y + n2 * bary.z);
 	float3 worldNormal = VgTransformNormal3(inst.model, localN);
 	gVgOutNormal = worldNormal;

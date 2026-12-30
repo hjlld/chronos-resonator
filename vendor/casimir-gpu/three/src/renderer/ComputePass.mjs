@@ -25,6 +25,9 @@ export class ComputePass {
 		this.workgroups = groups( options.workgroups || [ 1, 1, 1 ] ); this.asyncCompute = options.asyncCompute === true;
 		this.bindless = options.bindless !== false; this.defines = { ...( options.defines || {} ) };
 		this.cbufferName = options.cbufferName ?? null;
+		this.reads = Array.isArray( options.reads ) ? options.reads : null;
+		this.writes = Array.isArray( options.writes ) ? options.writes : null;
+		this.explicitSync = options.explicitSync === true;
 		this._compiled = null; this._device = null;
 
 	}
@@ -96,25 +99,33 @@ export class ComputePass {
 	record( encoder, overrides = {} ) {
 
 		if ( ! this._compiled ) throw new Error( 'ComputePass must be compiled before recording' );
-		const descriptor = { pipeline: this._compiled.pipeline, workgroups: groups( overrides.workgroups ?? this.workgroups ), constants: this.constants( overrides ) };
+		const descriptor = {
+			pipeline: this._compiled.pipeline,
+			workgroups: groups( overrides.workgroups ?? this.workgroups ),
+			constants: this.constants( overrides ),
+			explicitSync: overrides.explicitSync ?? this.explicitSync,
+		};
 		const asynchronous = overrides.asyncCompute ?? this.asyncCompute;
 		return asynchronous ? encoder.dispatchAsyncCompute( descriptor ) : encoder.dispatchCompute( descriptor );
 
 	}
 	/**
 		* Records and submits one compute dispatch.
-		* @param {Parameters<import('@casimir-gpu/three').ComputePass["dispatch"]>[0]} rendererOrEncoder - Renderer or command encoder.
+		* @param {Parameters<import('@casimir-gpu/three').ComputePass["dispatch"]>[0]} rendererOrEncoder - Renderer, device, or command encoder.
 		* @param {number[]} [workgroups] - Thread-group dimensions.
 		* @param {Parameters<import('@casimir-gpu/three').ComputePass["dispatch"]>[2]} [overrides] - Dispatch overrides.
 		* @returns {boolean} Whether submission succeeded.
 		*/
 	dispatch( rendererOrEncoder, workgroups = this.workgroups, overrides = {} ) {
 
-		const device = rendererOrEncoder?.device ?? this._device;
-		const encoder = rendererOrEncoder?.createCommandEncoder ? rendererOrEncoder.createCommandEncoder() : rendererOrEncoder;
+		const device = rendererOrEncoder?.device ?? ( typeof rendererOrEncoder?.createCommandEncoder === 'function' ? rendererOrEncoder : this._device );
+		const encoder = typeof rendererOrEncoder?.dispatchCompute === 'function'
+			? rendererOrEncoder
+			: device?.createCommandEncoder?.();
 		if ( ! encoder?.dispatchCompute ) return false;
 		this.record( encoder, { ...overrides, workgroups } );
-		return typeof encoder.submit === 'function' ? encoder.submit( true ) === true : true;
+		const active = overrides.immediate === true;
+		return typeof encoder.submit === 'function' ? encoder.submit( active ) === true : true;
 
 	}
 	/** Releases compiled shader and pipeline resources. */

@@ -32,7 +32,7 @@ export class HardwareVideoTexture extends Texture {
 		this.fps = Math.max( Number( options.fps ) || 30, 0.001 );
 		this.loop = options.loop !== false; this.playing = options.playing === true;
 		this.currentFrame = 0; this.currentTime = 0; this.frameCount = Number( options.frameCount ) || 0;
-		this.generateMipmaps = false; this.flipY = false;
+		this.generateMipmaps = false; this.flipY = true;
 		this.gpuResource = gpuResource;
 		this.handle = this.gpuResource.handle;
 		this._pendingFrame = null; this._disposed = false; this._playbackRemainder = 0;

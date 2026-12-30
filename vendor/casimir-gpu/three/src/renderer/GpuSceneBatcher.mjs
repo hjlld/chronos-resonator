@@ -1,6 +1,7 @@
 import {
-	BlendMode, BufferUsage, CullMode, DepthFunc, GpuTextureFormat,
+	BlendMode, BufferUsage, CullMode, GpuTextureFormat,
 } from '@casimir-gpu/gpu';
+import { depthCompareOf } from '../internal/renderer/DepthConvention.mjs';
 import { waitNextFrame, waitShaderDiagnostic } from './UniformPacker.mjs';
 import { packNormalScaleWord } from './BuiltinUniformEncoder.mjs';
 import { COLOR_PS, CULL_CS, DRAW_COMMON, MRT_PS } from '../internal/renderer/GpuSceneBatcherShaders.mjs';
@@ -60,7 +61,7 @@ export class GpuSceneBatcher {
 		this._colorPipeline = device.createGraphicsPipeline( {
 			vertexShader: vs, fragmentShader: ps, bindless: true, inputStreams: [],
 			colorFormat: GpuTextureFormat.RGBA16_FLOAT, depthFormat: GpuTextureFormat.D32_FLOAT,
-			depthTest: 1, depthWrite: 1, depthFunc: DepthFunc.LESS_EQUAL,
+			depthTest: 1, depthWrite: 1, depthFunc: depthCompareOf( options.renderer ),
 			cullMode: this.cullMode, blendMode: BlendMode.OPAQUE,
 		} );
 		if ( includeMrt ) {
@@ -76,7 +77,7 @@ export class GpuSceneBatcher {
 					GpuTextureFormat.RG16_FLOAT,
 				],
 				depthFormat: GpuTextureFormat.D32_FLOAT,
-				depthTest: 1, depthWrite: 1, depthFunc: DepthFunc.LESS_EQUAL,
+				depthTest: 1, depthWrite: 1, depthFunc: depthCompareOf( options.renderer ),
 				cullMode: this.cullMode, blendMode: BlendMode.OPAQUE,
 			} );
 

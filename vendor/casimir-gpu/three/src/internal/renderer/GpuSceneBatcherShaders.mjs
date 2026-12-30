@@ -148,7 +148,7 @@ float3 sampleEnv(float3 dir, float level, float envInt) {
 }
 float3 evalBatchPbr(VSOut input, BatchDrawItem item, out float3 outBase, out float3 outNormal,
 	out float outRoughness, out float outMetalness) {
-	float2 uvFlip = float2(input.uv.x, 1.0f - input.uv.y);
+	float2 uvFlip = input.uv;
 	float2 uvDx = ddx(uvFlip), uvDy = ddy(uvFlip);
 	float3 base = item.baseColor.rgb;
 	float alpha = item.baseColor.a;

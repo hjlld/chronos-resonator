@@ -70,22 +70,55 @@ function domBytes( source, width, height ) {
 
 }
 
-/** Extracts CPU-visible RGBA pixels from data arrays and browser image objects. */
-export function extractTextureBytes( texture, width, height ) {
+function flipRowsVertically( bytes, width, height, bytesPerPixel ) {
+
+	const rowBytes = width * bytesPerPixel;
+	if ( height <= 1 || rowBytes <= 0 || bytes.byteLength < rowBytes * height ) return bytes;
+	const flipped = new Uint8Array( rowBytes * height );
+	for ( let y = 0; y < height; y ++ ) {
+
+		const srcOff = y * rowBytes;
+		const dstOff = ( height - 1 - y ) * rowBytes;
+		flipped.set( bytes.subarray( srcOff, srcOff + rowBytes ), dstOff );
+
+	}
+
+	return flipped;
+
+}
+
+/** Extracts CPU-visible RGBA pixels from data arrays and browser image objects, honoring texture.flipY. */
+export function extractTextureBytes( texture, width, height, options = {} ) {
 
 	const image = texture?.image;
 	const raw = image?.data ?? image;
-	const direct = bytesView( raw );
-	if ( direct ) return direct;
-	return domBytes( raw, width, height );
+	const extracted = bytesView( raw ) || domBytes( raw, width, height );
+	if ( ! extracted ) return null;
+	if ( options.ignoreFlipY !== true && texture?.flipY === true && height > 1 && width > 0 ) {
+
+		const bpp = options.bytesPerPixel || Math.floor( extracted.byteLength / ( width * height ) );
+		if ( bpp > 0 && extracted.byteLength >= width * height * bpp ) {
+
+			texture._casimirUploadedFlipY = true;
+			return flipRowsVertically( extracted, width, height, bpp );
+
+		}
+
+	}
+
+	if ( texture ) texture._casimirUploadedFlipY = false;
+	return extracted;
 
 }
 
 /** Decodes RGBA8, half-float, or float texture bytes to linear floating values. */
-export function decodeTexturePixels( texture, width, height, format ) {
+export function decodeTexturePixels( texture, width, height, format, options = {} ) {
 
-	const bytes = extractTextureBytes( texture, width, height );
 	const channelBytes = { rgba8unorm: 1, 'rgba8unorm-srgb': 1, rgba16float: 2, rgba32float: 4 }[ format ];
+	const bytes = extractTextureBytes( texture, width, height, {
+		...options,
+		bytesPerPixel: channelBytes ? channelBytes * 4 : undefined,
+	} );
 	if ( ! bytes || ! channelBytes || bytes.byteLength < width * height * 4 * channelBytes ) return null;
 	const count = width * height * 4;
 	const values = new Float32Array( count );

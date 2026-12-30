@@ -1,5 +1,5 @@
 import {
-	BlendMode, BufferUsage, CBufferPacker, CullMode, DepthFunc, GpuTextureFormat, VertexFormat,
+	BlendMode, BufferUsage, CBufferPacker, CullMode, GpuTextureFormat, VertexFormat,
 } from '@casimir-gpu/gpu';
 import { PerspectiveCamera } from '../upstream/cameras/PerspectiveCamera.mjs';
 import { AmbientLight } from '../upstream/lights/AmbientLight.mjs';
@@ -18,23 +18,83 @@ import { StorageBuffer } from './StorageBuffer.mjs';
 import { HLSLNodeBuilder } from '../tsl/HLSLNodeBuilder.mjs';
 import { canNodeMaterialMrtSplit } from '../tsl/HLSLNodeMrtHelper.mjs';
 import { waitNextFrame, waitShaderDiagnostic } from './UniformPacker.mjs';
+import { depthCompareOf } from '../internal/renderer/DepthConvention.mjs';
 
 const vertexFormats = {
 	float: VertexFormat.FLOAT, float2: VertexFormat.FLOAT2, float3: VertexFormat.FLOAT3, float4: VertexFormat.FLOAT4,
 	int: VertexFormat.SINT, int2: VertexFormat.SINT2, int3: VertexFormat.SINT3, int4: VertexFormat.SINT4,
 	uint: VertexFormat.UINT, uint2: VertexFormat.UINT2, uint3: VertexFormat.UINT3, uint4: VertexFormat.UINT4,
 	vec2: VertexFormat.FLOAT2, vec3: VertexFormat.FLOAT3, vec4: VertexFormat.FLOAT4,
-	ivec2: VertexFormat.INT2, ivec3: VertexFormat.INT3, ivec4: VertexFormat.INT4,
+	ivec2: VertexFormat.SINT2, ivec3: VertexFormat.SINT3, ivec4: VertexFormat.SINT4,
 	uvec2: VertexFormat.UINT2, uvec3: VertexFormat.UINT3, uvec4: VertexFormat.UINT4,
 	color: VertexFormat.FLOAT3, mat4: VertexFormat.FLOAT4,
 };
 
 /**
- * Resolves a reflected NodeAttribute vector spelling to its vertex format.
+ * Resolves a reflected NodeAttribute vector spelling and backing BufferAttribute
+ * TypedArray/normalized flag to its native hardware VertexFormat.
  * @param {string} type - TSL node attribute type.
+ * @param {import('../upstream/core/BufferAttribute.mjs').BufferAttribute|null} [attribute=null] - Backing geometry attribute.
  * @returns {number} Native vertex format.
  */
-export function nodeVertexFormat( type ) {
+export function nodeVertexFormat( type, attribute = null ) {
+
+	const array = attribute?.isInterleavedBufferAttribute ? attribute.data?.array : attribute?.array;
+	if ( array ) {
+
+		const itemSize = Number( attribute.itemSize ) || 1;
+		const normalized = attribute.normalized === true;
+		if ( array instanceof Int16Array ) {
+
+			if ( normalized ) return itemSize <= 2 ? VertexFormat.SHORT2_SNORM : VertexFormat.SHORT4_SNORM;
+			return itemSize <= 2 ? VertexFormat.SHORT2 : VertexFormat.SHORT4;
+
+		}
+
+		if ( array instanceof Uint16Array ) {
+
+			if ( normalized ) return itemSize <= 2 ? VertexFormat.USHORT2_UNORM : VertexFormat.USHORT4_UNORM;
+			return itemSize <= 2 ? VertexFormat.USHORT2 : VertexFormat.USHORT4;
+
+		}
+
+		if ( array instanceof Int8Array ) {
+
+			return normalized ? VertexFormat.BYTE4_SNORM : VertexFormat.BYTE4;
+
+		}
+
+		if ( array instanceof Uint8Array || array instanceof Uint8ClampedArray ) {
+
+			return normalized ? VertexFormat.UCHAR4_NORMALIZED : VertexFormat.UCHAR4;
+
+		}
+
+		if ( array instanceof Int32Array ) {
+
+			return [ VertexFormat.SINT, VertexFormat.SINT2, VertexFormat.SINT3, VertexFormat.SINT4 ][ Math.min( 4, Math.max( 1, itemSize ) ) - 1 ];
+
+		}
+
+		if ( array instanceof Uint32Array ) {
+
+			return [ VertexFormat.UINT, VertexFormat.UINT2, VertexFormat.UINT3, VertexFormat.UINT4 ][ Math.min( 4, Math.max( 1, itemSize ) ) - 1 ];
+
+		}
+
+		if ( typeof Float16Array !== 'undefined' && array instanceof Float16Array ) {
+
+			return itemSize <= 2 ? VertexFormat.HALF2 : VertexFormat.HALF4;
+
+		}
+
+		if ( array instanceof Float32Array ) {
+
+			return [ VertexFormat.FLOAT, VertexFormat.FLOAT2, VertexFormat.FLOAT3, VertexFormat.FLOAT4 ][ Math.min( 4, Math.max( 1, itemSize ) ) - 1 ];
+
+		}
+
+	}
 
 	return vertexFormats[ type ] ?? VertexFormat.FLOAT;
 
@@ -71,17 +131,61 @@ function hashSource( source ) {
 
 }
 
-function streamsFor( builder, geometry ) {
+function resolveInstanceBufferStream( attribute, geometry, object, inputSlot ) {
 
-	return builder.getAttributesArray().map( ( attribute, inputSlot ) => {
+	const node = attribute.node;
+	const refProp = node?.isReferenceBufferAttributeNode ? node.referenceNode?.property : null;
+	if ( refProp === 'instanceMatrix' || ( ! refProp && object?.isInstancedMesh && geometry.instanceMatrix && attribute.type === 'vec4' && /^nodeAttribute\d+$/.test( attribute.name ) ) ) {
 
-		const view = geometry.attributes.get( attribute.name );
-		if ( ! view ) throw new Error( `NodeMaterial geometry is missing ${attribute.name}` );
+		if ( ! geometry.instanceMatrix ) return null;
+		const floatOffset = Number( node?.bufferOffset ?? 0 );
+		const floatStride = Number( node?.bufferStride ?? 16 ) || 16;
 		return {
 			semanticName: attribute.semanticName, semanticIndex: attribute.semanticIndex ?? 0,
-			format: nodeVertexFormat( attribute.type ), inputSlot, alignedByteOffset: 0,
-			stride: view.stride, stepRate: view.instance ? 1 : 0, attributeName: attribute.name,
+			format: VertexFormat.FLOAT4, inputSlot, alignedByteOffset: 0,
+			stride: floatStride * 4, stepRate: 1, attributeName: attribute.name,
+			sourceKind: 'instanceMatrix', bufferOffset: floatOffset * 4,
 		};
+
+	}
+
+	if ( refProp === 'instanceColor' && geometry.instanceColor ) {
+
+		const floatOffset = Number( node?.bufferOffset ?? 0 );
+		const floatStride = Number( node?.bufferStride ?? 3 ) || 3;
+		return {
+			semanticName: attribute.semanticName, semanticIndex: attribute.semanticIndex ?? 0,
+			format: VertexFormat.FLOAT3, inputSlot, alignedByteOffset: 0,
+			stride: floatStride * 4, stepRate: 1, attributeName: attribute.name,
+			sourceKind: 'instanceColor', bufferOffset: floatOffset * 4,
+		};
+
+	}
+
+	return null;
+
+}
+
+function streamsFor( builder, geometry, object = null ) {
+
+	builder._ensureBufferAttributeSemantics?.();
+	return builder.getAttributesArray().map( ( attribute, inputSlot ) => {
+
+		const attrName = attribute.sourceName ?? attribute.name;
+		const view = geometry.attributes.get( attrName );
+		if ( view ) {
+
+			return {
+				semanticName: attribute.semanticName, semanticIndex: attribute.semanticIndex ?? 0,
+				format: nodeVertexFormat( attribute.type, view.attribute ), inputSlot, alignedByteOffset: 0,
+				stride: view.stride, stepRate: view.instance ? 1 : 0, attributeName: attrName,
+			};
+
+		}
+
+		const instStream = resolveInstanceBufferStream( attribute, geometry, object, inputSlot );
+		if ( instStream ) return instStream;
+		throw new Error( `NodeMaterial geometry is missing ${attrName}` );
 
 	} );
 
@@ -169,6 +273,7 @@ export class NodeMaterialRuntime {
 
 		this.device = device; this.cache = cache; this.renderer = renderer;
 		this.pipelines = new Map(); this.materials = new WeakMap();
+		this._inflightCompiles = new WeakMap();
 		this.computePipelines = new WeakMap();
 		this._pendingComputes = [];
 		this.compiledShaders = 0; this.recompilations = 0; this.computeDispatches = 0;
@@ -195,7 +300,7 @@ export class NodeMaterialRuntime {
 		let pipeline = this.pipelines.get( key );
 		if ( ! pipeline ) {
 
-			const inputStreams = streamsFor( builder, this.cache.getGeometry( object ) );
+			const inputStreams = streamsFor( builder, this.cache.getGeometry( object ), object );
 			const vertexShader = this.device.createShaderModule( { source: builder.vertexShader, stage: 'vertex', entryPoint: 'VSMain', target: 'vs_6_6' } );
 			const fragmentShader = this.device.createShaderModule( { source: builder.fragmentShader, stage: 'fragment', entryPoint: 'PSMain', target: 'ps_6_6' } );
 			await waitShaderDiagnostic( this.device, vertexShader, `${material.type} vertex` );
@@ -218,7 +323,7 @@ export class NodeMaterialRuntime {
 				vertexShader, fragmentShader, inputStreams: streams,
 				cullMode: material.side === 0 ? CullMode.BACK : material.side === 1 ? CullMode.FRONT : CullMode.NONE,
 				depthTest: material.depthTest === false ? 0 : 1, depthWrite: material.depthWrite === false ? 0 : 1,
-				depthFunc: material.depthFunc ?? DepthFunc.LESS_EQUAL, blendMode: resolvedBlend,
+				depthFunc: material.depthFunc ?? depthCompareOf( this.renderer ), blendMode: resolvedBlend,
 				...formatSpec, depthFormat: GpuTextureFormat.D32_FLOAT,
 			} );
 			await waitNextFrame( this.device );
@@ -246,12 +351,32 @@ export class NodeMaterialRuntime {
 		const wantMrtSplit = canNodeMaterialMrtSplit( material );
 		const current = this.materials.get( material );
 		if ( current && current.version === material.version && current.splitFlag === wantMrtSplit ) return current;
-		if ( current ) this.recompilations ++;
-		const forward = await this._compile( object, material, scene, camera, false );
-		const mrtSplit = wantMrtSplit ? await this._compile( object, material, scene, camera, true ) : null;
-		const record = { ...forward, mrtSplit, splitFlag: wantMrtSplit };
-		this.materials.set( material, record );
-		return record;
+		const inflightKey = `${material.version ?? 0}:${wantMrtSplit ? 1 : 0}`;
+		let inflightByVariant = this._inflightCompiles.get( material );
+		if ( inflightByVariant?.has( inflightKey ) ) return inflightByVariant.get( inflightKey );
+		if ( ! inflightByVariant ) {
+
+			inflightByVariant = new Map();
+			this._inflightCompiles.set( material, inflightByVariant );
+
+		}
+
+		const job = ( async () => {
+
+			if ( current ) this.recompilations ++;
+			const forward = await this._compile( object, material, scene, camera, false );
+			const mrtSplit = wantMrtSplit ? await this._compile( object, material, scene, camera, true ) : null;
+			const record = { ...forward, mrtSplit, splitFlag: wantMrtSplit };
+			this.materials.set( material, record );
+			return record;
+
+		} )().finally( () => {
+
+			inflightByVariant.delete( inflightKey );
+
+		} );
+		inflightByVariant.set( inflightKey, job );
+		return job;
 
 	}
 
@@ -261,22 +386,50 @@ export class NodeMaterialRuntime {
 
 	}
 
-	async ready( scene, camera ) {
+	async ready( scene, camera, options = {} ) {
 
 		if ( ! scene ) return;
 		camera ||= new PerspectiveCamera( 60, 1, 0.1, 1000 ); camera.updateMatrixWorld?.();
-		const pending = [];
-		scene.traverseVisible( ( object ) => {
+		const uniqueTargets = new Map();
+		const visit = ( object ) => {
 
 			if ( ! object?.material ) return;
 			for ( const material of Array.isArray( object.material ) ? object.material : [ object.material ] ) {
 
-				if ( material?.isNodeMaterial ) pending.push( this.compile( object, material, scene, camera ) );
+				if ( material?.isNodeMaterial && ! uniqueTargets.has( material ) ) {
+
+					uniqueTargets.set( material, object );
+
+				}
+
+			}
+
+		};
+
+		if ( options.visibleOnly === true && typeof scene.traverseVisible === 'function' ) {
+
+			scene.traverseVisible( visit );
+
+		} else if ( typeof scene.traverse === 'function' ) {
+
+			scene.traverse( visit );
+
+		}
+
+		const entries = [ ...uniqueTargets.entries() ];
+		const concurrency = Math.max( 1, Math.floor( Number( options.concurrency ) || 4 ) );
+		let cursor = 0;
+		const workers = Array.from( { length: Math.min( concurrency, entries.length ) }, async () => {
+
+			while ( cursor < entries.length ) {
+
+				const [ material, object ] = entries[ cursor ++ ];
+				await this.compile( object, material, scene, camera );
 
 			}
 
 		} );
-		await Promise.all( pending );
+		await Promise.all( workers );
 
 	}
 
@@ -290,9 +443,21 @@ export class NodeMaterialRuntime {
 
 	_updateNodes( builder, object, material, scene, camera, frame ) {
 
-		const state = { object, material, scene, camera, renderer: this.renderer,
-			time: Number( frame.time ?? 0 ), deltaTime: Number( frame.deltaSeconds ?? 0 ) };
-		for ( const node of builder.updateNodes ) node.update?.( state );
+		const frameId = this.renderer?.info?.render?.frame ?? 0;
+		const state = { object, material, scene, camera, renderer: builder.renderer || this.renderer,
+			time: Number( frame.time ?? 0 ), deltaTime: Number( frame.deltaSeconds ?? 0 ),
+			frameId, renderId: frameId };
+		for ( const node of builder.updateNodes ) {
+
+			if ( typeof node.updateReference === 'function' ) {
+
+				if ( object || ! node.isUserDataNode ) node.updateReference( state );
+
+			}
+
+			node.update?.( state );
+
+		}
 
 	}
 
@@ -474,6 +639,20 @@ export class NodeMaterialRuntime {
 
 		if ( ! this.device.writeBuffer( entry.buffer, 0, bytes ) ) throw new Error( 'NodeMaterial uniform upload failed' );
 		const buffers = active.streams.map( ( stream ) => {
+
+			if ( stream.sourceKind === 'instanceMatrix' ) {
+
+				if ( ! geometry.instanceMatrix ) throw new Error( 'NodeMaterial requires InstancedMesh instanceMatrix buffer' );
+				return { buffer: geometry.instanceMatrix, offset: stream.bufferOffset ?? 0, stride: stream.stride };
+
+			}
+
+			if ( stream.sourceKind === 'instanceColor' ) {
+
+				if ( ! geometry.instanceColor ) throw new Error( 'NodeMaterial requires InstancedMesh instanceColor buffer' );
+				return { buffer: geometry.instanceColor, offset: stream.bufferOffset ?? 0, stride: stream.stride };
+
+			}
 
 			const view = geometry.attributes.get( stream.attributeName );
 			if ( ! view ) throw new Error( `NodeMaterial requires geometry attribute ${stream.attributeName}` );

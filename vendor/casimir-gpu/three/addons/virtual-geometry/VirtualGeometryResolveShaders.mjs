@@ -41,8 +41,9 @@ struct VgDepthExportPsIn {
 };
 
 float DepthExportPS(VgDepthExportPsIn input) : SV_Depth {
+	bool exportStandardZ = (params.w & 2u) != 0u;
 	uint2 px = uint2(input.position.xy);
-	if (px.x >= params.y || px.y >= params.z) return 1.0f;
+	if (px.x >= params.y || px.y >= params.z) return exportStandardZ ? 1.0f : 0.0f;
 	float depthRevZ = 0.0f;
 	#if defined(VG_USE_INT64_VISBUF) && (VG_USE_INT64_VISBUF != 0)
 	StructuredBuffer<uint64_t> visBuf = ResourceDescriptorHeap[NonUniformResourceIndex(params.x)];
@@ -52,6 +53,7 @@ float DepthExportPS(VgDepthExportPsIn input) : SV_Depth {
 	Texture2D<float> depthTex = ResourceDescriptorHeap[NonUniformResourceIndex(params.x)];
 	depthRevZ = depthTex.Load(int3(int(px.x), int(px.y), 0));
 	#endif
+	if (!exportStandardZ) return saturate(depthRevZ);
 	return (depthRevZ > 0.0f) ? saturate(1.0f - depthRevZ) : 1.0f;
 }
 `;
@@ -365,9 +367,9 @@ void PbrResolveCS(uint3 tid : SV_DispatchThreadID) {
 	float2 uv = uv0 * bary.x + uv1 * bary.y + uv2 * bary.z;
 	float2 uvDxRaw = uv0 * dBaryDx.x + uv1 * dBaryDx.y + uv2 * dBaryDx.z;
 	float2 uvDyRaw = uv0 * dBaryDy.x + uv1 * dBaryDy.y + uv2 * dBaryDy.z;
-	float2 uvFlip = float2(uv.x, 1.0f - uv.y);
-	float2 uvDx = float2(uvDxRaw.x, -uvDxRaw.y);
-	float2 uvDy = float2(uvDyRaw.x, -uvDyRaw.y);
+	float2 uvFlip = uv;
+	float2 uvDx = uvDxRaw;
+	float2 uvDy = uvDyRaw;
 
 	float3 localN = normalize(n0 * bary.x + n1 * bary.y + n2 * bary.z);
 	float3 worldNormal = VgTransformNormal3(inst.model, localN);

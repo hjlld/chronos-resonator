@@ -63,14 +63,18 @@ void RadianceResolveCS(uint3 tid : SV_DispatchThreadID) {
 	float4 nr = nrTex.Load(int3(px, 0));
 
 	bool exportGuides = uavs.y != 0u && uavs.z != 0u && uavs.w != 0u;
-	if (depth >= 0.99999f || nr.w < 0.0f) {
+	bool isRevZ = ((countsAndFlags.w >> 25u) & 1u) != 0u;
+	bool isSky = isRevZ ? (depth <= 1.0e-5f) : (depth >= 0.99999f);
+	if (isSky || nr.w < 0.0f) {
 		outColor[tid.xy] = base;
 		if (exportGuides) {
 			RWTexture2D<float4> outDiffAlb = ResourceDescriptorHeap[NonUniformResourceIndex(uavs.y)];
 			RWTexture2D<float4> outSpecAlb = ResourceDescriptorHeap[NonUniformResourceIndex(uavs.z)];
 			RWTexture2D<float> outHitDist = ResourceDescriptorHeap[NonUniformResourceIndex(uavs.w)];
-			outDiffAlb[tid.xy] = float4(0.0f, 0.0f, 0.0f, 1.0f);
-			outSpecAlb[tid.xy] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+			// Sanitize DLSS-RR guide buffers on passthrough / sky / non-MRT forward geometry so
+			// Streamline demodulation does not divide by zero or smear forward terrain/sky pixels.
+			outDiffAlb[tid.xy] = float4(saturate(max(base.rgb, 0.0f)), 1.0f);
+			outSpecAlb[tid.xy] = float4(0.04f, 0.04f, 0.04f, 1.0f);
 			outHitDist[tid.xy] = 10000.0f;
 		}
 		return;
@@ -142,7 +146,8 @@ void RadianceResolveCS(uint3 tid : SV_DispatchThreadID) {
 
 	// 2. Indirect diffuse irradiance (ReSTIR GI + SHaRC multi-bounce + Visibility-Bitmask micro Contact GI).
 	bool hasEnvMap = srvs2.w != 0xffffu && srvs2.w != 0u;
-	float3 diffuseIrradiance = ambientAndEnv.xyz * ao + contactGi;
+	float3 hemiDiffuse = casimirSampleHemisphereLight(srvs2.z, bentNormal);
+	float3 diffuseIrradiance = (ambientAndEnv.xyz + hemiDiffuse) * ao + contactGi;
 	if (srvs1.x != 0u) {
 		float3 giIrradiance = max(SampleTex(srvs1.x, uv, float4(0.0f, 0.0f, 0.0f, 0.0f)).rgb, 0.0f);
 		diffuseIrradiance += giIrradiance * max(intensities.x, 0.0f);
@@ -167,6 +172,11 @@ void RadianceResolveCS(uint3 tid : SV_DispatchThreadID) {
 		float3 envSpec = casimirSampleEnvDirection(srvs2.w, envIsCube, ambientAndEnv.w,
 			reflDir, clamp(roughness * 4.0f, 0.0f, 4.0f));
 		indirectSpecular += envSpec * fssEss * specOcc;
+	} else {
+		float3 steeredN = normalize(lerp(normal, bentNormal, roughness * 0.6f));
+		float3 reflDir = reflect(-view, steeredN);
+		float3 hemiSpec = casimirSampleHemisphereLight(srvs2.z, reflDir);
+		indirectSpecular += hemiSpec * fssEss * specOcc;
 	}
 
 	float3 color = emission + directLight + indirectDiffuse + indirectSpecular;

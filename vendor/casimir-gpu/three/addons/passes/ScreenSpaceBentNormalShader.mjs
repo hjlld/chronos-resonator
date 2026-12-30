@@ -80,7 +80,9 @@ void VisibilityBitmaskCS(uint3 tid : SV_DispatchThreadID) {
 
 	float depthStd = depthTex.Load(int3(gPx, 0));
 	float4 nr = nrTex.Load(int3(gPx, 0));
-	if (depthStd >= 0.99999f || nr.w < 0.0f) {
+	bool isRevZ = (extraSrvs.w & 0x20000u) != 0u;
+	bool isSky = isRevZ ? (depthStd <= 1.0e-5f) : (depthStd >= 0.99999f);
+	if (isSky || nr.w < 0.0f) {
 		outBentAo[tid.xy] = float4(0.5f, 0.5f, 1.0f, 1.0f);
 		outContact[tid.xy] = float4(0.0f, 0.0f, 0.0f, 1.0f);
 		return;
@@ -142,7 +144,7 @@ void VisibilityBitmaskCS(uint3 tid : SV_DispatchThreadID) {
 				float dRev = SampleHzbRevZ(srvs1.x, srvs1.y, extraSrvs.y, sampleUv, mip);
 				if (dRev <= 1.0e-6f) continue;
 
-				float3 frontPos = ReconstructWorldPos(sampleUv, saturate(1.0f - dRev));
+				float3 frontPos = ReconstructWorldPos(sampleUv, isRevZ ? dRev : saturate(1.0f - dRev));
 				float3 deltaFront = frontPos - worldPos;
 				float distFront = length(deltaFront);
 				if (distFront <= 1.0e-4f || distFront > worldRadius * 1.35f) continue;
@@ -222,9 +224,10 @@ void VisibilityBitmaskCS(uint3 tid : SV_DispatchThreadID) {
 				if (any(rayUv <= 0.001f) || any(rayUv >= 0.999f) || rayDepthStd <= 0.0f || rayDepthStd >= 1.0f) break;
 				float hzbRev = SampleHzbRevZ(srvs1.x, srvs1.y, extraSrvs.y, rayUv, 0u);
 				if (hzbRev <= 1.0e-6f) continue;
-				float surfDepthStd = saturate(1.0f - hzbRev);
-				if (rayDepthStd > surfDepthStd + 1.0e-5f) {
-					float3 surfPos = ReconstructWorldPos(rayUv, surfDepthStd);
+				float surfDepth = isRevZ ? hzbRev : saturate(1.0f - hzbRev);
+				bool occluded = isRevZ ? (rayDepthStd < surfDepth - 1.0e-5f) : (rayDepthStd > surfDepth + 1.0e-5f);
+				if (occluded) {
+					float3 surfPos = ReconstructWorldPos(rayUv, surfDepth);
 					float blockerGap = length(rayPos - surfPos);
 					if (blockerGap < maxThickWorld) {
 						contactShadow = min(contactShadow, smoothstep(0.0f, maxThickWorld, blockerGap) * 0.25f);
@@ -244,7 +247,8 @@ void VisibilityBitmaskCS(uint3 tid : SV_DispatchThreadID) {
 			int2 prevGPx = clamp(int2(prevUv * float2(gW, gH)), int2(0, 0), int2(int(gW) - 1, int(gH) - 1));
 			float prevDepth = depthTex.Load(int3(prevGPx, 0));
 			float3 prevNormal = normalize(nrTex.Load(int3(prevGPx, 0)).xyz * 2.0f - 1.0f);
-			if (prevDepth < 0.99999f &&
+			bool prevValid = isRevZ ? (prevDepth > 1.0e-5f) : (prevDepth < 0.99999f);
+			if (prevValid &&
 				abs(prevDepth - depthStd) <= max(0.008f, 0.025f * abs(depthStd)) &&
 				dot(prevNormal, worldNormal) >= 0.88f) {
 				Texture2D<float4> prevBentTex = ResourceDescriptorHeap[NonUniformResourceIndex(srvs1.w)];

@@ -206,7 +206,7 @@ RTSurface RTEvaluateSurfaceCone(
     packedMrGb = (m.texMaps1.y & 4u) != 0u;
   }
 
-  float2 uvFlip = float2(frac(uv.x), 1.0f - frac(uv.y));
+  float2 uvFlip = float2(frac(uv.x), frac(uv.y));
   if (baseMapIdx != 0u) {
     Texture2D<float4> tex = ResourceDescriptorHeap[
         NonUniformResourceIndex(baseMapIdx)];

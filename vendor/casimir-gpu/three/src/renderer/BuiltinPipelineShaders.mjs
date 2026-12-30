@@ -198,39 +198,39 @@ float3 shadePbr(VertexOutput input, float3 base, float roughness, float metalnes
 `;
 export const BASIC_PS = `
 float4 PSMain(VertexOutput input) : SV_TARGET {
-		float2 uvFlip = float2(input.uv.x, 1.0f - input.uv.y);
-		float2 uvDx = ddx(uvFlip);
-		float2 uvDy = ddy(uvFlip);
+		float2 uvSample = (flags & 0x2000u) != 0u ? float2(input.uv.x, 1.0f - input.uv.y) : input.uv;
+		float2 uvDx = ddx(uvSample);
+		float2 uvDy = ddy(uvSample);
 		float4 color = baseColor * input.color;
 		if (baseMapIndex != 0u) {
-		color *= loadRgbaGrad(baseMapIndex, uvFlip, uvDx, uvDy, float4(1.0f, 1.0f, 1.0f, 1.0f));
+		color *= loadRgbaGrad(baseMapIndex, uvSample, uvDx, uvDy, float4(1.0f, 1.0f, 1.0f, 1.0f));
 		}
 		clip(color.a - emissive.w);
 		return color;
 }`;
 export const STANDARD_PS = `
 float4 PSMain(VertexOutput input) : SV_TARGET {
-		float2 uvFlip = float2(input.uv.x, 1.0f - input.uv.y);
-		float2 uvDx = ddx(uvFlip);
-		float2 uvDy = ddy(uvFlip);
+		float2 uvSample = (flags & 0x2000u) != 0u ? float2(input.uv.x, 1.0f - input.uv.y) : input.uv;
+		float2 uvDx = ddx(uvSample);
+		float2 uvDy = ddy(uvSample);
 		float3 worldDx = ddx(input.worldPosition);
 		float3 worldDy = ddy(input.worldPosition);
 		float3 base = baseColor.rgb * input.color.rgb;
-		float4 baseSample = loadRgbaGrad(baseMapIndex, uvFlip, uvDx, uvDy,
+		float4 baseSample = loadRgbaGrad(baseMapIndex, uvSample, uvDx, uvDy,
 		float4(1.0f, 1.0f, 1.0f, 1.0f));
 		base *= baseSample.rgb;
 		clip(baseColor.a * input.color.a * baseSample.a - emissive.w);
 		float roughness = saturate(materialParams.x);
 		float metalness = saturate(materialParams.y);
-		if (roughnessMapIndex != 0u) roughness *= loadRgbGrad(roughnessMapIndex, uvFlip, uvDx, uvDy,
+		if (roughnessMapIndex != 0u) roughness *= loadRgbGrad(roughnessMapIndex, uvSample, uvDx, uvDy,
 		float3(1.0f, 1.0f, 1.0f)).r;
-		if (metalnessMapIndex != 0u) metalness *= loadRgbGrad(metalnessMapIndex, uvFlip, uvDx, uvDy,
+		if (metalnessMapIndex != 0u) metalness *= loadRgbGrad(metalnessMapIndex, uvSample, uvDx, uvDy,
 		float3(1.0f, 1.0f, 1.0f)).r;
 		float3 emission = emissive.rgb;
-		if (emissiveMapIndex != 0u) emission *= loadRgbGrad(emissiveMapIndex, uvFlip, uvDx, uvDy,
+		if (emissiveMapIndex != 0u) emission *= loadRgbGrad(emissiveMapIndex, uvSample, uvDx, uvDy,
 		float3(1.0f, 1.0f, 1.0f));
 		float3 normal = normalize(input.worldNormal);
-		if (normalMapIndex != 0u) normal = perturbNormal(uvFlip, uvDx, uvDy, worldDx, worldDy,
+		if (normalMapIndex != 0u) normal = perturbNormal(uvSample, uvDx, uvDy, worldDx, worldDy,
 		normal, packedNormalScale());
 		float3 color = shadePbr(input, base, max(roughness, 0.04f), metalness, emission, normal);
 		float clearcoat = saturate(extendedParams.y);
@@ -288,12 +288,12 @@ struct MrtOutput {
 		float2 motion : SV_TARGET3;
 };
 MrtOutput PSMain(VertexOutput input) {
-		float2 uvFlip = float2(input.uv.x, 1.0f - input.uv.y);
-		float2 uvDx = ddx(uvFlip);
-		float2 uvDy = ddy(uvFlip);
+		float2 uvSample = (flags & 0x2000u) != 0u ? float2(input.uv.x, 1.0f - input.uv.y) : input.uv;
+		float2 uvDx = ddx(uvSample);
+		float2 uvDy = ddy(uvSample);
 		float4 color = baseColor * input.color;
 		if (baseMapIndex != 0u) {
-		color *= loadRgbaGrad(baseMapIndex, uvFlip, uvDx, uvDy, float4(1.0f, 1.0f, 1.0f, 1.0f));
+		color *= loadRgbaGrad(baseMapIndex, uvSample, uvDx, uvDy, float4(1.0f, 1.0f, 1.0f, 1.0f));
 		}
 		clip(color.a - emissive.w);
 		float3 normal = normalize(input.worldNormal);
@@ -314,7 +314,7 @@ struct MrtOutput {
 		float2 motion : SV_TARGET3;
 };
 MrtOutput PSMain(VertexOutput input) {
-		float2 uvFlip = float2(input.uv.x, 1.0f - input.uv.y);
+		float2 uvFlip = (flags & 0x2000u) != 0u ? float2(input.uv.x, 1.0f - input.uv.y) : input.uv;
 		float2 uvDx = ddx(uvFlip);
 		float2 uvDy = ddy(uvFlip);
 		float3 worldDx = ddx(input.worldPosition);

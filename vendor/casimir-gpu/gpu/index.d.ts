@@ -325,6 +325,10 @@ export const ShadingRateCombiner: Readonly<{
 export const VertexFormat: Readonly<{
   FLOAT: number; FLOAT2: number; FLOAT3: number; FLOAT4: number;
   UINT: number; UINT2: number; UINT3: number; UINT4: number; UCHAR4_NORMALIZED: number;
+  SINT: number; SINT2: number; SINT3: number; SINT4: number;
+  SHORT2_SNORM: number; SHORT4_SNORM: number; USHORT2_UNORM: number; USHORT4_UNORM: number;
+  SHORT2: number; SHORT4: number; USHORT2: number; USHORT4: number;
+  HALF2: number; HALF4: number; BYTE4_SNORM: number; UCHAR4: number; BYTE4: number;
 }>;
 /**
  * Named numeric values exposed as DepthFunc.
@@ -674,6 +678,8 @@ export interface BlasDescriptor {
    */
 
   vertexStride?: number;
+  /** Optional native vertex position format (defaults to FLOAT3). */
+  vertexFormat?: number;
   /**
    * The vertex Byte Offset value in bytes for BlasDescriptor.
    */
@@ -1675,6 +1681,12 @@ export interface NativeGpuDevice {
    * @returns {number} Returns the scalar quantity computed by this call.
    */
   getResetGeneration(): number;
+  /** Returns current native IPC resource upload queue occupancy. */
+  getUploadQueueStats(): { valid: boolean; usedBytes: number; capacityBytes: number; freeBytes: number };
+  /** Returns the status code and name of the most recent binary frame submission. */
+  getLastSubmitStatus(): { code: number; name: string };
+  /** Pumps frames until the native IPC resource upload queue drains or maxFrames elapses. */
+  flushUploadQueue(options?: { maxFrames?: number }): Promise<boolean>;
   /**
    * Returns adapter info for this device.
    * @returns {AdapterInfo}

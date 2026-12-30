@@ -196,18 +196,19 @@ function resolveEnvInfo( scene, renderer ) {
  */
 export function recordVirtualGeometryDepthExport( encoder, params ) {
 
-	const { device, pipeline, depthTarget, srcSrv, width, height, useInt64Atomics } = params;
+	const { device, pipeline, depthTarget, srcSrv, width, height, useInt64Atomics, reversedDepthBuffer = true } = params;
 	if ( ! pipeline || ! depthTarget || ! srcSrv ) return false;
 	void device;
+	const flags = ( useInt64Atomics ? 1 : 0 ) | ( reversedDepthBuffer ? 0 : 2 );
 	encoder.beginRenderPass( {
 		colors: [],
-		depth: { texture: depthTarget, loadOp: 'clear', clear: 1 },
+		depth: { texture: depthTarget, loadOp: 'clear', clear: reversedDepthBuffer ? 0 : 1 },
 	} );
 	encoder.setViewportScissor( { x: 0, y: 0, width, height } );
 	encoder.dispatchMesh( {
 		pipeline,
 		workgroups: [ 1, 1, 1 ],
-		constants: [ srcSrv, width, height, useInt64Atomics ? 1 : 0 ],
+		constants: [ srcSrv, width, height, flags ],
 		explicitSync: true,
 	} );
 	encoder.endRenderPass();
@@ -333,6 +334,7 @@ export function recordVirtualGeometryOutputStage( encoder, pass, opts ) {
 		recordVirtualGeometryDepthExport( encoder, {
 			device: dev, pipeline: pass._pipelines.depthExport, depthTarget,
 			srcSrv: hzbSrcSrv, width, height, useInt64Atomics: pass.useInt64Atomics,
+			reversedDepthBuffer: renderer?.reversedDepthBuffer !== false,
 		} );
 
 	}

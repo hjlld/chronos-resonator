@@ -44,7 +44,9 @@ void RayGen() {
 		Texture2D<float> depthTexture = ResourceDescriptorHeap[g0.z];
 		float depth = depthTexture.Load(int3(pixel, 0));
 		Texture2D<float4> normalTexture = ResourceDescriptorHeap[g0.w];
-		if (depth >= 0.999999f || g3.x == 0u) {
+		bool isRevZ = (asuint(configPadding.z) & 8u) != 0u;
+		bool isSky = isRevZ ? (depth <= 1.0e-5f) : (depth >= 0.999999f);
+		if (isSky || g3.x == 0u) {
 		output[pixel] = float4(1.0f, 1.0f, 1.0f, 1.0f);
 		return;
 		}

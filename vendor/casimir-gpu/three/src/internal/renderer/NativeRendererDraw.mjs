@@ -1,4 +1,5 @@
 import { BufferUsage } from '@casimir-gpu/gpu';
+import { depthClearOf } from './DepthConvention.mjs';
 import { builtinCullMode, builtinVariant, isBuiltinMaterial } from '../../renderer/BuiltinPipelines.mjs';
 import { prepareSpriteDraw } from '../../renderer/PrimitivePipelines.mjs';
 import { canNodeMaterialMrtSplit } from '../../tsl/HLSLNodeMrtHelper.mjs';
@@ -111,11 +112,12 @@ export function forwardPass( renderer, encoder, bucket ) {
 			customObjects.length > 0 &&
 			mrtObjects.every( ( obj ) => firstVisibleMaterial( obj.material )?.depthTest !== false );
 
+		const dClear = depthClearOf( renderer );
 		if ( customFirst ) {
 
 			const customPass = {
 				colors: [ { texture: target, loadOp: 'clear', clear: rgba( renderer.clearColor, renderer.clearAlpha ) } ],
-				depth: { texture: renderer._depthTarget, loadOp: 'clear', clear: 1 },
+				depth: { texture: renderer._depthTarget, loadOp: 'clear', clear: dClear },
 				...( vrs ? { vrs } : {} ),
 			};
 			encoder.beginRenderPass( customPass );
@@ -130,7 +132,7 @@ export function forwardPass( renderer, encoder, bucket ) {
 					{ texture: g.albedoMetallic, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
 					{ texture: g.motionVectors, loadOp: 'clear', clear: [ 0, 0, 0, 0 ] },
 				],
-				depth: { texture: renderer._depthTarget, loadOp: 'load', clear: 1 },
+				depth: { texture: renderer._depthTarget, loadOp: 'load', clear: dClear },
 				...( vrs ? { vrs } : {} ),
 			};
 			encoder.beginRenderPass( mrtPass );
@@ -148,7 +150,7 @@ export function forwardPass( renderer, encoder, bucket ) {
 				{ texture: g.albedoMetallic, loadOp: opaqueLoadOp, clear: [ 0, 0, 0, 0 ] },
 				{ texture: g.motionVectors, loadOp: opaqueLoadOp, clear: [ 0, 0, 0, 0 ] },
 			],
-			depth: { texture: renderer._depthTarget, loadOp: opaqueLoadOp, clear: 1 },
+			depth: { texture: renderer._depthTarget, loadOp: opaqueLoadOp, clear: dClear },
 			...( vrs ? { vrs } : {} ),
 		};
 		encoder.beginRenderPass( mrtPass );
@@ -160,7 +162,7 @@ export function forwardPass( renderer, encoder, bucket ) {
 
 			const customPass = {
 				colors: [ { texture: target, loadOp: 'load', clear: rgba( renderer.clearColor, renderer.clearAlpha ) } ],
-				depth: { texture: renderer._depthTarget, loadOp: 'load', clear: 1 },
+				depth: { texture: renderer._depthTarget, loadOp: 'load', clear: dClear },
 				...( vrs ? { vrs } : {} ),
 			};
 			encoder.beginRenderPass( customPass );
@@ -174,9 +176,10 @@ export function forwardPass( renderer, encoder, bucket ) {
 
 	}
 
+	const dClear = depthClearOf( renderer );
 	const renderPass = { colors: [ { texture: target, loadOp: bucket === 'opaque' ? opaqueLoadOp : 'load',
 		clear: rgba( renderer.clearColor, renderer.clearAlpha ) } ], depth: { texture: renderer._depthTarget,
-		loadOp: bucket === 'opaque' ? opaqueLoadOp : 'load', clear: 1 }, ...( vrs ? { vrs } : {} ) };
+		loadOp: bucket === 'opaque' ? opaqueLoadOp : 'load', clear: dClear }, ...( vrs ? { vrs } : {} ) };
 	encoder.beginRenderPass( renderPass );
 	encoder.setViewportScissor( vp );
 	for ( const object of bucketObjects ) drawObject( renderer, encoder, object, frame, false );
@@ -531,8 +534,11 @@ export function drawObject( renderer, encoder, object, frame, useMrt = false ) {
 	}
 
 	const index = geometry.index;
+	const geoInstanceCount = object.geometry?.isInstancedBufferGeometry
+		? Math.max( 0, object.geometry.instanceCount ?? 0 )
+		: 1;
 	const instanceCount = object.isInstancedMesh ? Math.max( 0,
-		Math.min( object.count ?? 0, object.geometry?.instanceCount ?? Infinity ) ) : 1;
+		Math.min( object.count ?? 0, object.geometry?.instanceCount ?? Infinity ) ) : geoInstanceCount;
 	if ( ! index || ! instanceCount ) return;
 	encoder.drawIndexed( { pipeline, vertexBuffers, vertexBufferHandles, vertexBufferOffsets, vertexBufferStrides,
 		indexBuffer: index.resource, indexFormat: index.format, indexCount: index.count,

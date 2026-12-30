@@ -71,8 +71,10 @@ float3 FromYCoCg(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y
   history = FromYCoCg(hc);
   float resetCurrent = asfloat(gParams[4].x) > 0.5 ? 1.0 : 0.0;
   float blend = max(asfloat(gParams[4].y), 0.0);
+  bool isRevZ = gParams[4].w != 0u;
+  float nearReset = isRevZ ? saturate((depth - 0.9999) * 1000.0) : saturate((0.0001 - depth) * 1000.0);
   blend = saturate(blend + saturate(length(motion) * asfloat(gParams[4].z)) +
-    resetCurrent + saturate((0.0001 - depth) * 1000.0));
+    resetCurrent + nearReset);
   float3 result = lerp(history, current, blend);
   OutputTexture[id.xy] = float4(result, 1.0);
   HistoryOut[id.xy] = float4(result, 1.0);
@@ -259,8 +261,10 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
 export const DOF_PREFILTER_SOURCE = `${POST_PRELUDE}
 cbuffer Params : register(b0) { uint4 gParams[16]; };
 groupshared float sMaxCoc[64];
-float ComputeSignedCoc(float d, float focus, float focal, float fstop, float maxBlur, float nearP, float farP, float fullH) {
-  float linearZ = (d >= 0.999999f) ? farP : (nearP * farP) / max(farP - d * (farP - nearP), 1.0e-5f);
+float ComputeSignedCoc(float d, float focus, float focal, float fstop, float maxBlur, float nearP, float farP, float fullH, bool isRevZ) {
+  float linearZ = isRevZ
+    ? ((d <= 1.0e-6f) ? farP : (nearP * farP) / max(nearP + d * (farP - nearP), 1.0e-5f))
+    : ((d >= 0.999999f) ? farP : (nearP * farP) / max(farP - d * (farP - nearP), 1.0e-5f));
   float raw = ((linearZ - focus) / max(linearZ, 1.0e-3f)) *
     ((focal * focal) / max(fstop * max(focus - focal, 1.0e-3f), 1.0e-5f)) *
     (fullH / 0.024f);
@@ -289,10 +293,11 @@ float ComputeSignedCoc(float d, float focus, float focal, float fstop, float max
     float focus = asfloat(gParams[4].x), focal = asfloat(gParams[4].y);
     float fstop = max(asfloat(gParams[4].z), 0.1f), maxBlur = max(asfloat(gParams[4].w), 0.0f);
     float nearP = max(asfloat(gParams[5].x), 1.0e-5f), farP = max(asfloat(gParams[5].y), nearP + 1.0e-5f);
-    float c0 = ComputeSignedCoc(d0, focus, focal, fstop, maxBlur, nearP, farP, float(fullH));
-    float c1 = ComputeSignedCoc(d1, focus, focal, fstop, maxBlur, nearP, farP, float(fullH));
-    float c2 = ComputeSignedCoc(d2, focus, focal, fstop, maxBlur, nearP, farP, float(fullH));
-    float c3 = ComputeSignedCoc(d3, focus, focal, fstop, maxBlur, nearP, farP, float(fullH));
+    bool isRevZ = gParams[5].z != 0u;
+    float c0 = ComputeSignedCoc(d0, focus, focal, fstop, maxBlur, nearP, farP, float(fullH), isRevZ);
+    float c1 = ComputeSignedCoc(d1, focus, focal, fstop, maxBlur, nearP, farP, float(fullH), isRevZ);
+    float c2 = ComputeSignedCoc(d2, focus, focal, fstop, maxBlur, nearP, farP, float(fullH), isRevZ);
+    float c3 = ComputeSignedCoc(d3, focus, focal, fstop, maxBlur, nearP, farP, float(fullH), isRevZ);
     float coc = c0;
     if (abs(c1) > abs(coc)) coc = c1;
     if (abs(c2) > abs(coc)) coc = c2;
@@ -420,21 +425,33 @@ cbuffer Params : register(b0) { uint4 gParams[16]; };
   Texture2D<float2> MotionTexture = ResourceDescriptorHeap[gParams[1].z];
   Texture2D<float> SceneDepth = ResourceDescriptorHeap[gParams[1].w];
   if (any(id.xy >= ScreenSize)) return;
-  int2 p=int2(id.xy); float2 v=MotionTexture.Load(int3(p,0))*asfloat(gParams[4].x);
-  v=clamp(v,float2(-asfloat(gParams[4].y),-asfloat(gParams[4].y)),
-    float2(asfloat(gParams[4].y),asfloat(gParams[4].y)));
-  int count=clamp(int(asfloat(gParams[4].z)),1,32);
-  float centerD=SceneDepth.Load(int3(p,0)); float3 sum=0; float weight=0;
-  float jitter=(IgnNoise(float2(id.xy))-0.5f)/float(count);
-  for(int i=0;i<count;i++) {
-    float t=(float(i)/max(float(count-1),1.0))-0.5+jitter;
-    t=clamp(t,-0.5f,0.5f);
-    int2 q=clamp(p+int2(round(v*t*ScreenSize)),int2(0,0),int2(ScreenSize)-1);
-    float d=SceneDepth.Load(int3(q,0));
-    float w=exp(-abs(d-centerD)*16.0);
-    sum+=PostLoad(q).rgb*w; weight+=w;
+  uint motionW = 1u, motionH = 1u, depthW = 1u, depthH = 1u;
+  MotionTexture.GetDimensions(motionW, motionH);
+  SceneDepth.GetDimensions(depthW, depthH);
+  int2 mMax = int2(int(motionW) - 1, int(motionH) - 1);
+  int2 dMax = int2(int(depthW) - 1, int(depthH) - 1);
+  float2 invScreen = 1.0f / float2(max(ScreenSize.x, 1u), max(ScreenSize.y, 1u));
+  float2 uv = (float2(id.xy) + 0.5f) * invScreen;
+  int2 mp = clamp(int2(uv * float2(motionW, motionH)), int2(0, 0), mMax);
+  int2 dp = clamp(int2(uv * float2(depthW, depthH)), int2(0, 0), dMax);
+  int2 p = int2(id.xy);
+  float2 v = MotionTexture.Load(int3(mp, 0)) * asfloat(gParams[4].x);
+  v = clamp(v, float2(-asfloat(gParams[4].y), -asfloat(gParams[4].y)),
+    float2(asfloat(gParams[4].y), asfloat(gParams[4].y)));
+  int count = clamp(int(asfloat(gParams[4].z)),1,32);
+  float centerD = SceneDepth.Load(int3(dp, 0)); float3 sum = 0; float weight = 0;
+  float jitter = (IgnNoise(float2(id.xy)) - 0.5f) / float(count);
+  for (int i = 0; i < count; i++) {
+    float t = (float(i) / max(float(count - 1), 1.0)) - 0.5 + jitter;
+    t = clamp(t, -0.5f, 0.5f);
+    int2 q = clamp(p + int2(round(v * t * float2(ScreenSize))), int2(0, 0), int2(ScreenSize) - 1);
+    float2 qUv = (float2(q) + 0.5f) * invScreen;
+    int2 dq = clamp(int2(qUv * float2(depthW, depthH)), int2(0, 0), dMax);
+    float d = SceneDepth.Load(int3(dq, 0));
+    float w = exp(-abs(d - centerD) * 16.0);
+    sum += PostLoad(q).rgb * w; weight += w;
   }
-  OutputTexture[id.xy]=float4(sum/max(weight,1e-5),1.0);
+  OutputTexture[id.xy] = float4(sum / max(weight, 1e-5), 1.0);
 }`;
 
 /**

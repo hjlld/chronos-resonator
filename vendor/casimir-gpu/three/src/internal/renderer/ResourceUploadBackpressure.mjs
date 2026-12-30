@@ -30,8 +30,17 @@ export async function pumpUploadBudget( renderer, force = false ) {
 	const cache = renderer?.cache, device = renderer?.device;
 	if ( ! cache || ! device ) return false;
 	const pending = Number( cache._casimirUploadBytesSincePump || 0 );
-	if ( ! force && pending < UPLOAD_FLUSH_THRESHOLD ) return false;
+	const stats = device.getUploadQueueStats?.();
+	const used = stats?.valid ? stats.usedBytes : pending;
+	if ( ! force && Math.max( pending, used ) < UPLOAD_FLUSH_THRESHOLD ) return false;
 	cache._casimirUploadBytesSincePump = 0;
+	if ( typeof device.flushUploadQueue === 'function' ) {
+
+		await device.flushUploadQueue();
+		return true;
+
+	}
+
 	flushUploadQueue( device );
 	await waitNextFrame( device );
 	return true;

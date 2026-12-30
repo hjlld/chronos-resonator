@@ -15,7 +15,7 @@ export const methods = {
 	dpdx: 'ddx', dpdy: 'ddy', fwidth: 'fwidth', atan: 'atan2',
 	equal: 'CasimirEqual', notEqual: 'CasimirNotEqual', lessThan: 'CasimirLessThan',
 	greaterThan: 'CasimirGreaterThan', lessThanEqual: 'CasimirLessThanEqual',
-	greaterThanEqual: 'CasimirGreaterThanEqual', mod_float: 'CasimirMod',
+	greaterThanEqual: 'CasimirGreaterThanEqual', mod: 'CasimirMod', mod_float: 'CasimirMod',
 	mod_vec2: 'CasimirMod', mod_vec3: 'CasimirMod', mod_vec4: 'CasimirMod',
 	bitcast: 'asfloat', floatpack_snorm_2x16: 'CasimirPackSnorm2x16',
 	floatpack_unorm_2x16: 'CasimirPackUnorm2x16',
@@ -88,7 +88,12 @@ uint2 CasimirTextureSize( uint srvIndex, uint level ) {
 
 export function createFacade( renderer ) {
 
-	const backend = {};
+	const backend = {
+		capabilities: {
+			getUniformBufferLimit: () => 65536,
+			getMaxAnisotropy: () => 16,
+		},
+	};
 	return new Proxy( renderer || {}, {
 		get( target, property ) {
 
@@ -98,13 +103,14 @@ export function createFacade( renderer ) {
 			if ( property === 'lighting' ) return target.lighting || { enabled: false };
 			if ( property === 'coordinateSystem' ) return WebGPUCoordinateSystem;
 			if ( property === 'debug' ) return { ...( target.debug || {} ),
-				diagnostics: { keywords: false, ...( target.debug?.diagnostics || {} ) } };
+				diagnostics: { keywords: true, ...( target.debug?.diagnostics || {} ) } };
 			if ( property === 'isRenderer' ) return target.isRenderer ?? true;
 			if ( property === 'getRenderTarget' ) return typeof target.getRenderTarget === 'function' ? target.getRenderTarget.bind( target ) : () => null;
+			if ( property === 'getCanvasTarget' ) return typeof target.getCanvasTarget === 'function' ? target.getCanvasTarget.bind( target ) : () => null;
 			if ( property === 'getMRT' ) return typeof target.getMRT === 'function' ? target.getMRT.bind( target ) : () => null;
 			if ( property === 'hasCompatibility' ) return typeof target.hasCompatibility === 'function' ? target.hasCompatibility.bind( target ) : () => false;
 			if ( property === 'shadowMap' ) return target.shadowMap || { enabled: false };
-			if ( property === 'reversedDepthBuffer' ) return target.reversedDepthBuffer ?? false;
+			if ( property === 'reversedDepthBuffer' ) return target.reversedDepthBuffer ?? true;
 			if ( property === 'logarithmicDepthBuffer' ) return target.logarithmicDepthBuffer ?? false;
 			if ( property === 'outputColorSpace' ) return target.outputColorSpace || 'srgb';
 			if ( property === 'currentSamples' ) return target.currentSamples ?? 0;

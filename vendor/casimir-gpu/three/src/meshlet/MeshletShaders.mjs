@@ -187,7 +187,7 @@ struct LightData {
 		float4 spot;
 };
 float4 PSMain(PixelInput input) : SV_TARGET {
-		float2 uvFlip = float2(input.uv.x, 1.0f - input.uv.y);
+		float2 uvFlip = input.uv;
 		float2 uvDx = ddx(uvFlip);
 		float2 uvDy = ddy(uvFlip);
 		float3 normal = normalize(input.worldNormal);

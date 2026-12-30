@@ -94,7 +94,10 @@ export function packBuiltinDraw( floatView, uintView, offset, mesh, material, fr
 	const envIndex = frame.environmentMapIndex ?? 0xffffffff;
 	const cubeBit = frame.environmentMapIsCube === true ? 0x8000 : 0;
 	const splitBit = frame.splitLightingActive === true ? 0x4000 : 0;
-	uintView[ offset + 63 ] = ( resources.variantFlags & 0x3fff ) | splitBit | cubeBit |
+	const needsShaderFlipY = [ material.map, material.normalMap, material.roughnessMap, material.metalnessMap, material.emissiveMap ]
+		.some( ( tex ) => tex?.isTexture === true && tex.flipY === true && tex._casimirUploadedFlipY !== true );
+	const flipBit = needsShaderFlipY ? 0x2000 : 0;
+	uintView[ offset + 63 ] = ( resources.variantFlags & 0x1fff ) | flipBit | splitBit | cubeBit |
 		( ( envIndex === 0xffffffff || envIndex > 0xffff ? 0xffff : envIndex ) << 16 );
 	return 256;
 
