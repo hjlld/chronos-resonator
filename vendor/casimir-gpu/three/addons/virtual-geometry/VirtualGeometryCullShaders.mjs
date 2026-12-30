@@ -180,6 +180,12 @@ void CullInstancesCS(uint3 tid : SV_DispatchThreadID) {
 	ai.skinBonesSrvs = isSkinned
 		? ((batch.instanceMatricesSrv & 0xffffu) | ((batch.prevInstanceMatricesSrv & 0xffffu) << 16u))
 		: 0u;
+	float3 instTint = float3(1.0f, 1.0f, 1.0f);
+	if (batch.instanceColorsSrv != 0u) {
+		StructuredBuffer<float3> instColors = ResourceDescriptorHeap[NonUniformResourceIndex(batch.instanceColorsSrv)];
+		instTint = instColors[localIdx];
+	}
+	ai.instanceColor = float4(instTint, 1.0f);
 	activeInsts[outSlot] = ai;
 }
 `;

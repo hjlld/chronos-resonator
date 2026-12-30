@@ -222,6 +222,7 @@ float4 VgEvalCustomSurface(VgSurfaceInput surf) {
 	surf.time = ambientTime.w;
 	surf.deltaTime = timeViewport.y;
 	surf.instanceId = inst.localInstanceIdx;
+	surf.instanceColor = inst.instanceColor.rgb;
 	surf.material = mat;
 	float4 shaded = VgEvalCustomSurface(surf);`,
 		} );

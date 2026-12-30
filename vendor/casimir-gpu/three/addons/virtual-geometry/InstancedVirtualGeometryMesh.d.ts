@@ -1,5 +1,5 @@
 import type { NativeGpuDevice } from '@casimir-gpu/gpu';
-import type { InstancedBufferAttribute, Material, Matrix4 } from '../../index.d.ts';
+import type { Color, InstancedBufferAttribute, Material, Matrix4 } from '../../index.d.ts';
 import type { VirtualGeometryAsset } from './VirtualGeometryAsset.js';
 import { VirtualGeometryMesh } from './VirtualGeometryMesh.js';
 import type { VirtualGeometryMeshOptions } from './VirtualGeometryMesh.js';
@@ -10,6 +10,8 @@ export interface SyncedInstanceBuffers {
   currSrv: number;
   /** Bindless SRV index of previous-frame float4x4 instance transforms. */
   prevSrv: number;
+  /** Bindless SRV index of optional per-instance float3 RGB colors (0 when unused). */
+  colorSrv: number;
   /** Active rendered instance count. */
   count: number;
 }
@@ -31,6 +33,8 @@ export class InstancedVirtualGeometryMesh extends VirtualGeometryMesh {
   instanceMatrix: InstancedBufferAttribute;
   /** Previous-frame local 4x4 transform snapshot for motion vectors. */
   readonly prevInstanceMatrices: Float32Array;
+  /** Optional per-instance RGB color attribute created lazily by `setColorAt`. */
+  instanceColor: InstancedBufferAttribute | null;
 
   /**
    * Creates an InstancedVirtualGeometryMesh with identity-initialized instance transforms.
@@ -49,6 +53,10 @@ export class InstancedVirtualGeometryMesh extends VirtualGeometryMesh {
   setMatrixAt( index: number, matrix: Matrix4 ): void;
   /** Copies one instance's 4x4 local transform matrix into target. */
   getMatrixAt( index: number, target: Matrix4 ): Matrix4;
+  /** Writes a per-instance RGB color tint at the given index. */
+  setColorAt( index: number, color: Color ): void;
+  /** Copies one instance's RGB color tint into target. */
+  getColorAt( index: number, target: Color ): Color;
   /** Ensures current and previous instance matrix buffers are allocated and synced on GPU. */
   syncInstanceBuffers( device: NativeGpuDevice ): SyncedInstanceBuffers;
   /** Releases GPU instance matrix buffers owned by this mesh. */

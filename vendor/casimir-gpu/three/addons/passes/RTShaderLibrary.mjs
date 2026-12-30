@@ -1,6 +1,7 @@
 import {
 	RAY_TRACING_COMMON_HLSL, RT_SURFACE_STRUCT,
 } from '../../src/raytracing/RayTracingCommonHlsl.mjs';
+import { RT_LIGHT_SAMPLING_HLSL } from '../../src/raytracing/RTLightSamplingHlsl.mjs';
 import { PBR_COMMON_LIGHT_HLSL } from '../../src/renderer/PbrCommonHlsl.mjs';
 import {
 	RT_MODE_DENOISE_HLSL, RT_MODE_LIGHTING_HLSL, RT_MODE_PATH_HLSL,
@@ -26,7 +27,7 @@ cbuffer Params : register(b0) {
 };
 ${RT_SURFACE_STRUCT}
 ${RAY_TRACING_COMMON_HLSL}
-struct RTHit { RTSurface surface; float distance; bool hit; };
+struct RTHit { RTSurface surface; float distance; bool hit; bool emissiveMapped; };
 struct LightData {
 		float4 positionRange; float4 directionIntensity;
 		float4 colorType; float4 spot;
@@ -123,8 +124,10 @@ RTHit RTTraceCone(RaytracingAccelerationStructure tlas, StructuredBuffer<RTScene
 		RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
 		q.TraceRayInline(tlas, RAY_FLAG_FORCE_OPAQUE, mask, ray); q.Proceed();
 		if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+		uint hitInstId = q.CommittedInstanceID();
 		result.hit = true; result.distance = q.CommittedRayT();
-		result.surface = RTEvaluateSurfaceCone(table, q.CommittedInstanceID(), q.CommittedPrimitiveIndex(),
+		result.emissiveMapped = table[hitInstId].emissiveMapIndex != 0u;
+		result.surface = RTEvaluateSurfaceCone(table, hitInstId, q.CommittedPrimitiveIndex(),
 			q.CommittedTriangleBarycentrics(), coneSpread > 0.0f ? max(result.distance * coneSpread, 1.0e-4f) : 0.0f, 0.5f);
 		if (dot(result.surface.normal, ray.Direction) > 0.0f) result.surface.normal = -result.surface.normal;
 		}
@@ -137,8 +140,10 @@ RTHit RTTraceCone(RaytracingAccelerationStructure tlas, StructuredBuffer<RTScene
 			q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics())) q.CommitNonOpaqueTriangleHit();
 		}
 		if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+		uint hitInstId = q.CommittedInstanceID();
 		result.hit = true; result.distance = q.CommittedRayT();
-		result.surface = RTEvaluateSurfaceCone(table, q.CommittedInstanceID(), q.CommittedPrimitiveIndex(),
+		result.emissiveMapped = table[hitInstId].emissiveMapIndex != 0u;
+		result.surface = RTEvaluateSurfaceCone(table, hitInstId, q.CommittedPrimitiveIndex(),
 			q.CommittedTriangleBarycentrics(), max(result.distance * coneSpread, 1.0e-4f), 0.5f);
 		if (dot(result.surface.normal, ray.Direction) > 0.0f) result.surface.normal = -result.surface.normal;
 		}
@@ -208,6 +213,7 @@ RTSurface RTScreenSurface(uint2 pixel, out float3 origin) {
 float RTDiffuse(float3 normal, float3 lightDirection) {
 		return saturate(dot(normal, normalize(lightDirection))) / 3.14159265f;
 }
+${RT_LIGHT_SAMPLING_HLSL}
 `;
 
 const SHADOWS = `

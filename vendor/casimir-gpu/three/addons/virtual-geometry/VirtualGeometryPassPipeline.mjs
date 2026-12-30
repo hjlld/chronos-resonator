@@ -29,18 +29,18 @@ import {
 } from './VirtualGeometryResolveShaders.mjs';
 
 /**
- * Byte stride of one VgDrawBatch struct (208 bytes).
+ * Byte stride of one VgDrawBatch struct (224 bytes).
  * @type {number}
  */
-export const VG_BATCH_STRIDE_BYTES = 208;
+export const VG_BATCH_STRIDE_BYTES = 224;
 
 /**
- * Word stride of one VgDrawBatch struct (52 words).
+ * Word stride of one VgDrawBatch struct (56 words).
  * @type {number}
  */
 export const VG_BATCH_STRIDE_WORDS = VG_BATCH_STRIDE_BYTES / 4;
 
-const ACTIVE_INSTANCE_STRIDE_BYTES = 176;
+const ACTIVE_INSTANCE_STRIDE_BYTES = 192;
 const VISIBLE_CLUSTER_STRIDE_BYTES = 32;
 
 /**
@@ -270,6 +270,10 @@ export function packAndUploadDrawBatches( device, meshes, materialSpans, batchF3
 		batchU32[ base + 49 ] = span.materialBase;
 		batchU32[ base + 50 ] = span.materialCount;
 		batchF32[ base + 51 ] = Number( span.maxWpoDisplacement ) || 0;
+		batchU32[ base + 52 ] = instSync ? ( instSync.colorSrv || 0 ) : 0;
+		batchU32[ base + 53 ] = 0;
+		batchU32[ base + 54 ] = 0;
+		batchU32[ base + 55 ] = 0;
 		instCursor += instCount;
 
 	}

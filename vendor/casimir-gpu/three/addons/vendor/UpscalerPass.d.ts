@@ -1,4 +1,4 @@
-import type { AdapterInfo, NativeGpuDevice, VendorAdapterInfo } from '@casimir-gpu/gpu';
+import type { AdapterInfo, NativeGpuDevice, TextureResource, VendorAdapterInfo } from '@casimir-gpu/gpu';
 import type { NativeRenderer } from '@casimir-gpu/three';
 
 /** Supported temporal reconstruction mode names. */
@@ -22,6 +22,28 @@ export interface AdapterUpscalerFeatures {
   readonly vendor: VendorAdapterInfo;
 }
 
+/** Optional caller-supplied guide textures overriding the renderer G-buffer for an upscaler pass. */
+export interface UpscalerGuideOverrides {
+  /** Optional input color texture replacing `renderState.colorTarget`. */
+  color?: TextureResource;
+  /** Optional output texture replacing `renderState.displayTarget`. */
+  colorOut?: TextureResource;
+  /** Depth buffer matching the input color resolution. */
+  depth?: TextureResource;
+  /** Motion vector texture encoded as `prevUv - currUv` in RG16F UV space. */
+  motionVectors?: TextureResource;
+  /** Normal and roughness guide texture for ray reconstruction. */
+  normalRoughness?: TextureResource;
+  /** Albedo and metallic guide texture for ray reconstruction. */
+  albedoMetallic?: TextureResource;
+  /** Diffuse albedo guide override. */
+  diffAlbedo?: TextureResource;
+  /** Specular albedo guide override. */
+  specAlbedo?: TextureResource;
+  /** Specular hit-distance guide override. */
+  specHitDist?: TextureResource;
+}
+
 /** Initial state for an upscaler pass. */
 export interface UpscalerPassOptions {
   /** Stable graph identifier. */
@@ -34,6 +56,14 @@ export interface UpscalerPassOptions {
   sharpness?: number;
   /** Whether the pass is enabled. */
   enabled?: boolean;
+  /** Whether `attach()`/`dispose()` owns `renderer.setRenderScale()` (defaults to `true`). */
+  manageRenderScale?: boolean;
+  /** Whether `beforeRender()` emits internal Halton subpixel jitter (defaults to `true`). */
+  temporalJitter?: boolean;
+  /** Optional caller-managed guide textures overriding `context.gBuffer`. */
+  guides?: UpscalerGuideOverrides;
+  /** World-space camera jump distance that automatically resets temporal history (`0` disables). */
+  cameraJumpThreshold?: number;
 }
 /**
  * Exported package constant.
@@ -67,4 +97,13 @@ constructor(options?: UpscalerPassOptions, type?: string);
  * @returns {this} This pass.
  */
 attach(renderer: NativeRenderer, options?: { before?: string }): this;
+/**
+ * Requests temporal history reset on the next recorded frame (for example after a camera cut).
+ * @returns {this} This pass.
+ */
+reset(): this;
+/**
+ * Reason the most recent `record()` call skipped upscaling, or `null` when upscaling executed.
+ */
+lastSkippedReason: string | null;
 }

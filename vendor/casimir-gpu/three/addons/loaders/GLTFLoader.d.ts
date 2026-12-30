@@ -1,5 +1,5 @@
 import type {
-  AnimationClip, BufferGeometry, Group, Material, Mesh, MeshletMesh, Object3D, Scene,
+  AnimationClip, BufferGeometry, Group, LoadingManager, Material, Mesh, MeshletMesh, Object3D, Scene,
 } from '@casimir-gpu/three';
 import type { NativeGpuDevice } from '@casimir-gpu/gpu';
 import type { KTX2Loader } from './KTX2Loader.js';
@@ -93,10 +93,15 @@ export interface GLTFResult {
 
 export class GLTFLoader {
   /**
-   * Creates the native wrapper and prepares its resource bindings.
-   * @param {GLTFLoaderOptions} [options] - Native tuning and limit overrides applied to the call.
+   * Creates a glTF loader configured with native options or a Three.js LoadingManager.
+   * @param {GLTFLoaderOptions | LoadingManager} [optionsOrManager] - Loader options or a Three.js LoadingManager.
+   * @param {GLTFLoaderOptions} [maybeOptions] - Optional loader options when a LoadingManager is passed first.
    */
-  constructor(options?: GLTFLoaderOptions);
+  constructor(optionsOrManager?: GLTFLoaderOptions | LoadingManager, maybeOptions?: GLTFLoaderOptions);
+  /**
+   * Optional Three.js LoadingManager supplied to the constructor.
+   */
+  manager: LoadingManager | null;
   /**
    * Read-only type-guard flag for the `isGLTFLoader` capability check.
    */

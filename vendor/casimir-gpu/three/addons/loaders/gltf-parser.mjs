@@ -1,8 +1,32 @@
 import {
-	AnimationClip, Bone, BufferGeometry, Group, Matrix4, Mesh, MeshBasicMaterial,
-	MeshStandardMaterial, NumberKeyframeTrack, Quaternion, QuaternionKeyframeTrack, Scene, Skeleton,
-	SkinnedMesh, Texture, Vector3, Vector3KeyframeTrack, DoubleSide,
+	AnimationClip, Bone, BufferGeometry, ClampToEdgeWrapping, DoubleSide, Group,
+	LinearFilter, LinearMipmapLinearFilter, LinearMipmapNearestFilter, Matrix4, Mesh,
+	MeshBasicMaterial, MeshStandardMaterial, MirroredRepeatWrapping, NearestFilter,
+	NearestMipmapLinearFilter, NearestMipmapNearestFilter, NumberKeyframeTrack, Quaternion,
+	QuaternionKeyframeTrack, RepeatWrapping, Scene, Skeleton, SkinnedMesh, SRGBColorSpace,
+	Texture, Vector3, Vector3KeyframeTrack,
 } from '@casimir-gpu/three';
+
+const SUPPORTED_REQUIRED_EXTENSIONS = new Set( [
+	'KHR_materials_unlit',
+	'KHR_texture_basisu',
+	'EXT_texture_webp',
+	'EXT_meshopt_compression',
+	'KHR_mesh_quantization',
+] );
+const GLTF_WRAPPING = Object.freeze( {
+	33071: ClampToEdgeWrapping,
+	33648: MirroredRepeatWrapping,
+	10497: RepeatWrapping,
+} );
+const GLTF_FILTERS = Object.freeze( {
+	9728: NearestFilter,
+	9729: LinearFilter,
+	9984: NearestMipmapNearestFilter,
+	9985: LinearMipmapNearestFilter,
+	9986: NearestMipmapLinearFilter,
+	9987: LinearMipmapLinearFilter,
+} );
 import { KTX2Loader } from './KTX2Loader.mjs';
 import {
 	readAccessor, readAttribute, readIndices, resolveResourceUri,
@@ -49,6 +73,16 @@ export class GltfParser {
 	async parse() {
 
 		const json = this.json;
+		for ( const ext of json.extensionsRequired || [] ) {
+
+			if ( ! SUPPORTED_REQUIRED_EXTENSIONS.has( ext ) ) {
+
+				throw new Error( `GLTFLoader: Unsupported required glTF extension "${ext}"` );
+
+			}
+
+		}
+
 		const materials = [];
 		for ( let index = 0; index < ( json.materials?.length || 0 ); index ++ ) {
 
@@ -272,14 +306,29 @@ export class GltfParser {
 		material.alphaTest = definition.alphaMode === 'MASK' ? definition.alphaCutoff ?? 0.5 : 0;
 		material.side = definition.doubleSided ? DoubleSide : 0;
 		material.userData = { ...( definition.extras || {} ), gltfMaterial: index };
-		material.map = await this._textureInfo( pbr.baseColorTexture );
+		material.map = await this._textureInfo( pbr.baseColorTexture, true );
 		if ( ! unlit ) {
 
-			const packed = await this._textureInfo( pbr.metallicRoughnessTexture );
+			const packed = await this._textureInfo( pbr.metallicRoughnessTexture, false );
 			material.roughnessMap = packed;
 			material.metalnessMap = packed;
-			material.normalMap = await this._textureInfo( definition.normalTexture );
-			material.emissiveMap = await this._textureInfo( definition.emissiveTexture );
+			material.normalMap = await this._textureInfo( definition.normalTexture, false );
+			if ( definition.normalTexture?.scale !== undefined && material.normalScale?.set ) {
+
+				const scale = Number( definition.normalTexture.scale );
+				if ( Number.isFinite( scale ) ) material.normalScale.set( scale, scale );
+
+			}
+
+			material.aoMap = await this._textureInfo( definition.occlusionTexture, false );
+			if ( definition.occlusionTexture?.strength !== undefined ) {
+
+				const strength = Number( definition.occlusionTexture.strength );
+				if ( Number.isFinite( strength ) ) material.aoMapIntensity = strength;
+
+			}
+
+			material.emissiveMap = await this._textureInfo( definition.emissiveTexture, true );
 
 		}
 
@@ -287,10 +336,45 @@ export class GltfParser {
 
 	}
 
-	_textureInfo( info ) {
+	async _textureInfo( info, isSrgb = false ) {
 
-		if ( ! info || info.index === undefined ) return Promise.resolve( null );
-		return this._texture( info.index );
+		if ( ! info || info.index === undefined ) return null;
+		const base = await this._texture( info.index );
+		if ( ! base ) return null;
+		const desiredColorSpace = isSrgb ? SRGBColorSpace : base.colorSpace;
+		const desiredChannel = info.texCoord !== undefined ? Number( info.texCoord ) : ( base.channel ?? 0 );
+		if ( ( isSrgb && base.colorSpace !== SRGBColorSpace ) ||
+			( info.texCoord !== undefined && base.channel !== desiredChannel ) ) {
+
+			const tex = base.colorSpace && base.colorSpace !== desiredColorSpace ? base.clone() : base;
+			if ( isSrgb ) tex.colorSpace = SRGBColorSpace;
+			if ( info.texCoord !== undefined && Number.isFinite( desiredChannel ) ) tex.channel = desiredChannel;
+			return tex;
+
+		}
+
+		return base;
+
+	}
+
+	_applySampler( texture, textureDef ) {
+
+		const sampler = textureDef?.sampler !== undefined ? this.json.samplers?.[ textureDef.sampler ] : null;
+		texture.wrapS = GLTF_WRAPPING[ sampler?.wrapS ] ?? RepeatWrapping;
+		texture.wrapT = GLTF_WRAPPING[ sampler?.wrapT ] ?? RepeatWrapping;
+		if ( sampler?.magFilter !== undefined && GLTF_FILTERS[ sampler.magFilter ] !== undefined ) {
+
+			texture.magFilter = GLTF_FILTERS[ sampler.magFilter ];
+
+		}
+
+		if ( sampler?.minFilter !== undefined && GLTF_FILTERS[ sampler.minFilter ] !== undefined ) {
+
+			texture.minFilter = GLTF_FILTERS[ sampler.minFilter ];
+
+		}
+
+		return texture;
 
 	}
 
@@ -324,7 +408,7 @@ export class GltfParser {
 			if ( ! this._ktx2 ) throw new Error( 'KTX2 image requires a ktx2Loader or native device' );
 			const result = await this._ktx2.transcodeBufferAsync( bytes );
 			result.name = textureDef.name || image.name || result.name;
-			return result;
+			return this._applySampler( result, textureDef );
 
 		}
 
@@ -336,7 +420,7 @@ export class GltfParser {
 			decoded.flipY = false;
 			decoded.name = textureDef.name || image.name || `texture_${index}`;
 			decoded.userData = { ...( textureDef.extras || {} ), encodedImageBytes: bytes.byteLength };
-			return decoded;
+			return this._applySampler( decoded, textureDef );
 
 		}
 
@@ -344,7 +428,7 @@ export class GltfParser {
 		fallback.flipY = false;
 		fallback.name = textureDef.name || image.name || `texture_${index}`;
 		fallback.userData = { ...( textureDef.extras || {} ), encodedImageBytes: bytes.byteLength };
-		return fallback;
+		return this._applySampler( fallback, textureDef );
 
 	}
 

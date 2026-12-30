@@ -1,5 +1,6 @@
 import { context } from '../upstream/nodes/core/ContextNode.mjs';
 import { WebGPUCoordinateSystem } from '../upstream/constants.mjs';
+export { samplerState, selectSamplerName, textureHelpers } from './HLSLTextureHelpers.mjs';
 
 export const types = {
 	float: 'float', int: 'int', uint: 'uint', bool: 'bool', color: 'float3',
@@ -29,11 +30,6 @@ export const attributeSemantics = {
 	skinIndex: [ 0, 'BLENDINDICES', 0 ], skinWeight: [ 0, 'BLENDWEIGHTS', 0 ],
 };
 
-export const samplerState = `
-SamplerState CasimirLinearSampler : register( s0 );
-SamplerState CasimirPointSampler : register( s2 );
-`;
-
 export const numericHelpers = `
 float CasimirMod( float x, float y ) { return x - y * floor( x / y ); }
 float2 CasimirMod( float2 x, float2 y ) { return x - y * floor( x / y ); }
@@ -61,32 +57,7 @@ float3x3 CasimirMul( float3x3 a, float3x3 b ) { return mul( a, b ); }
 float4x4 CasimirMul( float4x4 a, float4x4 b ) { return mul( a, b ); }
 `;
 
-export const textureHelpers = `
-float4 CasimirTextureSample( uint srvIndex, float2 uv ) {
-	Texture2D<float4> texture = ResourceDescriptorHeap[ NonUniformResourceIndex( srvIndex ) ];
-	return texture.Sample( CasimirLinearSampler, uv );
-}
-float4 CasimirTextureSampleLevel( uint srvIndex, float2 uv, float level ) {
-	Texture2D<float4> texture = ResourceDescriptorHeap[ NonUniformResourceIndex( srvIndex ) ];
-	return texture.SampleLevel( CasimirLinearSampler, uv, level );
-}
-float4 CasimirTextureSampleGrad( uint srvIndex, float2 uv, float2 dx, float2 dy ) {
-	Texture2D<float4> texture = ResourceDescriptorHeap[ NonUniformResourceIndex( srvIndex ) ];
-	return texture.SampleGrad( CasimirLinearSampler, uv, dx, dy );
-}
-float4 CasimirTextureLoad( uint srvIndex, uint2 coordinate, uint level ) {
-	Texture2D<float4> texture = ResourceDescriptorHeap[ NonUniformResourceIndex( srvIndex ) ];
-	return texture.Load( int3( coordinate, level ) );
-}
-uint2 CasimirTextureSize( uint srvIndex, uint level ) {
-	Texture2D<float4> texture = ResourceDescriptorHeap[ NonUniformResourceIndex( srvIndex ) ];
-	uint width, height, levels;
-	texture.GetDimensions( level, width, height, levels );
-	return uint2( width, height );
-}
-`;
-
-export function createFacade( renderer ) {
+export function createFacade( renderer, material = null ) {
 
 	const backend = {
 		capabilities: {
@@ -99,13 +70,26 @@ export function createFacade( renderer ) {
 
 			if ( property === 'contextNode' ) return target.contextNode?.isContextNode ? target.contextNode : context( {} );
 			if ( property === 'backend' ) return backend;
-			if ( property === 'library' ) return target.library || { fromMaterial: ( material ) => material?.isNodeMaterial ? material : null };
+			if ( property === 'library' ) return target.library || { fromMaterial: ( mat ) => mat?.isNodeMaterial ? mat : null };
 			if ( property === 'lighting' ) return target.lighting || { enabled: false };
 			if ( property === 'coordinateSystem' ) return WebGPUCoordinateSystem;
 			if ( property === 'debug' ) return { ...( target.debug || {} ),
 				diagnostics: { keywords: true, ...( target.debug?.diagnostics || {} ) } };
 			if ( property === 'isRenderer' ) return target.isRenderer ?? true;
-			if ( property === 'getRenderTarget' ) return typeof target.getRenderTarget === 'function' ? target.getRenderTarget.bind( target ) : () => null;
+			if ( property === 'getRenderTarget' ) return () => {
+
+				const rt = typeof target.getRenderTarget === 'function' ? target.getRenderTarget() : null;
+				if ( rt ) return rt;
+				const activeMrt = material?.mrtNode || ( typeof target.getMRT === 'function' ? target.getMRT() : null );
+				if ( activeMrt?.outputNodes ) {
+
+					return { textures: Object.keys( activeMrt.outputNodes ).map( ( name ) => ( { name } ) ) };
+
+				}
+
+				return null;
+
+			};
 			if ( property === 'getCanvasTarget' ) return typeof target.getCanvasTarget === 'function' ? target.getCanvasTarget.bind( target ) : () => null;
 			if ( property === 'getMRT' ) return typeof target.getMRT === 'function' ? target.getMRT.bind( target ) : () => null;
 			if ( property === 'hasCompatibility' ) return typeof target.hasCompatibility === 'function' ? target.hasCompatibility.bind( target ) : () => false;

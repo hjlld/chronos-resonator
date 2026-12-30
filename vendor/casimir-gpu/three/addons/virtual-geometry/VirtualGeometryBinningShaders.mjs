@@ -81,6 +81,7 @@ struct VgActiveInstanceHead {
 	uint materialCount;
 	float maxWpoDisplacement;
 	uint pad1;
+	float4 instanceColor;
 };
 
 struct VgVisibleClusterHead {

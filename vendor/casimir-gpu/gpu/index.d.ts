@@ -238,8 +238,12 @@ export interface ExecuteIndirectDrawIndexedDescriptor {
   indexFormat?: 'uint16' | 'uint32' | 0 | 1;
   /** Byte offset into the index buffer. */
   indexOffsetBytes?: number;
-  /** GPU argument buffer containing 24-byte (drawId + DrawIndexedArgs) entries. */
+  /** GPU argument buffer containing 24-byte (drawId + DrawIndexedArgs) or 20-byte standard DrawIndexedArgs entries. */
   argsBuffer: ResourceRef<BufferResource>;
+  /** Byte stride per indirect command (`24` default Casimir ABI with drawId, or `20` standard D3D12/WebGPU DrawIndexedArgs). */
+  argsStride?: 20 | 24;
+  /** When `false`, selects the standard 20-byte DrawIndexedArgs command signature without overwriting constant slot 63. */
+  drawId?: boolean;
   /** Byte offset into the argument buffer. */
   argsOffsetBytes?: number;
   /** Upper bound on executed indirect commands. */
@@ -711,6 +715,11 @@ export interface BlasDescriptor {
 
   allowUpdate?: boolean;
   /**
+   * Optional command queue for refit updates ('direct' default, or 'compute' for Async Compute Queue).
+   */
+
+  queue?: 'direct' | 'compute';
+  /**
    * Whether the geometry is treated as fully opaque for acceleration structures.
    */
 
@@ -1119,6 +1128,8 @@ export interface GraphicsPipelineDescriptor {
   depthStencil?: DepthStencilStateDescriptor;
   /** Blend configuration for render targets. */
   blend?: BlendStateDescriptor;
+  /** Optional per-render-target blend states enabling D3D12 `IndependentBlendEnable` across up to 4 color attachments. */
+  blendStates?: readonly BlendStateDescriptor[];
   /** Primitive topology name or native numeric value. */
   topology?: 'triangle-list' | 'triangle-strip' | 'line-list' | 'line-strip' | 'point-list' | number;
   /** Depth attachment format; defaults to D32 when depth testing is enabled and invalid otherwise. */
@@ -1268,11 +1279,13 @@ export interface RecorderDescriptor {
   /** Recorded frames per second. */
   fps: number;
   /** Hardware codec profile. */
-  codec: 'h264' | 'hevc' | 'hevc-10bit' | 'hevc10';
+  codec: 'h264' | 'hevc' | 'hevc-10bit' | 'hevc10' | 'av1' | 'av1-10';
   /** Target bitrate in megabits per second. */
   bitrateMbps?: number;
-  /** Whether the output carries a ten-bit HDR signal. */
+  /** Whether the output carries a ten-bit capture signal. */
   hdr10Bit?: boolean;
+  /** Color transfer function for 10-bit encodes (`'sdr'` G22/BT.709 default, or `'pq'` ST.2084/BT.2020 HDR10). */
+  hdrTransfer?: 'sdr' | 'pq';
   /** Safe, single-segment MP4 or MKV filename managed by Casimir Browser. */
   fileName: string;
   /** Compatibility alias accepted in place of `fileName`. */
@@ -1431,16 +1444,42 @@ export interface VideoDecoderDescriptor {
   colorMetadata?: VideoColorMetadata;
 }
 
-/** Input used to decode a compressed image texture. */
+/** Single mip/layer slice payload for CPU-decoded compressed texture upload. */
+export interface CompressedTextureLevel {
+  /** Target mipmap level index. */
+  mipLevel?: number;
+  /** Target array layer or cube face index. */
+  arrayLayer?: number;
+  /** Slice width in texels. */
+  width: number;
+  /** Slice height in texels. */
+  height: number;
+  /** Encoded block bytes for this slice. */
+  data: ArrayBuffer | ArrayBufferView;
+}
+
+/** Input used by `decodeAndUploadCompressedTexture` to decode ASTC/ETC block textures on the host. */
 export interface CompressedTextureDescriptor {
-  /** Encoded image bytes. */
+  /** Source block compression format (for example `'astc-4x4'` or `'etc2-rgba'`). */
+  sourceFormat?: string;
+  /** Encoded image bytes for single-level uploads. */
   data?: ArrayBuffer | ArrayBufferView;
   /** Authorized encoded-image URI when bytes are not supplied. */
   uri?: string;
-  /** Expected width in texels. */
+  /** Expected base-level width in texels. */
   width?: number;
-  /** Expected height in texels. */
+  /** Expected base-level height in texels. */
   height?: number;
+  /** Total mipmap levels in the uploaded texture. */
+  mipLevels?: number;
+  /** Total array layers (6 for cube textures). */
+  arrayLayers?: number;
+  /** Whether the texture is a 6-face cubemap. */
+  isCube?: boolean;
+  /** Whether decoded color data uses sRGB encoding. */
+  srgb?: boolean;
+  /** Explicit per-level compressed block payloads. */
+  levels?: readonly CompressedTextureLevel[];
   /** Destination format when decoding does not choose one. */
   format?: TextureFormat;
   /** Resource usage mask. */
@@ -1451,7 +1490,19 @@ export interface CompressedTextureDescriptor {
   label?: string;
 }
 
-/** Asynchronous state of an upload or hardware decode. */
+/** Explicit target block format and transfer overrides for native KTX2 transcoding. */
+export interface Ktx2TranscodeOptions {
+  /** Target BCn block format (`'auto'` selects BC7 when alpha is present and BC1 otherwise). */
+  format?: 'auto' | 'bc1' | 'bc3' | 'bc4' | 'bc5' | 'bc7'
+    | 'bc1-unorm' | 'bc1-unorm-srgb' | 'bc3-unorm' | 'bc3-unorm-srgb'
+    | 'bc4-unorm' | 'bc5-unorm' | 'bc7-unorm' | 'bc7-unorm-srgb';
+  /** Explicit sRGB override (`true` forces `*-unorm-srgb` on BC1/BC3/BC7, `false` forces linear, omitted follows KTX2 DFD). */
+  srgb?: boolean;
+  /** Optional Three.js colorSpace hint (`'srgb'` or `'srgb-linear'`) used when `srgb` is not explicitly set. */
+  colorSpace?: string;
+}
+
+/** Asynchronous state of a compressed texture transcode or upload. */
 export interface CompressedTextureState {
   /** Whether the native service accepted the request. */
   valid: boolean;
@@ -1467,6 +1518,14 @@ export interface CompressedTextureState {
   height?: number;
   /** Destination texture format. */
   format?: string;
+  /** Uploaded mipmap level count reported by the host transcoder. */
+  mipLevels?: number;
+  /** Uploaded array layer count (6 for cubemaps) reported by the host. */
+  arrayLayers?: number;
+  /** Whether the uploaded texture is a 6-face cubemap. */
+  isCube?: boolean;
+  /** Color space of the uploaded texture (`'srgb'` or `'linear'`). */
+  colorSpace?: 'srgb' | 'linear';
 }
 
 /** Inputs for a temporal or vendor denoiser command. */
@@ -1936,11 +1995,12 @@ export interface NativeGpuDevice {
    */
   transcodeCompressedTexture(data: ArrayBufferView | ArrayBuffer): TextureResource;
   /**
-   * Transcode and upload compressed texture using the native resources bound to the owning object.
-   * @param {ArrayBufferView | ArrayBuffer} data - Initial contents stored in the resource or object.
+   * Transcodes KTX2 bytes on native workers and uploads the resulting BCn texture hierarchy.
+   * @param {ArrayBufferView | ArrayBuffer} data - Source KTX2 bytes.
+   * @param {Ktx2TranscodeOptions} [options] - Optional explicit BCn format and sRGB overrides.
    * @returns {TextureResource}
    */
-  transcodeAndUploadCompressedTexture(data: ArrayBufferView | ArrayBuffer): TextureResource;
+  transcodeAndUploadCompressedTexture(data: ArrayBufferView | ArrayBuffer, options?: Ktx2TranscodeOptions): TextureResource;
   /**
    * Decode compressed textures data into NativeGpuDevice.
    * @param {CompressedTextureDescriptor} descriptor - Descriptor for the object or operation.
@@ -2057,6 +2117,14 @@ export interface VendorAdapterInfo {
 export interface AdapterFeatures {
   /** DirectX Raytracing availability. */
   dxr: boolean;
+  /** DirectX Raytracing Tier 1.2 availability. */
+  dxr12: boolean;
+  /** Shader Execution Reordering (SER) availability. */
+  shaderExecutionReordering: boolean;
+  /** Opacity Micro-Maps (OMM) availability. */
+  opacityMicroMaps: boolean;
+  /** Hardware Async Compute BLAS/TLAS acceleration structure build availability. */
+  asyncBvhBuild: boolean;
   /** DLSS super-resolution availability. */
   dlss: boolean;
   /** DLSS ray-reconstruction availability. */
@@ -2285,12 +2353,16 @@ export interface RecorderStats {
    * Text identifier or label for `codec`.
    */
 
-  codec: '' | 'h264' | 'hevc' | 'hevc-10bit' | 'hevc10';
+  codec: '' | 'h264' | 'hevc' | 'hevc-10bit' | 'hevc10' | 'av1' | 'av1-10';
   /**
-   * Whether the encoder accepted the 10-bit HDR capture path.
+   * Whether the encoder accepted the 10-bit capture path.
    */
 
   hdr10Bit: boolean;
+  /**
+   * Active color transfer curve (`'sdr'` G22/BT.709 or `'pq'` ST.2084/BT.2020).
+   */
+  hdrTransfer?: 'sdr' | 'pq';
   /**
    * Number of audio track values represented by RecorderStats.
    */
@@ -2428,13 +2500,23 @@ export interface RenderPassDescriptor {
    */
 
   colors?: Array<{
-    texture: ResourceRef<TextureResource>; loadOp?: 'load' | 'clear'; clear?: ArrayLike<number>;
+    texture: ResourceRef<TextureResource>;
+    loadOp?: 'load' | 'clear';
+    clear?: ArrayLike<number>;
+    arrayLayer?: number;
+    mipLevel?: number;
   }>;
   /**
    * Depth-stencil or depth attachment used by the render pass.
    */
 
-  depth?: { texture: ResourceRef<TextureResource>; loadOp?: 'load' | 'clear'; clear?: number } | ResourceRef<TextureResource>;
+  depth?: {
+    texture: ResourceRef<TextureResource>;
+    loadOp?: 'load' | 'clear';
+    clear?: number;
+    arrayLayer?: number;
+    mipLevel?: number;
+  } | ResourceRef<TextureResource>;
   /**
    * Selected state of `depthLoadOp`.
    */
@@ -2765,6 +2847,15 @@ export class BinaryCommandEncoder {
    */
   clearUavUint(buffer: ResourceRef<BufferResource>, values?: ReadonlyArray<number>, options?: { queue?: 'direct' | 'compute' | 'async' | 0 | 1 }): this;
   /**
+   * Zero-fills a 4-byte-aligned sub-range of any raw or structured GPU buffer on the GPU timeline.
+   * @param {ResourceRef<BufferResource>} buffer - Destination GPU buffer.
+   * @param {number} [offsetBytes] - 4-byte aligned byte offset into the buffer.
+   * @param {number} [sizeBytes] - 4-byte aligned byte length to clear (`0` clears through the end of the buffer).
+   * @param {{ queue?: 'direct' | 'compute' | 'async' | 0 | 1 }} [options] - Target queue hint.
+   * @returns {this} Returns this instance for method chaining.
+   */
+  clearBuffer(buffer: ResourceRef<BufferResource>, offsetBytes?: number, sizeBytes?: number, options?: { queue?: 'direct' | 'compute' | 'async' | 0 | 1 }): this;
+  /**
    * Encodes a GPU-driven bindless DrawIndexed ExecuteIndirect command.
    * @param {ExecuteIndirectDrawIndexedDescriptor} descriptor - Indirect draw configuration.
    * @returns {this} Returns this instance for method chaining.
@@ -2821,9 +2912,10 @@ export class BinaryCommandEncoder {
    * Updates the tlas state of this BinaryCommandEncoder.
    * @param {ResourceRef<TlasResource>} tlas - Tlas used by this call.
    * @param {TlasInstance[]} [instances] - Ordered values supplied through `this parameter`.
+   * @param {{ queue?: 'direct' | 'compute' }} [options] - Optional command queue routing.
    * @returns {this} Returns this instance for method chaining.
    */
-  updateTLAS(tlas: ResourceRef<TlasResource>, instances?: TlasInstance[]): this;
+  updateTLAS(tlas: ResourceRef<TlasResource>, instances?: TlasInstance[], options?: { queue?: 'direct' | 'compute' }): this;
   /**
    * Returns the back buffer for BinaryCommandEncoder.
    * @param {ResourceRef<BufferResource>} buffer - Native buffer GPU resource used by this operation.
@@ -2915,6 +3007,10 @@ export class BinaryCommandEncoder {
     texture: ResourceRef<TextureResource>,
     options?: StepVideoTextureOptions,
   ): this;
+  /**
+   * Number of command bytes currently encoded into this command stream.
+   */
+  readonly byteLength: number;
   /**
    * Closes command recording and returns the encoded byte stream.
    * @returns {Uint8Array}

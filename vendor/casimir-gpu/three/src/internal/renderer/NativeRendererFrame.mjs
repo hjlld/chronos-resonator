@@ -28,6 +28,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 
 	const frameDeltaSeconds = Math.max( 0, Number( deltaSeconds ) || 0 );
 	renderer._elapsedSeconds += frameDeltaSeconds;
+	scene.onBeforeRender?.( renderer, scene, camera, null );
 	scene.updateMatrixWorld(); camera.updateMatrixWorld();
 	_projScreenMatrix.multiplyMatrices( camera.projectionMatrix, camera.matrixWorldInverse );
 	_frustum.setFromProjectionMatrix( _projScreenMatrix );
@@ -96,7 +97,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 	for ( const texture of videoTextures ) texture.update( deltaSeconds, encoder );
 	const lights = renderer._createLights( scene );
 	const reversedZ = isReversedZ( renderer );
-	const projection = remapProjectionToD3D12( camera.projectionMatrix.clone(), reversedZ );
+	const projection = remapProjectionToD3D12( camera.projectionMatrix.clone(), reversedZ, camera );
 	const clip = projection.elements;
 
 	const unjitteredViewProj = projection.clone().multiply( camera.matrixWorldInverse );
@@ -124,6 +125,9 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		previousUnjitteredViewProj: renderer._previousUnjitteredViewProj?.elements || unjitteredViewProj.elements,
 		ambient: lights?.ambient || [ 0.06, 0.06, 0.06 ],
 		reversedDepthBuffer: reversedZ,
+		jitter: [ Number( jitter[ 0 ] ) || 0, Number( jitter[ 1 ] ) || 0 ],
+		renderWidth: renderer.renderWidth || renderer.viewport.width,
+		renderHeight: renderer.renderHeight || renderer.viewport.height,
 		mrtActive: useSinglePassMrt,
 		splitLightingActive,
 		textureIndexer: ( texture ) => renderer._textureIndex( texture ) };
@@ -132,6 +136,7 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 		renderer, camera, scene, frame: renderer.info.render.frame,
 		reversedDepthBuffer: reversedZ,
 		colorTarget: renderer._frameTarget, displayTarget: renderer._displayTarget,
+		depthTarget: renderer._depthTarget,
 		gBuffer: null, previousCamera: renderer._previousCamera,
 		jitter: [ ...( renderer.gBufferPipeline?._jitter || [ 0, 0 ] ) ],
 	};
@@ -199,10 +204,12 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 
 	}
 
+	renderer.nodeMaterials?.beginUniformFrame?.();
 	renderer.renderGraph.record( encoder, { objects, camera, scene, frameTarget: renderer._frameTarget,
-		displayTarget: renderer._displayTarget, gBuffer: renderer.gBuffer, lights,
+		displayTarget: renderer._displayTarget, depthTarget: renderer._depthTarget, gBuffer: renderer.gBuffer, lights,
 		renderState: renderer._renderState, previousCamera: renderer._previousCamera,
 		viewport: { width: renderer.renderWidth, height: renderer.renderHeight }, renderer } );
+	renderer.nodeMaterials?.flushUniformRing?.();
 	const forward = [
 		- camera.matrixWorld.elements[ 8 ],
 		- camera.matrixWorld.elements[ 9 ],
@@ -270,6 +277,8 @@ export function renderFrame( renderer, scene, camera, deltaSeconds, options ) {
 	renderer._previousUnjitteredViewProj = unjitteredViewProj.clone();
 	renderer._currentFrame = null;
 	renderer._renderState = null;
+	const submittedBytes = Number( encoder.byteLength || 0 );
+	renderer._lastSubmittedCommandBytes = submittedBytes;
 	if ( ! encoder.submit( options.deferPump === true ? 'defer' : true ) ) {
 
 		const status = renderer.device?.getLastSubmitStatus?.();

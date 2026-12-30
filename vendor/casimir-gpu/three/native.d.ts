@@ -147,16 +147,134 @@ export interface RendererRenderState {
   readonly scene: Scene;
   /** Monotonic renderer frame number. */
   readonly frame: number;
-  /** Current scene-color target. */
-  readonly colorTarget: TextureResource;
+  /** Current scene-color target; post-processing passes redirect this to hand off their output. */
+  colorTarget: TextureResource;
   /** Current presentation target. */
   readonly displayTarget: TextureResource;
+  /** Primary depth attachment matching `colorTarget`. */
+  readonly depthTarget?: TextureResource | null;
   /** G-buffer targets, or null when the scene did not request one. */
   readonly gBuffer: GBufferTargets | null;
   /** Matrices and camera position from the previous frame. */
   readonly previousCamera: PreviousCameraState | null;
   /** Subpixel projection jitter in pixels. */
   readonly jitter: readonly [number, number];
+  /** Whether an earlier pass already populated the active color and depth attachments. */
+  targetsPrepopulated?: boolean;
+}
+
+/** Built-in pass identifiers registered on every NativeRenderer render graph. */
+export type BuiltinRenderPassId = 'OpaqueForwardPass' | 'TransparentForwardPass' | 'CompositePass';
+
+/** Policy controlling how NativeRenderer reacts when a NodeMaterial has not been compiled yet. */
+export type MissingMaterialPolicy = 'throw' | 'skip' | 'queue';
+
+/** Three.js-compatible shadow map toggle state exposed on NativeRenderer. */
+export interface NativeShadowMapState {
+  /** Whether built-in Three.js shadow-map evaluation is enabled on the renderer. */
+  enabled: boolean;
+  /** Three.js shadow map filtering mode constant. */
+  type: number;
+}
+
+/** Debug inspection helpers exposed on NativeRenderer. */
+export interface NativeRendererDebug {
+  /** Returns the generated HLSL vertex/fragment source and pipeline metadata for a compiled NodeMaterial. */
+  getNodeMaterialShader(material: Material): {
+    vertexShader: string;
+    fragmentShader: string;
+    pipelineKey: string;
+    vertexStride: number;
+  } | null;
+}
+
+/** Submission options accepted by `NativeRenderer.render()`. */
+export interface NativeRenderSubmissionOptions {
+  /** When true, skips the synchronous host queue pump at the end of submission. */
+  deferPump?: boolean;
+}
+
+/** Construction options for the GPU-driven indirect mesh batcher. */
+export interface GpuSceneBatcherOptions {
+  /** Rasterizer cull mode constant applied to batched graphics pipelines. */
+  cullMode?: number;
+}
+
+/** Options accepted by `NativeRenderer.compileMaterial()` for custom attachment layouts. */
+export interface CompileMaterialOptions {
+  /** Custom color attachment formats (up to 4) for caller-defined MRT passes. */
+  colorFormats?: readonly (string | number)[];
+  /** Custom depth attachment format (`D32_FLOAT` by default). */
+  depthFormat?: string | number;
+  /** Optional per-RT blend states enabling `IndependentBlendEnable`. */
+  blendStates?: readonly {
+    enabled?: boolean;
+    srcColor?: string;
+    dstColor?: string;
+    colorOp?: string;
+    srcAlpha?: string;
+    dstAlpha?: string;
+    alphaOp?: string;
+    colorWriteMask?: number;
+  }[];
+}
+
+/** Options accepted by `NativeRenderer.generateMipmaps()` and `GpuMipmapCompute.generate()`. */
+export interface GenerateMipmapsOptions {
+  /** Explicit texture format override when not inferable from the resource. */
+  format?: string;
+  /** Starting output mip level (`1` by default). */
+  baseMip?: number;
+  /** Total mip levels to process (defaults to full mip chain). */
+  mipCount?: number;
+  /** First array layer or cube face index (`0` by default). */
+  baseArrayLayer?: number;
+  /** Number of array layers or cube faces to process (defaults to all remaining layers). */
+  layerCount?: number;
+  /** Optional active BinaryCommandEncoder to record dispatches inline without a separate submit. */
+  encoder?: BinaryCommandEncoder | null;
+}
+
+/** Composable SM 6.6 compute mipmap generator supporting Texture2D, Texture2DArray, and CubeMap textures. */
+export class GpuMipmapCompute {
+  /** Creates a GPU mipmap compute helper bound to a native device. */
+  constructor(device: NativeGpuDevice);
+  /** Native graphics device owning the compiled mipmap compute pipelines. */
+  readonly device: NativeGpuDevice;
+  /** Precompiles 2D (and optionally array/cube) mipmap compute pipelines for the requested texture formats. */
+  prepare(formats?: readonly string[], options?: { includeArray?: boolean }): Promise<this>;
+  /** Reports whether a compute pipeline for the given format and dimension is already compiled. */
+  isPrepared(format: string, isArray?: boolean): boolean;
+  /** Records and optionally submits compute mipmap generation for a native texture resource. */
+  generate(resource: TextureResource, format: string, width: number, height: number, options?: GenerateMipmapsOptions): boolean;
+  /** Releases compiled shaders and pipelines owned by this generator. */
+  dispose(): void;
+}
+
+/** Composable GPU-driven indirect mesh batcher built on native D3D12 compute culling and ExecuteIndirect. */
+export class GpuSceneBatcher {
+  /** Creates a GPU-driven indirect batcher bound to the given native device. */
+  constructor(device: NativeGpuDevice, options?: GpuSceneBatcherOptions);
+  /** Native graphics device owning the batcher pipelines and buffers. */
+  readonly device: NativeGpuDevice;
+  /** Rasterizer cull mode applied to color and MRT batch pipelines. */
+  cullMode: number;
+  /** Whether compute culling and indirect draw pipelines have been compiled. */
+  compiled: boolean;
+  /** Total number of registered mesh draws currently packed in the batch table. */
+  drawCount: number;
+  /** Compiles the compute frustum-cull and indirect graphics pipelines. */
+  compile(options?: { includeMrt?: boolean; renderer?: NativeRenderer }): Promise<this>;
+  /** Registers meshes and uploads their packed draw table, vertex, and index buffers. */
+  build(meshes: readonly Object3D[], cache: GpuResourceCache): this;
+  /** Records indirect argument clear, frustum culling, barriers, and ExecuteIndirect drawing. */
+  record(
+    encoder: BinaryCommandEncoder,
+    camera: Camera,
+    options?: { renderer?: NativeRenderer; useMrt?: boolean },
+  ): boolean;
+  /** Releases GPU pipelines, shaders, and buffers owned by the batcher. */
+  dispose(): void;
 }
 
 /** Viewport size in framebuffer pixels. */
@@ -195,6 +313,8 @@ export interface PassRecordContext {
   frameTarget?: TextureResource;
   /** Final output target. */
   displayTarget?: TextureResource;
+  /** Primary depth target matching `frameTarget`. */
+  depthTarget?: TextureResource | null;
   /** G-buffer targets when available. */
   gBuffer?: GBufferTargets | null;
   /** Renderer state associated with this frame. */
@@ -805,6 +925,12 @@ export class StorageBuffer {
    * @returns {this}
    */
   setUpdateMode(mode: 'auto' | 'manual'): this;
+  /**
+   * Enables or disables routing dynamic BLAS/TLAS updates onto the Async Compute Queue when an encoder is provided.
+   * @param {boolean} enabled - Whether ensure() defaults to the Async Compute Queue.
+   * @returns {this}
+   */
+  setAsyncBuild(enabled: boolean): this;
   /**
    * Marks one ray-traced object dirty so its BLAS and transform refresh on the next frame.
    * @param {Object3D} object - Scene object to refresh.
@@ -1521,7 +1647,7 @@ export class RenderGraph {
    * @param {RenderGraphPass | RenderPassCallback} pass - Pass used by this call.
    * @returns {string} Returns the textual result produced by the operation.
    */
-  insertPassBefore(reference: string | RenderGraphPass, pass: RenderGraphPass | RenderPassCallback): string;
+  insertPassBefore(reference: BuiltinRenderPassId | string | RenderGraphPass, pass: RenderGraphPass | RenderPassCallback): string;
   /**
    * Removes the identified item from this RenderGraph.
    * @param {string | RenderGraphPass} reference - Reference used by this call.
@@ -1740,12 +1866,24 @@ export interface NativeRendererOptions {
    * ray-tracing pass or meshlet geometry requires RayQuery.
    */
 
-  gBufferMode?: 'auto' | 'rayquery';
+  gBufferMode?: 'auto' | 'rayquery' | 'raster-separate';
   /**
    * Enables Reversed-Z depth (near=1, far=0, clear=0, GREATER_EQUAL). Defaults to `true`.
    */
 
   reversedDepthBuffer?: boolean;
+  /**
+   * Requests a premultiplied transparent swapchain canvas when supported by the host.
+   */
+  alpha?: boolean;
+  /**
+   * Controls how `render()` behaves when encountering an uncompiled NodeMaterial (`'throw'` by default).
+   */
+  missingMaterialPolicy?: MissingMaterialPolicy;
+  /**
+   * Allocates internal frame, display, and depth targets automatically (`true` by default). Set `false` for custom RenderGraph pipelines supplying external targets.
+   */
+  allocateTargets?: boolean;
 }
 /**
  * Three-compatible renderer that records scenes into an explicit native render graph.
@@ -1783,6 +1921,18 @@ export class NativeRenderer {
 
   readonly renderGraph: RenderGraph;
   /**
+   * GPU geometry, texture, and environment resource cache owned by this renderer.
+   */
+  readonly cache: GpuResourceCache;
+  /**
+   * Built-in forward and MRT graphics pipeline registry owned by this renderer.
+   */
+  readonly builtins: BuiltinPipelines;
+  /**
+   * NodeMaterial shader inspection utilities for debugging generated HLSL source.
+   */
+  readonly debug: NativeRendererDebug;
+  /**
    * Top-level and bottom-level acceleration structures owned by the scene.
    */
 
@@ -1806,7 +1956,7 @@ export class NativeRenderer {
    * Selected automatic or explicit RayQuery G-buffer backend.
    */
 
-  gBufferMode: 'auto' | 'rayquery';
+  gBufferMode: 'auto' | 'rayquery' | 'raster-separate';
   /**
    * Whether the renderer uses Reversed-Z depth (default `true`).
    */
@@ -1832,6 +1982,34 @@ export class NativeRenderer {
    */
 
   autoClear: boolean;
+  /**
+   * Three.js-compatible shadow map configuration stub (`enabled` defaults to `false`).
+   */
+  shadowMap: NativeShadowMapState;
+  /**
+   * Policy applied when `render()` encounters an uncompiled NodeMaterial (`'throw'`, `'skip'`, or `'queue'`).
+   */
+  missingMaterialPolicy: MissingMaterialPolicy;
+  /**
+   * Composite blend mode applied during swapchain presentation.
+   */
+  compositeMode: 'replace' | 'alpha' | 'additive' | 'multiply' | number;
+  /**
+   * Target presentation color space (`'srgb'` by default).
+   */
+  outputColorSpace: string;
+  /**
+   * Tone-mapping mode applied by CompositePass when no external post-processing pass owns tone mapping.
+   */
+  toneMapping: string;
+  /**
+   * Logical viewport rectangle in CSS pixels.
+   */
+  viewport: { x: number; y: number; width: number; height: number };
+  /**
+   * Logical scissor rectangle in CSS pixels.
+   */
+  scissor: { x: number; y: number; width: number; height: number };
   /**
    * Three.js XR compatibility stub (`{ enabled: false }`).
    */
@@ -1863,13 +2041,50 @@ export class NativeRenderer {
 
   renderScale: number;
   /**
-   * Returns the y for NativeRenderer.
-   * @param {Scene} [scene] - Root scene graph to render.
-   * @param {Camera | null} [camera] - Optional camera for NodeMaterial compilation.
-   * @param {{ visibleOnly?: boolean; concurrency?: number }} [options] - Pre-compilation options.
+   * Prepares built-in pipelines, scene materials, textures, and render graph passes for native execution.
+   * @param {Scene | null} [scene] - Root scene graph to render.
+   * @param {Camera | { camera?: Camera | null; visibleOnly?: boolean; concurrency?: number; onProgress?: (progress: { completed: number; total: number; material: Material; object: Object3D }) => void; signal?: AbortSignal } | null} [cameraOrOptions] - Optional camera or prepare options.
+   * @param {{ visibleOnly?: boolean; concurrency?: number; onProgress?: (progress: { completed: number; total: number; material: Material; object: Object3D }) => void; signal?: AbortSignal }} [options] - Pre-compilation options.
    * @returns {Promise<boolean>}
    */
-  ready(scene?: Scene, camera?: Camera | null, options?: { visibleOnly?: boolean; concurrency?: number }): Promise<boolean>;
+  ready(
+    scene?: Scene | null,
+    cameraOrOptions?: Camera | {
+      camera?: Camera | null;
+      visibleOnly?: boolean;
+      concurrency?: number;
+      onProgress?: (progress: { completed: number; total: number; material: Material; object: Object3D }) => void;
+      signal?: AbortSignal;
+    } | null,
+    options?: {
+      visibleOnly?: boolean;
+      concurrency?: number;
+      onProgress?: (progress: { completed: number; total: number; material: Material; object: Object3D }) => void;
+      signal?: AbortSignal;
+    },
+  ): Promise<boolean>;
+  /**
+   * Asynchronously compiles all NodeMaterials and HLSLMaterials in a scene with concurrency, progress, and AbortSignal support.
+   * @param {Scene} scene - Scene containing materials to compile.
+   * @param {Camera | null} [camera] - Optional camera for view-dependent nodes.
+   * @param {{ visibleOnly?: boolean; concurrency?: number; onProgress?: (progress: { completed: number; total: number; material: Material; object: Object3D }) => void; signal?: AbortSignal }} [options] - Pre-compilation options.
+   * @returns {Promise<void>}
+   */
+  compileAsync(
+    scene: Scene,
+    camera?: Camera | null,
+    options?: {
+      visibleOnly?: boolean;
+      concurrency?: number;
+      onProgress?: (progress: { completed: number; total: number; material: Material; object: Object3D }) => void;
+      signal?: AbortSignal;
+    },
+  ): Promise<void>;
+  /**
+   * Returns per-frame binary command stream capacity (2 MiB) and the byte count of the last submitted frame.
+   * @returns {{ readonly maxFrameCommandBytes: number; readonly lastSubmittedBytes: number }}
+   */
+  getCommandStreamStats(): { readonly maxFrameCommandBytes: number; readonly lastSubmittedBytes: number };
   /**
    * Computes the D3D12 clip-space view-projection matrix matching the active depth convention.
    * @param {Camera} camera - Camera supplying view and projection matrices.
@@ -1906,9 +2121,37 @@ export class NativeRenderer {
    * @param {Material} material - NodeMaterial to compile.
    * @param {Scene | null} [scene] - Active scene for light nodes.
    * @param {Camera | null} [camera] - Active camera.
+   * @param {CompileMaterialOptions} [options] - Optional custom attachment formats, depth format, and per-RT blend states.
    * @returns {Promise<unknown>}
    */
-  compileMaterial(object: Object3D, material: Material, scene?: Scene | null, camera?: Camera | null): Promise<unknown>;
+  compileMaterial(object: Object3D, material: Material, scene?: Scene | null, camera?: Camera | null, options?: CompileMaterialOptions): Promise<unknown>;
+  /**
+   * Sets the active caller-defined MRTNode used when compiling NodeMaterials.
+   * @param {unknown | null} mrtNode - MRTNode instance, or null to clear.
+   * @returns {this}
+   */
+  setMRT(mrtNode: unknown | null): this;
+  /**
+   * Returns the currently bound caller-defined MRTNode, or null.
+   * @returns {unknown | null}
+   */
+  getMRT(): unknown | null;
+  /**
+   * Atomic object-level draw primitive usable inside custom RenderGraph passes.
+   * @param {BinaryCommandEncoder} encoder - Active render pass command encoder.
+   * @param {Object3D} object - Renderable object to draw.
+   * @param {unknown | null} [frame] - Optional view frame context (defaults to active frame).
+   * @param {boolean} [useMrt] - Whether to bind the 4-RT MRT pipeline variant.
+   * @returns {void}
+   */
+  drawObject(encoder: BinaryCommandEncoder, object: Object3D, frame?: unknown | null, useMrt?: boolean): void;
+  /**
+   * Generates GPU mipmaps for a 2D, 2D-array, or cube texture resource without CPU readback.
+   * @param {TextureResource | Texture} texture - Native texture resource or Three.js Texture with `gpuResource`.
+   * @param {GenerateMipmapsOptions} [options] - Optional mip/layer range and inline encoder override.
+   * @returns {Promise<boolean>}
+   */
+  generateMipmaps(texture: TextureResource | Texture, options?: GenerateMipmapsOptions): Promise<boolean>;
   /**
    * Returns whether the renderer can currently submit a frame.
    * @returns {boolean}
@@ -1923,23 +2166,64 @@ export class NativeRenderer {
    */
   setSize(width: number, height: number, updateStyle?: boolean): this;
   /**
-   * Sets the pixel ratio represented by this NativeRenderer.
+   * Sets the pixel ratio applied to the renderer drawing buffer.
    * @param {number} pixelRatio - Device-pixel ratio applied to the render target.
+   * @param {boolean} [resize] - Whether internal targets are reallocated immediately.
    * @returns {this} Returns this instance for method chaining.
    */
-  setPixelRatio(pixelRatio: number): this;
+  setPixelRatio(pixelRatio: number, resize?: boolean): this;
   /**
-   * Sets the render scale represented by this NativeRenderer.
+   * Returns the current device-pixel ratio applied to the drawing buffer.
+   * @returns {number}
+   */
+  getPixelRatio(): number;
+  /**
+   * Copies the logical viewport rectangle `(x, y, width, height)` into `target`.
+   * @param {Vector4} target - Vector4 receiving the viewport rectangle.
+   * @returns {Vector4}
+   */
+  getViewport(target: Vector4): Vector4;
+  /**
+   * Copies the physical drawing buffer dimensions `(width, height)` into `target`.
+   * @param {Vector2} target - Vector2 receiving the drawing buffer dimensions.
+   * @returns {Vector2}
+   */
+  getDrawingBufferSize(target: Vector2): Vector2;
+  /**
+   * Clears the active render target (or main frame/depth targets) with the configured clear state.
+   * @param {boolean} [color] - Whether to clear the color attachment.
+   * @param {boolean} [depth] - Whether to clear the depth attachment.
+   * @param {boolean} [stencil] - Whether to clear the stencil attachment.
+   * @returns {void}
+   */
+  clear(color?: boolean, depth?: boolean, stencil?: boolean): void;
+  /**
+   * Clears only the color attachment of the active render target.
+   * @returns {void}
+   */
+  clearColor(): void;
+  /**
+   * Clears only the depth attachment of the active render target.
+   * @returns {void}
+   */
+  clearDepth(): void;
+  /**
+   * Clears only the stencil attachment of the active render target.
+   * @returns {void}
+   */
+  clearStencil(): void;
+  /**
+   * Sets the render scale applied to internal render dimensions.
    * @param {number} scale - Scale factors applied on each axis.
    * @returns {this} Returns this NativeRenderer for method chaining.
    */
   setRenderScale(scale: number): this;
   /**
-   * Sets the shading rate represented by this NativeRenderer.
-   * @param {{ image: TextureResource; baseRate?: string; combiner?: string | number }} options - Native tuning and limit overrides applied to the call.
+   * Sets the variable-rate shading image and combiner mode.
+   * @param {{ image?: TextureResource; texture?: TextureResource; baseRate?: string; combiner?: string | number }} options - Native tuning and limit overrides applied to the call.
    * @returns {this} Returns this instance for method chaining.
    */
-  setShadingRate(options: { image: TextureResource; baseRate?: string; combiner?: string | number }): this;
+  setShadingRate(options: { image?: TextureResource; texture?: TextureResource; baseRate?: string; combiner?: string | number }): this;
   /**
    * Releases or resets resources owned by this type.
    * @returns {this} Returns this instance for method chaining.
@@ -1975,9 +2259,10 @@ export class NativeRenderer {
    * @param {Scene} scene - Root scene graph to render.
    * @param {Camera} camera - Camera supplying view and projection state.
    * @param {number} [deltaSeconds] - Elapsed time in seconds.
+   * @param {NativeRenderSubmissionOptions} [options] - Submission controls such as deferred queue pumping.
    * @returns {boolean} Returns true when the native operation accepts the request.
    */
-  render(scene: Scene, camera: Camera, deltaSeconds?: number): boolean;
+  render(scene: Scene, camera: Camera, deltaSeconds?: number, options?: NativeRenderSubmissionOptions): boolean;
   /**
    * Returns the record target represented by this NativeRenderer.
    * @returns {TextureResource | null} Returns the TextureResource value, or null when unavailable.
@@ -1989,9 +2274,11 @@ export class NativeRenderer {
    */
   inspectRenderGraph(): RenderGraphDiagnosticSnapshot;
   /**
-   * Sets the jitter represented by this NativeRenderer.
-   * @param {number} [x] - X component of the value represented by this operation.
-   * @param {number} [y] - Y component of the value represented by this operation.
+   * Sets sub-pixel projection jitter in physical pixels (`+x` right, `+y` down; opposite in sign to `camera.setViewOffset`).
+   * Applied to built-in materials, NodeMaterials (unless `material.receiveJitter === false`), G-buffer, and frame generation.
+   * Built-in G-buffer motion vectors use RG16F `prevUv - currUv` in top-left UV space (`+y` down).
+   * @param {number} [x] - Horizontal jitter offset in pixels (`+x` shifts rendered content right).
+   * @param {number} [y] - Vertical jitter offset in pixels (`+y` shifts rendered content down).
    * @returns {this} Returns this instance for method chaining.
    */
   setJitter(x?: number, y?: number): this;
@@ -2442,6 +2729,12 @@ export class AccelerationStructureManager {
    */
   setUpdateMode(mode: 'auto' | 'manual'): this;
   /**
+   * Enables or disables routing dynamic BLAS/TLAS updates onto the Async Compute Queue when an encoder is provided.
+   * @param {boolean} enabled - Whether ensure() defaults to the Async Compute Queue.
+   * @returns {this}
+   */
+  setAsyncBuild(enabled: boolean): this;
+  /**
    * Marks one ray-traced object dirty so its BLAS and transform refresh on the next frame.
    * @param {Object3D} object - Scene object to refresh.
    * @returns {this}
@@ -2456,10 +2749,10 @@ export class AccelerationStructureManager {
   /**
    * Creates the required resource when it is not already present.
    * @param {Scene} scene - Root scene graph to render.
-   * @param {BinaryCommandEncoder | { encoder?: BinaryCommandEncoder }} [options] - Native tuning and limit overrides applied to the call.
+   * @param {BinaryCommandEncoder | { encoder?: BinaryCommandEncoder; queue?: 'direct' | 'compute' }} [options] - Native tuning and limit overrides applied to the call.
    * @returns {AccelerationSceneRecord | null} Returns the AccelerationSceneRecord value, or null when unavailable.
    */
-  ensure(scene: Scene, options?: BinaryCommandEncoder | { encoder?: BinaryCommandEncoder }): AccelerationSceneRecord | null;
+  ensure(scene: Scene, options?: BinaryCommandEncoder | { encoder?: BinaryCommandEncoder; queue?: 'direct' | 'compute' }): AccelerationSceneRecord | null;
   /**
    * Returns the instance for AccelerationStructureManager.
    * @param {Scene} scene - Root scene graph to render.
@@ -2813,3 +3106,81 @@ export class GpuRaycaster {
    */
   dispose(): void;
 }
+
+/** Configuration options accepted by EmissiveLightTable. */
+export interface EmissiveLightTableOptions {
+  /** Maximum number of world-space emissive triangles stored in the alias table. */
+  maxTriangles?: number;
+  /** Minimum triangle surface area included in the table. */
+  minTriangleArea?: number;
+}
+
+/** Snapshot returned after synchronizing an EmissiveLightTable with a scene. */
+export interface EmissiveLightTableSnapshot {
+  /** Backing GPU structured buffer containing header + triangle records, or null when empty. */
+  buffer: BufferResource | null;
+  /** Bindless SRV descriptor index of the self-describing alias table (0 when empty). */
+  srvIndex: number;
+  /** Number of active emissive triangles in the table. */
+  triangleCount: number;
+  /** Sum of radiant flux across all emissive triangles. */
+  totalFlux: number;
+  /** FNV-1a scene signature of the uploaded table. */
+  signature: number;
+}
+
+/**
+ * Builds a Vose/Walker alias table over positive weights in O(N) time.
+ * @param {ArrayLike<number>} weights - Positive per-entry weights.
+ * @returns {{ prob: Float32Array; alias: Uint32Array; totalWeight: number }} Alias probability, redirect indices, and total weight.
+ */
+export declare function buildWalkerAliasTable(weights: ArrayLike<number>): {
+  prob: Float32Array;
+  alias: Uint32Array;
+  totalWeight: number;
+};
+
+/**
+ * Atomic GPU-resident Walker alias table of world-space emissive triangles for O(1) NEE light sampling.
+ */
+export declare class EmissiveLightTable {
+  /** Owning native GPU device. */
+  readonly device: NativeGpuDevice;
+  /** Maximum triangles tracked by this table. */
+  maxTriangles: number;
+  /** Minimum triangle area threshold. */
+  minTriangleArea: number;
+  /** Backing GPU structured buffer, or null when empty. */
+  buffer: BufferResource | null;
+  /** Bindless SRV descriptor index (0 when empty). */
+  srvIndex: number;
+  /** Number of active emissive triangles. */
+  triangleCount: number;
+  /** Sum of radiant flux across all emissive triangles. */
+  totalFlux: number;
+  /** Last uploaded scene signature. */
+  signature: number;
+  /**
+   * Creates an emissive triangle alias table.
+   * @param {NativeGpuDevice} device - Native GPU device.
+   * @param {EmissiveLightTableOptions} [options] - Triangle cap and area threshold options.
+   */
+  constructor(device: NativeGpuDevice, options?: EmissiveLightTableOptions);
+  /**
+   * Scans visible emissive meshes in a scene, builds a flux-weighted Walker alias table,
+   * and uploads it when geometry, transforms, or emissive parameters change.
+   * @param {Scene | Object3D} scene - Scene hierarchy to scan.
+   * @returns {EmissiveLightTableSnapshot}
+   */
+  sync(scene: Scene | Object3D): EmissiveLightTableSnapshot;
+  /**
+   * Destroys the GPU buffer backing the emissive alias table.
+   */
+  dispose(): void;
+}
+
+/**
+ * Shared HLSL SM 6.6 light-sampling library exposing scalar proxy BSDF weights,
+ * Streaming RIS, Walker alias sampling, Power-Heuristic MIS, and WorldLightGrid queries.
+ */
+export declare const RT_LIGHT_SAMPLING_HLSL: string;

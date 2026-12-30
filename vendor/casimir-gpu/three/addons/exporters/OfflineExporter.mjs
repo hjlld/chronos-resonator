@@ -25,21 +25,24 @@ export class OfflineExporter {
 		*/
 	constructor( renderer, scene, camera, options = {} ) {
 
-		if ( ! renderer || typeof renderer.render !== 'function' ) {
+		this.renderFrame = typeof options.renderFrame === 'function' ? options.renderFrame : null;
+		this.recordTargetOption = options.recordTarget ?? null;
+		this.hdrTransfer = options.hdrTransfer === 'pq' ? 'pq' : ( options.hdrTransfer === 'sdr' ? 'sdr' : undefined );
+		if ( ! this.renderFrame && ( ! renderer || typeof renderer.render !== 'function' ) ) {
 
 			throw new TypeError( 'OfflineExporter requires a renderer' );
 
 		}
 
-		if ( ! scene || ! camera ) {
+		if ( ! this.renderFrame && ( ! scene || ! camera ) ) {
 
 			throw new TypeError( 'OfflineExporter requires a scene and camera' );
 
 		}
 
-		this.renderer = renderer;
-		this.scene = scene;
-		this.camera = camera;
+		this.renderer = renderer || null;
+		this.scene = scene || null;
+		this.camera = camera || null;
 		this.width = positiveInteger( options.width, 1920, 'width' );
 		this.height = positiveInteger( options.height, 1080, 'height' );
 		if ( ( this.width & 1 ) || ( this.height & 1 ) ) {
@@ -63,8 +66,8 @@ export class OfflineExporter {
 		this.audioTrackCount = 0;
 		this.physicsWorld = options.physicsWorld ?? null;
 		this.onStep = typeof options.onStep === 'function' ? options.onStep : null;
-		this._gpu = options.gpu ?? options.device ?? renderer.device ??
-		requestNativeDevice( { canvas: renderer.domElement } );
+		this._gpu = options.gpu ?? options.device ?? renderer?.device ??
+		requestNativeDevice( { canvas: renderer?.domElement } );
 		this._ui = new OfflineExportUi( {
 			title: options.overlayTitle,
 			showOverlay: options.showProgressOverlay,
@@ -93,7 +96,7 @@ export class OfflineExporter {
 		*/
 	get isNative() {
 
-		return this.renderer?.isNative === true && this._gpu?.isNative === true;
+		return ( this.renderFrame ? true : this.renderer?.isNative === true ) && this._gpu?.isNative === true;
 
 	}
 
@@ -145,6 +148,7 @@ export class OfflineExporter {
 
 	_captureState() {
 
+		if ( ! this.renderer ) { this._savedState = null; return; }
 		this._savedState = {
 			width: this.renderer.width,
 			height: this.renderer.height,
@@ -160,8 +164,9 @@ export class OfflineExporter {
 
 	_configureState() {
 
+		if ( ! this.renderer ) return;
 		this.renderer.setPixelRatio?.( 1, false );
-		this.renderer.setSize( this.width, this.height, false );
+		this.renderer.setSize?.( this.width, this.height, false );
 		ensureRecordResolution( this.renderer );
 		if ( this.camera && 'aspect' in this.camera ) {
 
@@ -169,16 +174,16 @@ export class OfflineExporter {
 
 		}
 
-		this.camera.updateProjectionMatrix?.();
+		this.camera?.updateProjectionMatrix?.();
 
 	}
 
 	_restoreState() {
 
 		const saved = this._savedState;
-		if ( ! saved ) return;
+		if ( ! saved || ! this.renderer ) return;
 		this.renderer.setPixelRatio?.( saved.pixelRatio, false );
-		this.renderer.setSize( saved.width, saved.height, false );
+		this.renderer.setSize?.( saved.width, saved.height, false );
 		if ( typeof this.renderer.setRenderScale === 'function' &&
 			Number( this.renderer.renderScale ) !== saved.renderScale ) {
 
@@ -192,8 +197,8 @@ export class OfflineExporter {
 
 		}
 
-		this.camera.updateProjectionMatrix?.();
-		const elements = this.camera.projectionMatrix?.elements;
+		this.camera?.updateProjectionMatrix?.();
+		const elements = this.camera?.projectionMatrix?.elements;
 		if ( saved.projection && elements &&
 			saved.projection.length === elements.length ) {
 
@@ -243,12 +248,33 @@ export class OfflineExporter {
 		return framesExecuted( this._gpu );
 
 	}
+	_resolveRecordTarget() {
+
+		if ( typeof this.recordTargetOption === 'function' ) return this.recordTargetOption();
+		if ( this.recordTargetOption ) return this.recordTargetOption;
+		return this.renderer?.getRecordTarget?.() ?? null;
+
+	}
 	_pumpHardwareFrame() {
 
-		if ( ! this._disposed ) this.renderer.render( this.scene, this.camera, 0 );
+		if ( ! this._disposed ) {
+
+			if ( this.renderFrame ) this.renderFrame( { frameIndex: this.frameIndex, timeSec: this.timeSec, dt: 0, isWarmup: true } );
+			else this.renderer?.render?.( this.scene, this.camera, 0 );
+
+		}
 
 	}
 	_renderExportFrame( deltaSeconds = 0 ) {
+
+		if ( this.renderFrame ) {
+
+			return this.renderFrame( {
+				frameIndex: this.frameIndex, timeSec: this.timeSec, dt: deltaSeconds,
+				isWarmup: ! this._started,
+			} );
+
+		}
 
 		return this.renderer.render( this.scene, this.camera, deltaSeconds );
 
@@ -269,14 +295,14 @@ export class OfflineExporter {
 
 			this._captureState();
 			this._configureState();
-			if ( typeof this.renderer.ready === 'function' ) {
+			if ( typeof this.renderer?.ready === 'function' ) {
 
 				await this.renderer.ready( this.scene );
 
 			}
 
 			if ( this._cancelled ) return this;
-			const target = this.renderer.getRecordTarget?.();
+			const target = this._resolveRecordTarget();
 			if ( ! target?.handle ) {
 
 				throw new Error( 'Renderer getRecordTarget() did not return a GPU texture' );
@@ -286,7 +312,8 @@ export class OfflineExporter {
 			const errorBeforeCreate = gpuErrorSequence( this._gpu );
 			this._recorder = this._gpu.createHardwareRecorder( {
 				width: this.width, height: this.height, fps: this.fps,
-				codec: this.codec, hdr10Bit: this.codec === 'hevc-10bit',
+				codec: this.codec, hdr10Bit: this.codec === 'hevc-10bit' || this.codec === 'av1-10',
+				...( this.hdrTransfer ? { hdrTransfer: this.hdrTransfer } : {} ),
 				bitrateMbps: this.bitrateMbps, fileName: this.fileName,
 			} );
 			if ( ! this._recorder?.handle ) {
@@ -399,11 +426,11 @@ export class OfflineExporter {
 		this.timeSec = this.frameIndex / this.fps;
 		this.onStep?.( { frameIndex: this.frameIndex, timeSec: this.timeSec,
 			dt: fixedDt, isWarmup: false } );
-		this.renderer.setSimulationTime?.( this.timeSec );
+		this.renderer?.setSimulationTime?.( this.timeSec );
 		this.physicsWorld?.step( fixedDt );
 		this.physicsWorld?.syncTransforms?.();
 		this._renderExportFrame( fixedDt );
-		const target = this.renderer.getRecordTarget?.();
+		const target = this._resolveRecordTarget();
 		if ( ! target?.handle ) throw new Error( 'Renderer record target is unavailable' );
 		if ( ! this._gpu.recordTexture( this._recorder, target, this.frameIndex ) ) {
 

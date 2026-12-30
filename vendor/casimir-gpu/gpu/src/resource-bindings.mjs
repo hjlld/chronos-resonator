@@ -59,7 +59,22 @@ export function installResourceBindings( device, context ) {
 		writeBuffer( buffer, offsetBytes, data ) {
 
 			if ( ! context.raw ) return false;
-			return !! context.raw.writeBuffer( unwrap( buffer ), offsetBytes || 0, data );
+			const offset = Number( offsetBytes || 0 );
+			const byteLength = data instanceof ArrayBuffer ? data.byteLength : Number( data?.byteLength ?? 0 );
+			if ( ! Number.isFinite( offset ) || offset < 0 || ( offset % 4 ) !== 0 || ( byteLength % 4 ) !== 0 ) {
+
+				throw new RangeError( `writeBuffer requires 4-byte aligned offset (${offset}) and byteLength (${byteLength})` );
+
+			}
+
+			const targetSize = Number( buffer?.sizeBytes ?? 0 );
+			if ( targetSize > 0 && offset + byteLength > targetSize ) {
+
+				throw new RangeError( `writeBuffer range [${offset}, ${offset + byteLength}) exceeds buffer size (${targetSize})` );
+
+			}
+
+			return !! context.raw.writeBuffer( unwrap( buffer ), offset, data );
 
 		},
 
@@ -312,11 +327,13 @@ export function installResourceBindings( device, context ) {
 			* @instance
 			* @returns {TextureResource} Created or resolved instance.
 			*/
-		transcodeAndUploadCompressedTexture( data ) {
+		transcodeAndUploadCompressedTexture( data, options = undefined ) {
 
 			const h = context.raw &&
 			typeof context.raw.transcodeAndUploadCompressedTexture === 'function'
-				? context.raw.transcodeAndUploadCompressedTexture( data )
+				? ( options !== undefined
+					? context.raw.transcodeAndUploadCompressedTexture( data, options )
+					: context.raw.transcodeAndUploadCompressedTexture( data ) )
 				: 0;
 			return makeResource( context.raw, 'texture', h );
 

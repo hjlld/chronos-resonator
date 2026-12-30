@@ -15,6 +15,11 @@ const DRAW_ITEM_BYTES = DRAW_ITEM_FLOATS * 4;
  */
 export class GpuSceneBatcher {
 
+	/**
+	 * Creates a GPU-driven indirect mesh batcher bound to a native device.
+	 * @param {import('@casimir-gpu/gpu').NativeGpuDevice} device - Native GPU device.
+	 * @param {Record<string, unknown>} [options] - Optional rasterizer cull mode override.
+	 */
 	constructor( device, options = {} ) {
 
 		this.device = device;
@@ -40,6 +45,11 @@ export class GpuSceneBatcher {
 
 	}
 
+	/**
+	 * Compiles the compute frustum-cull and indirect graphics pipelines.
+	 * @param {Record<string, unknown>} [options] - Optional `includeMrt` flag and owning renderer.
+	 * @returns {Promise<this>} This batcher.
+	 */
 	async compile( options = {} ) {
 
 		if ( this.compiled ) return this;
@@ -89,6 +99,12 @@ export class GpuSceneBatcher {
 
 	}
 
+	/**
+	 * Packs meshes into GPU vertex, index, draw-table, and indirect-argument buffers.
+	 * @param {readonly import('@casimir-gpu/three').Object3D[]} meshes - Meshes to pack into the indirect batch.
+	 * @param {import('@casimir-gpu/three').NativeRenderer} renderer - Renderer used to resolve bindless texture indices.
+	 * @returns {number} Number of valid packed draws.
+	 */
 	build( meshes, renderer ) {
 
 		this._disposeGeometry();
@@ -234,6 +250,12 @@ export class GpuSceneBatcher {
 
 	}
 
+	/**
+	 * Uploads modified world transforms, previous transforms, and visibility flags to the draw table buffer.
+	 * @param {import('@casimir-gpu/three').NativeRenderer} renderer - Active native renderer.
+	 * @param {boolean} [dynamicOnly=false] - Whether to update only changed entries.
+	 * @returns {void}
+	 */
 	syncTransforms( renderer, dynamicOnly = false ) {
 
 		if ( ! this.drawCount || ! this._drawTableData ) return;
@@ -284,6 +306,12 @@ export class GpuSceneBatcher {
 
 	}
 
+	/**
+	 * Records compute frustum culling and barriers into the indirect argument and count buffers.
+	 * @param {import('@casimir-gpu/gpu').BinaryCommandEncoder} encoder - Active command encoder.
+	 * @param {readonly import('@casimir-gpu/three').Plane[]} frustumPlanes - Six world-space camera frustum planes.
+	 * @returns {void}
+	 */
 	recordCull( encoder, frustumPlanes ) {
 
 		if ( ! this.compiled || ! this.drawCount ) return;
@@ -324,6 +352,13 @@ export class GpuSceneBatcher {
 
 	}
 
+	/**
+	 * Records the single ExecuteIndirectDrawIndexed command for all culled visible draws.
+	 * @param {import('@casimir-gpu/gpu').BinaryCommandEncoder} encoder - Active render-pass command encoder.
+	 * @param {Record<string, unknown>} frame - Current frame matrices, lighting, and environment metadata.
+	 * @param {Record<string, unknown>} [options] - Optional `mrt` selection flag.
+	 * @returns {void}
+	 */
 	recordDraw( encoder, frame, options = {} ) {
 
 		if ( ! this.compiled || ! this.drawCount ) return;
@@ -372,6 +407,10 @@ export class GpuSceneBatcher {
 
 	}
 
+	/**
+	 * Releases GPU buffers, shaders, and pipelines owned by this batcher.
+	 * @returns {void}
+	 */
 	dispose() {
 
 		this._disposeGeometry();

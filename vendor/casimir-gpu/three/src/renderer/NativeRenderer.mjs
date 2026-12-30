@@ -17,7 +17,7 @@ import { RasterGBufferPipeline, isRasterGBufferObject } from '../gbuffer/RasterG
 import { inspectRenderGraph as buildRenderGraphInspection } from './RenderGraphInspector.mjs';
 import { NodeMaterialRuntime } from './NodeMaterialRuntime.mjs';
 import { renderFrame } from '../internal/renderer/NativeRendererFrame.mjs';
-import { allocateRendererTargets, disposeRenderer, prepareRenderer } from '../internal/renderer/NativeRendererLifecycle.mjs';
+import { allocateRendererTargets, clearRendererTargets, compileSceneMaterials, disposeRenderer, prepareRenderer } from '../internal/renderer/NativeRendererLifecycle.mjs';
 import { createLights } from '../internal/renderer/NativeRendererLights.mjs';
 import { depthClearOf, depthCompareOf, remapProjectionToD3D12 } from '../internal/renderer/DepthConvention.mjs';
 import { Matrix4 } from '../math.mjs';
@@ -49,10 +49,15 @@ export class NativeRenderer {
 		this.reversedDepthBuffer = options.reversedDepthBuffer !== false;
 		this.coordinateSystem = 2001;
 		this.autoClear = true;
+		this.allocateTargets = options.allocateTargets !== false;
+		this.shadowMap = { enabled: false, type: 1 };
+		this.missingMaterialPolicy = options.missingMaterialPolicy ?? 'throw';
+		this._lastSubmittedCommandBytes = 0;
 		this.xr = { enabled: false };
 		this._activeRenderTarget = null;
 		this._activeCubeFace = 0;
 		this._activeMipmapLevel = 0;
+		this._mrtNode = null;
 		this._toneMappingActive = false;
 		this.viewport = { x: 0, y: 0, width: this.width, height: this.height };
 		this.scissor = { x: 0, y: 0, width: this.width, height: this.height };
@@ -114,6 +119,82 @@ export class NativeRenderer {
 
 		} } );
 		this.setSize( this.width, this.height, false );
+
+	}
+	/**
+     * Returns the current device-pixel ratio.
+     * @returns {number} Active device-pixel ratio.
+     */
+	getPixelRatio() {
+
+		return this.pixelRatio;
+
+	}
+	/**
+     * Writes the logical viewport rectangle `(x, y, width, height)` in CSS pixels into `target`.
+     * @param {import('@casimir-gpu/three').Vector4} target - Vector4-like output object.
+     * @returns {import('@casimir-gpu/three').Vector4} Populated target object.
+     */
+	getViewport( target ) {
+
+		const dpr = Math.max( this.pixelRatio || 1, 0.01 ), v = this.viewport;
+		const x = v.x / dpr, y = v.y / dpr, w = v.width / dpr, h = v.height / dpr;
+		if ( typeof target?.set === 'function' ) return target.set( x, y, w, h );
+		if ( target ) return Object.assign( target, { x, y, z: w, w: h } );
+		return { x, y, z: w, w: h };
+
+	}
+	/**
+     * Writes the physical drawing buffer dimensions `(width, height)` into `target`.
+     * @param {import('@casimir-gpu/three').Vector2} target - Vector2-like output object.
+     * @returns {import('@casimir-gpu/three').Vector2} Populated target object.
+     */
+	getDrawingBufferSize( target ) {
+
+		const w = this.renderWidth || Math.max( 1, Math.round( this.width * this.pixelRatio * this.renderScale ) );
+		const h = this.renderHeight || Math.max( 1, Math.round( this.height * this.pixelRatio * this.renderScale ) );
+		if ( typeof target?.set === 'function' ) return target.set( w, h );
+		if ( target ) return Object.assign( target, { x: w, y: h } );
+		return { x: w, y: h };
+
+	}
+	/**
+     * Clears the active render target (or main frame/depth targets) with the current clear color and depth clear value.
+     * @param {boolean} [color=true] - Whether to clear the color attachment.
+     * @param {boolean} [depth=true] - Whether to clear the depth attachment.
+     * @param {boolean} [stencil=true] - Whether to clear the stencil attachment.
+     * @returns {void}
+     */
+	clear( color = true, depth = true, stencil = true ) {
+
+		clearRendererTargets( this, color, depth, stencil );
+
+	}
+	/**
+     * Clears only the color attachment of the active target.
+     * @returns {void}
+     */
+	clearColor() {
+
+		clearRendererTargets( this, true, false, false );
+
+	}
+	/**
+     * Clears only the depth attachment of the active target.
+     * @returns {void}
+     */
+	clearDepth() {
+
+		clearRendererTargets( this, false, true, false );
+
+	}
+	/**
+     * Clears only the stencil attachment of the active target.
+     * @returns {void}
+     */
+	clearStencil() {
+
+		clearRendererTargets( this, false, false, true );
 
 	}
 	/**
@@ -426,11 +507,34 @@ export class NativeRenderer {
 	/**
 		* Compiles built-in pipelines and prepares materials, passes, and G-buffer backends.
 		* @param {import('@casimir-gpu/three').Scene|null} [scene=null] - Scene to prepare.
+		* @param {import('@casimir-gpu/three').Camera|Record<string, unknown>|null} [cameraOrOptions=null] - Active camera or prepare options.
+		* @param {Record<string, unknown>} [options] - Optional concurrency, visibleOnly, onProgress, and signal controls.
 		* @returns {Promise<boolean>} Whether the native renderer is ready.
 		*/
-	async ready( scene = null ) {
+	async ready( scene = null, cameraOrOptions = null, options = {} ) {
 
-		return prepareRenderer( this, scene );
+		return prepareRenderer( this, scene, cameraOrOptions, options );
+
+	}
+	/**
+		* Asynchronously compiles all NodeMaterials and HLSLMaterials in a scene without resetting renderer state.
+		* @param {import('@casimir-gpu/three').Scene} scene - Scene whose materials should be compiled.
+		* @param {import('@casimir-gpu/three').Camera|null} [camera=null] - Active camera for view-dependent nodes.
+		* @param {Record<string, unknown>} [options] - Optional concurrency, visibleOnly, onProgress, and signal controls.
+		* @returns {Promise<void>}
+		*/
+	async compileAsync( scene, camera = null, options = {} ) {
+
+		return compileSceneMaterials( this, scene, camera, options );
+
+	}
+	/**
+		* Returns per-frame binary command stream capacity and last submitted byte count.
+		* @returns {{ maxFrameCommandBytes: number; lastSubmittedBytes: number }} Command stream budget stats.
+		*/
+	getCommandStreamStats() {
+
+		return { maxFrameCommandBytes: 2 * 1024 * 1024, lastSubmittedBytes: this._lastSubmittedCommandBytes };
 
 	}
 	/**
@@ -439,13 +543,65 @@ export class NativeRenderer {
 		* @param {import('@casimir-gpu/three').Material} material - NodeMaterial to compile.
 		* @param {import('@casimir-gpu/three').Scene|null} [scene=null] - Active scene for light nodes.
 		* @param {import('@casimir-gpu/three').Camera|null} [camera=null] - Active camera.
+		* @param {Record<string, unknown>} [options] - Optional custom attachment formats, depth format, and per-RT blendStates.
 		* @returns {Promise<unknown>} Compiled NodeMaterial runtime record.
 		*/
-	async compileMaterial( object, material, scene = null, camera = null ) {
+	async compileMaterial( object, material, scene = null, camera = null, options = {} ) {
 
 		if ( this._disposed ) throw new Error( 'NativeRenderer is disposed' );
 		if ( ! material?.isNodeMaterial ) return null;
-		return this.nodeMaterials.compile( object, material, scene, camera );
+		return this.nodeMaterials.compile( object, material, scene, camera, options );
+
+	}
+	/**
+		* Sets the active caller-defined MRTNode applied when compiling NodeMaterials.
+		* @param {Record<string, unknown> | null} mrtNode - MRTNode or null to clear.
+		* @returns {this} This renderer.
+		*/
+	setMRT( mrtNode ) {
+
+		this._mrtNode = mrtNode ?? null;
+		return this;
+
+	}
+	/**
+		* Returns the currently bound caller-defined MRTNode, or null.
+		* @returns {Record<string, unknown> | null} Active MRTNode.
+		*/
+	getMRT() {
+
+		return this._mrtNode;
+
+	}
+	/**
+		* Atomic object-level draw primitive for custom RenderGraph passes.
+		* @param {import('@casimir-gpu/gpu').BinaryCommandEncoder} encoder - Active render pass encoder.
+		* @param {import('@casimir-gpu/three').Object3D} object - Renderable object to draw.
+		* @param {Record<string, unknown> | null} [frame=null] - Optional view frame context (defaults to active frame).
+		* @param {boolean} [useMrt=false] - Whether to select the 4-RT MRT pipeline variant.
+		* @returns {void}
+		*/
+	drawObject( encoder, object, frame = null, useMrt = false ) {
+
+		const activeFrame = frame || this._currentFrame;
+		if ( ! activeFrame || ! encoder || ! object ) return;
+		drawObject( this, encoder, object, activeFrame, useMrt );
+
+	}
+	/**
+		* Generates GPU mipmaps for a 2D, 2D-array, or cube texture resource without CPU readback.
+		* @param {import('@casimir-gpu/gpu').TextureResource | import('@casimir-gpu/three').Texture} texture - Native TextureResource or Three.js Texture with `gpuResource`.
+		* @param {Record<string, unknown>} [options] - Optional mip/layer range and encoder override.
+		* @returns {Promise<boolean>} Whether mipmap generation was dispatched.
+		*/
+	async generateMipmaps( texture, options = {} ) {
+
+		const resource = texture?.gpuResource || texture;
+		const gpuMips = this.cache?.textures?.gpuMips;
+		if ( ! gpuMips || ! resource?.handle ) return false;
+		const format = options.format || resource.format || 'rgba16float';
+		if ( ! gpuMips.isPrepared( format ) ) await gpuMips.prepare( [ format ] );
+		return gpuMips.generate( resource, format, resource.width || texture?.width || 1, resource.height || texture?.height || 1, options );
 
 	}	_materials( scene ) {
 

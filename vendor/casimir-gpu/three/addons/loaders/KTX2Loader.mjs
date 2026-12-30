@@ -122,10 +122,11 @@ export class KTX2Loader {
 	/**
 		* Validates, transcodes, uploads, and wraps a KTX2 buffer.
 		* @param {ArrayBuffer|ArrayBufferView} bufferOrView - Encoded KTX2 bytes.
+		* @param {Record<string, unknown>} [options] - Optional explicit target block format and sRGB transfer override.
 		* @returns {ReturnType<import('@casimir-gpu/three/addons/loaders/KTX2Loader').KTX2Loader["transcodeBufferAsync"]>} CompressedTexture with native GPU resource.
 		* @throws {Error} When the device, input, transcode, or upload fails.
 		*/
-	async transcodeBufferAsync( bufferOrView ) {
+	async transcodeBufferAsync( bufferOrView, options = {} ) {
 
 		if ( ! this.device?.isNative ||
 			typeof this.device.transcodeAndUploadCompressedTexture !== 'function' ) {
@@ -136,7 +137,16 @@ export class KTX2Loader {
 
 		const bytes = asBytes( bufferOrView );
 		validateKtx2( bytes );
-		const resource = this.device.transcodeAndUploadCompressedTexture( bytes );
+		const merged = {
+			...( this.options.format ? { format: this.options.format } : {} ),
+			...( this.options.srgb !== undefined ? { srgb: this.options.srgb } : {} ),
+			...( this.options.colorSpace ? { colorSpace: this.options.colorSpace } : {} ),
+			...( options || {} ),
+		};
+		const hasOptions = Object.keys( merged ).length > 0;
+		const resource = hasOptions
+			? this.device.transcodeAndUploadCompressedTexture( bytes, merged )
+			: this.device.transcodeAndUploadCompressedTexture( bytes );
 		if ( ! resource?.handle ) throw new Error( 'Native GPU rejected the KTX2 transcode request' );
 		let state = null;
 		for ( let attempt = 0; attempt < this.maxAttempts; attempt ++ ) {

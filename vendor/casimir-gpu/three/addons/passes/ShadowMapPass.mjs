@@ -419,3 +419,43 @@ export class ShadowMapPass {
 	}
 
 }
+
+/**
+ * Atomic SM 6.6 HLSL helper for sampling the CSM Texture2DArray and params buffer
+ * published to `context.renderState.shadowMap` using unified `space4` comparison samplers.
+ * @type {string}
+ */
+export const SHADOW_MAP_CSM_HLSL = `
+SamplerComparisonState CasimirCsmCmpGreater : register( s7, space4 );
+SamplerComparisonState CasimirCsmCmpLessEqual : register( s4, space4 );
+
+float CasimirSampleShadowMapCSM( uint shadowSrv, uint paramsSrv, float3 worldPos, float3 worldNormal, float viewDepth, bool reversedZ ) {
+	if ( shadowSrv == 0u || paramsSrv == 0u ) return 1.0f;
+	ByteAddressBuffer params = ResourceDescriptorHeap[ NonUniformResourceIndex( paramsSrv ) ];
+	uint cascades = asuint( asfloat( params.Load( 68u * 4u ) ) );
+	float cascadeCountF = asfloat( params.Load( 68u * 4u ) );
+	uint count = min( 4u, max( 1u, uint( cascadeCountF ) ) );
+	float bias = asfloat( params.Load( 70u * 4u ) );
+	float normalBias = asfloat( params.Load( 71u * 4u ) );
+	float4 splits = asfloat( params.Load4( 64u * 4u ) );
+	uint c = count - 1u;
+	if ( viewDepth <= splits.x ) c = 0u;
+	else if ( count > 1u && viewDepth <= splits.y ) c = 1u;
+	else if ( count > 2u && viewDepth <= splits.z ) c = 2u;
+	uint matOff = c * 64u;
+	float4 c0 = asfloat( params.Load4( matOff + 0u ) );
+	float4 c1 = asfloat( params.Load4( matOff + 16u ) );
+	float4 c2 = asfloat( params.Load4( matOff + 32u ) );
+	float4 c3 = asfloat( params.Load4( matOff + 48u ) );
+	float3 p = worldPos + worldNormal * normalBias;
+	float4 clip = c0 * p.x + c1 * p.y + c2 * p.z + c3;
+	float3 ndc = clip.xyz / max( abs( clip.w ), 1e-6f );
+	float2 uv = float2( ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f );
+	if ( any( uv < 0.0f ) || any( uv > 1.0f ) || ndc.z < 0.0f || ndc.z > 1.0f ) return 1.0f;
+	Texture2DArray<float> shadowMap = ResourceDescriptorHeap[ NonUniformResourceIndex( shadowSrv ) ];
+	float cmpZ = reversedZ ? saturate( ndc.z + bias ) : saturate( ndc.z - bias );
+	return reversedZ
+		? shadowMap.SampleCmpLevelZero( CasimirCsmCmpGreater, float3( uv, float( c ) ), cmpZ )
+		: shadowMap.SampleCmpLevelZero( CasimirCsmCmpLessEqual, float3( uv, float( c ) ), cmpZ );
+}
+`;

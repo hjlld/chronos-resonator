@@ -54,10 +54,13 @@ export class InstancedVirtualGeometryMesh extends VirtualGeometryMesh {
 
 		this.instanceMatrix = new InstancedBufferAttribute( matrices, 16 );
 		this.prevInstanceMatrices = new Float32Array( matrices );
+		this.instanceColor = null;
 		this._gpuMatrices = null;
 		this._gpuPrevMatrices = null;
+		this._gpuColors = null;
 		this._device = null;
 		this._uploadedVersion = - 1;
+		this._uploadedColorVersion = - 1;
 		this._hasPrevSnapshot = false;
 
 	}
@@ -97,9 +100,54 @@ export class InstancedVirtualGeometryMesh extends VirtualGeometryMesh {
 	}
 
 	/**
+	 * Writes an RGB instance color tint for one instance.
+	 * @param {number} index - Zero-based instance index.
+	 * @param {import('../../index.d.ts').Color} color - Linear RGB color value.
+	 * @returns {void}
+	 */
+	setColorAt( index, color ) {
+
+		const i = Math.trunc( index );
+		if ( i < 0 || i >= this.maxCount ) return;
+		if ( this.instanceColor === null ) {
+
+			const colors = new Float32Array( this.maxCount * 3 );
+			colors.fill( 1 );
+			this.instanceColor = new InstancedBufferAttribute( colors, 3 );
+
+		}
+
+		const o = i * 3;
+		this.instanceColor.array[ o ] = Number( color?.r ?? 1 );
+		this.instanceColor.array[ o + 1 ] = Number( color?.g ?? 1 );
+		this.instanceColor.array[ o + 2 ] = Number( color?.b ?? 1 );
+		this.instanceColor.needsUpdate = true;
+
+	}
+
+	/**
+	 * Copies one instance's RGB color tint into target.
+	 * @param {number} index - Zero-based instance index.
+	 * @param {import('../../index.d.ts').Color} target - Destination Color.
+	 * @returns {import('../../index.d.ts').Color} Populated target color.
+	 */
+	getColorAt( index, target ) {
+
+		const i = Math.trunc( index );
+		const o = i * 3;
+		const r = this.instanceColor && i >= 0 && i < this.maxCount ? this.instanceColor.array[ o ] : 1;
+		const g = this.instanceColor && i >= 0 && i < this.maxCount ? this.instanceColor.array[ o + 1 ] : 1;
+		const b = this.instanceColor && i >= 0 && i < this.maxCount ? this.instanceColor.array[ o + 2 ] : 1;
+		if ( typeof target?.setRGB === 'function' ) return target.setRGB( r, g, b );
+		if ( target ) { target.r = r; target.g = g; target.b = b; }
+		return target;
+
+	}
+
+	/**
 	 * Ensures current and previous instance matrix buffers are allocated and synced on GPU.
 	 * @param {import('@casimir-gpu/gpu').NativeGpuDevice} device - Native GPU device.
-	 * @returns {{ currSrv: number, prevSrv: number, count: number }} Bindless SRV indices and active count.
+	 * @returns {{ currSrv: number, prevSrv: number, colorSrv: number, count: number }} Bindless SRV indices and active count.
 	 */
 	syncInstanceBuffers( device ) {
 
@@ -154,9 +202,43 @@ export class InstancedVirtualGeometryMesh extends VirtualGeometryMesh {
 
 		}
 
+		let colorSrv = 0;
+		if ( this.instanceColor !== null ) {
+
+			if ( ! this._gpuColors ) {
+
+				this._gpuColors = device.createBuffer( {
+					sizeBytes: Math.max( 12, this.maxCount * 12 ),
+					usage: BufferUsage.STORAGE | BufferUsage.COPY_DST,
+					structureStride: 12,
+					bindless: true,
+					label: `VG Instanced Colors (${this.maxCount})`,
+				} );
+				if ( ! this._gpuColors?.handle ) {
+
+					throw new Error( 'InstancedVirtualGeometryMesh failed allocating GPU color buffer' );
+
+				}
+
+			}
+
+			if ( this._uploadedColorVersion !== this.instanceColor.version ) {
+
+				const cArr = this.instanceColor.array;
+				const cBytes = new Uint8Array( cArr.buffer, cArr.byteOffset, cArr.byteLength );
+				writeChunked( device, this._gpuColors, cBytes );
+				this._uploadedColorVersion = this.instanceColor.version;
+
+			}
+
+			colorSrv = device.getDescriptorIndex( this._gpuColors, 'srv' );
+
+		}
+
 		return {
 			currSrv: device.getDescriptorIndex( this._gpuMatrices, 'srv' ),
 			prevSrv: device.getDescriptorIndex( this._gpuPrevMatrices, 'srv' ),
+			colorSrv,
 			count: activeCount,
 		};
 
@@ -172,11 +254,13 @@ export class InstancedVirtualGeometryMesh extends VirtualGeometryMesh {
 
 			if ( this._gpuMatrices ) this._device.destroy( this._gpuMatrices );
 			if ( this._gpuPrevMatrices ) this._device.destroy( this._gpuPrevMatrices );
+			if ( this._gpuColors ) this._device.destroy( this._gpuColors );
 
 		}
 
 		this._gpuMatrices = null;
 		this._gpuPrevMatrices = null;
+		this._gpuColors = null;
 		this._device = null;
 
 	}

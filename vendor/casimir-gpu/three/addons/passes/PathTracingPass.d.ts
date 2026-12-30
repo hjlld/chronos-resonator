@@ -1,5 +1,6 @@
-import type { NativeRenderer , PassRecordContext } from '@casimir-gpu/three';
-import type { BinaryCommandEncoder, NativeGpuDevice, TextureResource  } from '@casimir-gpu/gpu';
+import type { EmissiveLightTable, NativeRenderer, PassRecordContext } from '@casimir-gpu/three';
+import type { BinaryCommandEncoder, NativeGpuDevice, TextureResource } from '@casimir-gpu/gpu';
+import type { WorldLightGridPass } from './WorldLightGridPass.js';
 /**
  * Configuration values accepted by path tracing pass.
  */
@@ -65,6 +66,51 @@ export interface PathTracingPassOptions {
    */
 
   outputTarget?: TextureResource | null;
+  /**
+   * Ray origin bias applied along surface normals.
+   */
+
+  bias?: number;
+  /**
+   * Explicit RenderGraph dependency pass identifiers.
+   */
+
+  dependencies?: string[];
+  /**
+   * Primary surface visibility mode: exact ray query ('ray', default) or rasterized G-Buffer ('gbuffer').
+   */
+
+  primaryVisibility?: 'ray' | 'gbuffer';
+  /**
+   * Frame accumulation policy: progressive stationary averaging ('progressive', default) or stateless single-frame output ('none').
+   */
+
+  accumulation?: 'progressive' | 'none';
+  /**
+   * Number of Streaming RIS analytic-light candidates evaluated per bounce (1..32, default 8).
+   */
+
+  lightCandidates?: number;
+  /**
+   * Whether to build and sample a Walker alias table for non-textured emissive meshes with unbiased MIS (default true).
+   */
+
+  sampleEmissiveLights?: boolean;
+  /**
+   * Optional developer-owned EmissiveLightTable shared across passes.
+   */
+
+  emissiveLightTable?: EmissiveLightTable | null;
+  /**
+   * Optional developer-owned WorldLightGridPass used for world-space light culling.
+   */
+
+  worldLightGrid?: WorldLightGridPass | null;
+  /**
+   * Whether to query an active WorldRadianceCache (SHaRC) on the final bounce tail (default false).
+   */
+
+  useWorldRadianceCache?: boolean;
 }
 /**
  * Progressive path-tracing pass using DXR 1.1 ray generation and accumulated samples.
@@ -116,6 +162,41 @@ export declare class PathTracingPass {
    */
 
   takeover: boolean;
+  /**
+   * Primary surface visibility mode ('ray' or 'gbuffer').
+   */
+
+  primaryVisibility: 'ray' | 'gbuffer';
+  /**
+   * Frame accumulation policy ('progressive' or 'none').
+   */
+
+  accumulation: 'progressive' | 'none';
+  /**
+   * Number of Streaming RIS analytic-light candidates evaluated per bounce.
+   */
+
+  lightCandidates: number;
+  /**
+   * Whether explicit emissive triangle NEE + MIS is enabled.
+   */
+
+  sampleEmissiveLights: boolean;
+  /**
+   * Optional shared EmissiveLightTable instance.
+   */
+
+  emissiveLightTable: EmissiveLightTable | null;
+  /**
+   * Optional WorldLightGridPass instance.
+   */
+
+  worldLightGrid: WorldLightGridPass | null;
+  /**
+   * Whether SHaRC tail queries are enabled on the final bounce.
+   */
+
+  useWorldRadianceCache: boolean;
   /**
    * Native output resource GPU resource used by PathTracingPass.
    */

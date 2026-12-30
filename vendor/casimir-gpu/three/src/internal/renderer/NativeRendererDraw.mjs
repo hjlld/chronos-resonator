@@ -85,7 +85,7 @@ export function forwardPass( renderer, encoder, bucket ) {
 		baseRate: shadingRate.baseRate, combiner: shadingRate.combiner } : null;
 	const bucketObjects = bucket === 'transparent' ? frame.transparentObjects : frame.opaqueObjects;
 	const prepopulated = bucket === 'opaque' && renderer._renderState?.targetsPrepopulated === true;
-	const opaqueLoadOp = prepopulated ? 'load' : 'clear';
+	const opaqueLoadOp = ( prepopulated || renderer.autoClear === false ) ? 'load' : 'clear';
 
 	if ( bucket === 'opaque' && frame.mrtActive && renderer.gBuffer?.mode === 'mrt' ) {
 
@@ -395,8 +395,23 @@ export function drawObject( renderer, encoder, object, frame, useMrt = false ) {
 	let reuseDraw = null, cacheBuiltinDraw = false, builtinVariantKey = null;
 	if ( material.isNodeMaterial ) {
 
+		if ( typeof renderer.nodeMaterials.isCompiled === 'function' && ! renderer.nodeMaterials.isCompiled( material, object, geometry ) ) {
+
+			const policy = renderer.missingMaterialPolicy ?? 'throw';
+			if ( policy === 'queue' ) {
+
+				renderer.nodeMaterials.compile( object, material, frame.scene, frame.camera ).catch( () => {} );
+				return;
+
+			}
+
+			if ( policy === 'skip' ) return;
+
+		}
+
 		const prepared = renderer.nodeMaterials.prepareDraw( renderer, object, material, geometry, frame, useMrt );
 		pipeline = prepared.pipeline; cbvHandles = prepared.cbvHandles; vertexInputs = prepared.vertexInputs;
+		cbvOffsets = prepared.cbvOffsets || null; cbvSizes = prepared.cbvSizes || null;
 		nodeVertexBuffers = prepared.vertexBuffers;
 
 	} else if ( material.isHLSLMaterial ) {
@@ -540,13 +555,42 @@ export function drawObject( renderer, encoder, object, frame, useMrt = false ) {
 	const instanceCount = object.isInstancedMesh ? Math.max( 0,
 		Math.min( object.count ?? 0, object.geometry?.instanceCount ?? Infinity ) ) : geoInstanceCount;
 	if ( ! index || ! instanceCount ) return;
-	encoder.drawIndexed( { pipeline, vertexBuffers, vertexBufferHandles, vertexBufferOffsets, vertexBufferStrides,
-		indexBuffer: index.resource, indexFormat: index.format, indexCount: index.count,
-		indexOffsetBytes: index.offset || 0, instanceCount, firstIndex: 0,
-		cbvHandles, cbvOffsets: cbvOffsets || [ uniformRingOffset, 0, 0, 0, 0, 0, 0, 0 ],
-		cbvSizes: cbvSizes || [ uniformRingSize, 0, 0, 0, 0, 0, 0, 0 ] } );
-	renderer.info.render.calls ++;
-	renderer.info.render.triangles += ( object.isLine || object.isPoints ? 0 :
-		Math.floor( index.count / 3 ) ) * instanceCount;
+	object.onBeforeRender?.( renderer, frame.scene, frame.camera, object.geometry, material, null );
+	const indirectAttr = object.geometry?.indirect;
+	const indirectGpu = indirectAttr?.gpuBuffer?.resource || ( indirectAttr?.gpuBuffer?.handle ? indirectAttr.gpuBuffer : null );
+	if ( indirectGpu && typeof encoder.executeIndirectDrawIndexed === 'function' && pipeline?.bindless === true ) {
+
+		const offsets = Array.isArray( object.geometry.indirectOffset )
+			? object.geometry.indirectOffset : [ Number( object.geometry.indirectOffset || 0 ) ];
+		for ( const offset of offsets ) {
+
+			encoder.executeIndirectDrawIndexed( {
+				pipeline,
+				indexBuffer: index.resource,
+				indexFormat: index.format,
+				indexOffsetBytes: index.offset || 0,
+				argsBuffer: indirectGpu,
+				argsOffsetBytes: Math.max( 0, Math.trunc( Number( offset ) || 0 ) ),
+				argsStride: 20,
+				maxCommandCount: 1,
+			} );
+			renderer.info.render.calls ++;
+
+		}
+
+	} else {
+
+		encoder.drawIndexed( { pipeline, vertexBuffers, vertexBufferHandles, vertexBufferOffsets, vertexBufferStrides,
+			indexBuffer: index.resource, indexFormat: index.format, indexCount: index.count,
+			indexOffsetBytes: index.offset || 0, instanceCount, firstIndex: 0,
+			cbvHandles, cbvOffsets: cbvOffsets || [ uniformRingOffset, 0, 0, 0, 0, 0, 0, 0 ],
+			cbvSizes: cbvSizes || [ uniformRingSize, 0, 0, 0, 0, 0, 0, 0 ] } );
+		renderer.info.render.calls ++;
+		renderer.info.render.triangles += ( object.isLine || object.isPoints ? 0 :
+			Math.floor( index.count / 3 ) ) * instanceCount;
+
+	}
+
+	object.onAfterRender?.( renderer, frame.scene, frame.camera, object.geometry, material, null );
 
 }

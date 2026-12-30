@@ -8,6 +8,9 @@ const hlslTypes = {
 	uint2: 'uvec2', uint3: 'uvec3', uint4: 'uvec4',
 	bool2: 'bvec2', bool3: 'bvec3', bool4: 'bvec4',
 	float2x2: 'mat2', float3x3: 'mat3', float4x4: 'mat4',
+	Texture2D: 'texture', TextureCube: 'cubeTexture', Texture2DArray: 'texture',
+	Texture3D: 'texture3D', RWTexture2D: 'storageTexture',
+	SamplerState: 'sampler', SamplerComparisonState: 'sampler',
 };
 
 function splitInputs( source ) {
@@ -37,11 +40,27 @@ class HLSLNodeFunction extends NodeFunction {
 	constructor( source ) {
 
 		const declaration = source.match( /^\s*([A-Za-z_]\w*(?:\d(?:x\d)?)?)\s+([A-Za-z_]\w*)\s*\(([\s\S]*?)\)\s*\{/ );
-		if ( ! declaration ) throw new Error( 'HLSLNodeFunction: Function is not an HLSL code declaration.' );
+		if ( ! declaration ) {
+
+			if ( /^\s*(?:@\w+[\s\S]*?)?\bfn\s+[A-Za-z_]\w*\s*\(/.test( source ) ) {
+
+				throw new Error( 'HLSLNodeFunction: WGSL function syntax (`wgslFn`) is not supported by NativeRenderer; port custom shader functions to HLSL SM 6.6 using `hlslFn`.' );
+
+			}
+
+			if ( /\b(?:vec[234]|ivec[234]|uvec[234]|mat[234]|sampler2D|layout\s*\()/.test( source ) ) {
+
+				throw new Error( 'HLSLNodeFunction: GLSL function syntax (`glslFn`) is not supported by NativeRenderer; port custom shader functions to HLSL SM 6.6 using `hlslFn`.' );
+
+			}
+
+			throw new Error( 'HLSLNodeFunction: Function is not an HLSL code declaration.' );
+
+		}
 		const inputsCode = declaration[ 3 ];
 		const inputs = splitInputs( inputsCode ).map( ( value ) => {
 
-			const match = value.match( /^(?:(in|out|inout)\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(?:\[\s*(\d+)\s*\])?$/ );
+			const match = value.match( /^(?:(in|out|inout)\s+)?([A-Za-z_]\w*)(?:<[^>]+>)?\s+([A-Za-z_]\w*)(?:\[\s*(\d+)\s*\])?$/ );
 			if ( ! match ) throw new Error( `HLSLNodeFunction: Unsupported input "${value}".` );
 			const hlslType = match[ 2 ], type = hlslTypes[ hlslType ];
 			if ( ! type ) throw new Error( `HLSLNodeFunction: Unsupported input type "${hlslType}".` );

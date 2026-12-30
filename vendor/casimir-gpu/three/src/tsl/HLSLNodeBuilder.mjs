@@ -2,7 +2,8 @@ import NodeBuilder from '../upstream/nodes/core/NodeBuilder.mjs';
 import { WebGPUCoordinateSystem } from '../upstream/constants.mjs';
 import HLSLNodeParser from './HLSLNodeParser.mjs';
 import {
-	attributeSemantics, createFacade, expandScalarSplats, methods, numericHelpers, samplerState, textureHelpers, types,
+	attributeSemantics, createFacade, expandScalarSplats, methods, numericHelpers, samplerState,
+	selectSamplerName, textureHelpers, types,
 } from './HLSLNodeBuilderUtilities.mjs';
 import {
 	MRT_SPLIT_UNIFORM_MATRICES, attachSplitLightingFlows, emitMrtSplitShaders,
@@ -15,7 +16,7 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 
 	constructor( object, renderer ) {
 
-		super( object, createFacade( renderer ), new HLSLNodeParser() );
+		super( object, createFacade( renderer, object?.material ), new HLSLNodeParser() );
 		this.nativeRenderer = renderer;
 		this.coordinateSystem = WebGPUCoordinateSystem;
 		this.allowEarlyReturns = true;
@@ -23,7 +24,7 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 		this.includeModels = false;
 		this.mrtSplitLighting = false;
 		this.builtinNames = [ 'modelMatrix', 'viewMatrix', 'projectionMatrix', 'modelViewMatrix',
-			'normalMatrix', 'cameraPosition', 'time', 'deltaTime', 'lightsIndex', 'lightCount', 'ambientColor' ];
+			'normalMatrix', 'cameraPosition', 'time', 'deltaTime', 'lightsIndex', 'lightCount', 'ambientColor', 'casimirJitter' ];
 
 	}
 
@@ -131,6 +132,12 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 
 	}
 
+	getOutputType() {
+
+		return 'vec4';
+
+	}
+
 	generateArrayDeclaration( type, count ) {
 
 		return `${ this.getType( type ) }[ ${ count } ]`;
@@ -207,38 +214,57 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 	generateTexture( texture, property, uv, depth = null, offset = null ) {
 
 		this.includeModels = true;
-		const coordinate = offset ? `( ${ uv } + ${ offset } )` : uv;
-		return `CasimirTextureSample( ${ property }_srvIndex, ${ coordinate } )`;
+		const samp = selectSamplerName( texture );
+		if ( texture?.isCubeTexture ) return `CasimirCubeSample( ${ property }_srvIndex, ${ uv }, ${ samp } )`;
+		if ( texture?.isData3DTexture ) return `CasimirTexture3DSample( ${ property }_srvIndex, ${ uv }, ${ samp } )`;
+		if ( texture?.isDataArrayTexture || depth != null ) return `CasimirArraySample( ${ property }_srvIndex, ${ uv }, float( ${ depth ?? '0' } ), ${ samp } )`;
+		if ( offset ) return `CasimirTextureSampleOffset( ${ property }_srvIndex, ${ uv }, int2( ${ offset } ), ${ samp } )`;
+		return `CasimirTextureSample( ${ property }_srvIndex, ${ uv }, ${ samp } )`;
 
 	}
 
 	generateTextureLod( texture, property, uv, depth = null, offset = null, level = '0.0' ) {
 
 		this.includeModels = true;
-		const coordinate = offset ? `( ${ uv } + ${ offset } )` : uv;
-		return `CasimirTextureSampleLevel( ${ property }_srvIndex, ${ coordinate }, ${ level } )`;
+		const mip = level ?? '0.0';
+		const samp = selectSamplerName( texture );
+		if ( texture?.isCubeTexture ) return `CasimirCubeSampleLevel( ${ property }_srvIndex, ${ uv }, ${ mip }, ${ samp } )`;
+		if ( texture?.isData3DTexture ) return `CasimirTexture3DSampleLevel( ${ property }_srvIndex, ${ uv }, ${ mip }, ${ samp } )`;
+		if ( texture?.isDataArrayTexture || depth != null ) return `CasimirArraySampleLevel( ${ property }_srvIndex, ${ uv }, float( ${ depth ?? '0' } ), ${ mip }, ${ samp } )`;
+		if ( offset ) return `CasimirTextureSampleLevelOffset( ${ property }_srvIndex, ${ uv }, ${ mip }, int2( ${ offset } ), ${ samp } )`;
+		return `CasimirTextureSampleLevel( ${ property }_srvIndex, ${ uv }, ${ mip }, ${ samp } )`;
 
 	}
 
 	generateTextureGrad( texture, property, uv, grad, depth = null, offset = null ) {
 
 		this.includeModels = true;
-		const coordinate = offset ? `( ${ uv } + ${ offset } )` : uv;
-		return `CasimirTextureSampleGrad( ${ property }_srvIndex, ${ coordinate }, ${ grad[ 0 ] }, ${ grad[ 1 ] } )`;
+		const samp = selectSamplerName( texture );
+		if ( texture?.isCubeTexture ) return `CasimirCubeSampleGrad( ${ property }_srvIndex, ${ uv }, ${ grad[ 0 ] }, ${ grad[ 1 ] }, ${ samp } )`;
+		if ( offset ) return `CasimirTextureSampleGradOffset( ${ property }_srvIndex, ${ uv }, ${ grad[ 0 ] }, ${ grad[ 1 ] }, int2( ${ offset } ), ${ samp } )`;
+		return `CasimirTextureSampleGrad( ${ property }_srvIndex, ${ uv }, ${ grad[ 0 ] }, ${ grad[ 1 ] }, ${ samp } )`;
 
 	}
 
 	generateTextureLoad( texture, property, coordinate, level = '0u', depth = null, offset = null ) {
 
 		this.includeModels = true;
-		return `CasimirTextureLoad( ${ property }_srvIndex, ${ coordinate }, ${ level } )`;
+		const mip = level ?? '0u';
+		if ( texture?.isStorageTexture ) return `CasimirStorageTextureLoad( ${ property }_srvIndex, uint2( ${ coordinate } ) )`;
+		if ( texture?.isData3DTexture ) return `CasimirTexture3DLoad( ${ property }_srvIndex, uint3( ${ coordinate } ), ${ mip } )`;
+		if ( texture?.isDataArrayTexture || depth != null ) return `CasimirArrayLoad( ${ property }_srvIndex, uint2( ${ coordinate } ), uint( ${ depth ?? '0u' } ), ${ mip } )`;
+		const coord = offset ? `( int2( ${ coordinate } ) + int2( ${ offset } ) )` : coordinate;
+		if ( texture?.isDepthTexture ) return `CasimirDepthTextureLoad( ${ property }_srvIndex, uint2( ${ coord } ), ${ mip } )`;
+		return `CasimirTextureLoad( ${ property }_srvIndex, uint2( ${ coord } ), ${ mip } )`;
 
 	}
 
 	generateTextureSize( texture, property, level = '0u' ) {
 
 		this.includeModels = true;
-		return `CasimirTextureSize( ${ property }_srvIndex, ${ level } )`;
+		const mip = level ?? '0u';
+		if ( texture?.isCubeTexture ) return `CasimirCubeSize( ${ property }_srvIndex, ${ mip } )`;
+		return `CasimirTextureSize( ${ property }_srvIndex, ${ mip } )`;
 
 	}
 
@@ -250,7 +276,52 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 
 	generateTextureBias( texture, property, uv, bias, depth = null, offset = null ) {
 
-		return this.generateTexture( texture, property, uv, depth, offset );
+		this.includeModels = true;
+		const samp = selectSamplerName( texture );
+		if ( texture?.isCubeTexture ) return `CasimirCubeSampleBias( ${ property }_srvIndex, ${ uv }, ${ bias }, ${ samp } )`;
+		return `CasimirTextureSampleBias( ${ property }_srvIndex, ${ uv }, ${ bias }, ${ samp } )`;
+
+	}
+
+	generateTextureCompare( texture, property, uv, compareSnippet, depth = null ) {
+
+		this.includeModels = true;
+		const samp = selectSamplerName( texture, true );
+		if ( texture?.isDataArrayTexture || depth != null ) {
+
+			return `CasimirArraySampleCompare( ${ property }_srvIndex, ${ uv }, float( ${ depth ?? '0' } ), ${ compareSnippet }, ${ samp } )`;
+
+		}
+
+		return `CasimirTextureSampleCompare( ${ property }_srvIndex, ${ uv }, ${ compareSnippet }, ${ samp } )`;
+
+	}
+
+	generateTextureGather( texture, property, uv ) {
+
+		this.includeModels = true;
+		return `CasimirTextureGather( ${ property }_srvIndex, ${ uv }, ${ selectSamplerName( texture ) } )`;
+
+	}
+
+	generateTextureGatherCompare( texture, property, uv, compareSnippet ) {
+
+		this.includeModels = true;
+		return `CasimirTextureGatherCompare( ${ property }_srvIndex, ${ uv }, ${ compareSnippet }, ${ selectSamplerName( texture, true ) } )`;
+
+	}
+
+	generateStorageTextureLoad( texture, property, coordinate ) {
+
+		this.includeModels = true;
+		return `CasimirStorageTextureLoad( ${ property }_srvIndex, uint2( ${ coordinate } ) )`;
+
+	}
+
+	generateTextureStore( texture, property, coordinate, depth = null, value = 'float4(0,0,0,0)' ) {
+
+		this.includeModels = true;
+		return `CasimirStorageTextureStore( ${ property }_srvIndex, uint2( ${ coordinate } ), ${ value } );`;
 
 	}
 
@@ -363,7 +434,7 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 		for ( const name of this.material === null ? [] : this.builtinNames ) {
 
 			if ( uniforms.some( ( uniform ) => uniform.name === name ) ) continue;
-			const type = /Matrix$/.test( name ) ? 'float4x4' : /Position$/.test( name ) || /ambientColor$/.test( name ) ? 'float4' : 'float';
+			const type = /Matrix$/.test( name ) ? 'float4x4' : /Position$|ambientColor$|Jitter$/.test( name ) ? 'float4' : 'float';
 			declaration.push( `\t${ type } ${ name };` );
 
 		}
@@ -432,10 +503,14 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 		if ( isCompute ) {
 
 			const flow = this._emitFlow( 'compute' );
+			const wg = Array.isArray( this.compute?.workgroupSize ) ? this.compute.workgroupSize : [ 64, 1, 1 ];
+			const wx = Math.max( 1, Math.trunc( Number( wg[ 0 ] ) || 64 ) );
+			const wy = Math.max( 1, Math.trunc( Number( wg[ 1 ] ) || 1 ) );
+			const wz = Math.max( 1, Math.trunc( Number( wg[ 2 ] ) || 1 ) );
 			const buffers = this._getAllUniforms().filter( ( uniform ) => uniform.type === 'buffer' || uniform.type === 'storageBuffer' || uniform.type === 'indirectStorageBuffer' );
 			const resources = buffers.map( ( uniform ) => `${
 				this._storageDescriptor( uniform.name )?.resource || 'RWByteAddressBuffer' } ${ uniform.name } = ResourceDescriptorHeap[ NonUniformResourceIndex( ${ uniform.name }_srvIndex ) ];` ).join( '\n' );
-			this.computeShader = `// Generated by Casimir HLSLNodeBuilder (cs_6_6)\n${ this.getUniforms() }\n${ samplerState }\n${ numericHelpers }\n${ textureHelpers }\n${ this.getStructs( 'compute' ) }\n${ this.getCodes( 'compute' ) }\n[ numthreads( 64, 1, 1 ) ]\nvoid CSMain( uint3 casimirDispatchThreadId : SV_DispatchThreadID ) {\n${ resources }\n${ this.getVars( 'compute', true ) }\n${ flow.code }\n}\n`;
+			this.computeShader = `// Generated by Casimir HLSLNodeBuilder (cs_6_6)\n${ this.getUniforms() }\n${ samplerState }\n${ numericHelpers }\n${ textureHelpers }\n${ this.getStructs( 'compute' ) }\n${ this.getCodes( 'compute' ) }\n[ numthreads( ${ wx }, ${ wy }, ${ wz } ) ]\nvoid CSMain( uint3 casimirDispatchThreadId : SV_DispatchThreadID ) {\n${ resources }\n${ this.getVars( 'compute', true ) }\n${ flow.code }\n}\n`;
 			return;
 
 		}
@@ -468,22 +543,37 @@ class HLSLNodeBuilderImplementation extends NodeBuilder {
 				uniform.name } = ResourceDescriptorHeap[ NonUniformResourceIndex( ${ uniform.name }_srvIndex ) ];` ).join( '\n' );
 		const rawClipPosition = this.material?.casimirRawClipPosition === true;
 		const reversedZ = this.nativeRenderer?.reversedDepthBuffer !== false;
+		const jitterShift = rawClipPosition ? '' : '\toutput.position.xy += casimirJitter.xy * output.position.w;\n';
+		const isWebGpuCamera = this.camera?.coordinateSystem === 2001;
 		const clipZRemap = rawClipPosition ? ''
-			: ( reversedZ
-				? '\toutput.position.z = 0.5f * ( output.position.w - output.position.z );\n'
-				: '\toutput.position.z = 0.5f * ( output.position.z + output.position.w );\n' );
+			: isWebGpuCamera
+				? ( ( this.camera._reversedDepth === true ) === reversedZ ? '' : '\toutput.position.z = output.position.w - output.position.z;\n' )
+				: ( reversedZ
+					? '\toutput.position.z = 0.5f * ( output.position.w - output.position.z );\n'
+					: '\toutput.position.z = 0.5f * ( output.position.z + output.position.w );\n' );
 		if ( this.mrtSplitLighting === true ) {
 
 			emitMrtSplitShaders( this, {
 				common, inputMembers, varyingMembers, attributeCopies, varyingVariables,
-				varyingCopies, vertexResources, vertex, fragment, interpolated, rawClipPosition, clipZRemap,
+				varyingCopies, vertexResources, vertex, fragment, interpolated, rawClipPosition, clipZRemap: jitterShift + clipZRemap,
 			} );
 			return;
 
 		}
 
-		this.vertexShader = `${ common }\nstruct CasimirVSInput {\n${ inputMembers }\n\tuint casimVertexIndex : SV_VertexID;\n\tuint casimInstanceIndex : SV_InstanceID;\n};\nstruct CasimirVSOutput {\n\tfloat4 position : SV_Position;\n${ varyingMembers }\n};\n${ this.getStructs( 'vertex' ) }\n${ vertexResources }\n${ this.getCodes( 'vertex' ) }\nCasimirVSOutput VSMain( CasimirVSInput input ) {\n\tuint casimirVertexIndex = input.casimVertexIndex;\n\tuint casimirInstanceIndex = input.casimInstanceIndex;\n${ attributeCopies }\n${ varyingVariables }\n${ this.getVars( 'vertex', true ) }\n${ vertex.code }\n\tCasimirVSOutput output;\n\toutput.position = ${ this.format( vertex.result, this.flowNodes.vertex.at( - 1 ).getNodeType( this ), 'vec4' ) };\n${ clipZRemap }${ varyingCopies }\n\treturn output;\n}\n`;
-		this.fragmentShader = `${ common }\nstruct CasimirPSInput {\n\tfloat4 position : SV_Position;\n${ varyingMembers }\n\tbool casimirFrontFacing : SV_IsFrontFace;\n};\nstruct CasimirPSOutput {\n\tfloat4 color : SV_Target0;\n};\n${ this.getStructs( 'fragment' ) }\n${ this.getCodes( 'fragment' ) }\nCasimirPSOutput PSMain( CasimirPSInput input ) {\n\tfloat2 casimirFragCoord = input.position.xy;\n\tbool casimirFrontFacing = input.casimirFrontFacing;\n${ varyingVariables }\n${ this.getVars( 'fragment', true ) }\n${ fragment.code }\n\tCasimirPSOutput output;\n\toutput.color = ${ this.format( fragment.result, this.flowNodes.fragment.at( - 1 ).getNodeType( this ), 'vec4' ) };\n\treturn output;\n}\n`;
+		const mrtNode = this.material?.mrtNode || this.nativeRenderer?.getMRT?.() || null;
+		const mrtMatches = [ ...fragment.code.matchAll( /\bCasimirFragmentOutputs\.m(\d+)\b/g ) ];
+		const maxMrtIdx = mrtMatches.reduce( ( acc, m ) => Math.max( acc, Number( m[ 1 ] ) ), - 1 );
+		const mrtCount = maxMrtIdx >= 0 ? Math.min( 4, maxMrtIdx + 1 ) : ( mrtNode?.outputNodes ? Math.min( 4, Object.keys( mrtNode.outputNodes ).length ) : 0 );
+		const hasCallerMrt = mrtCount > 0 && fragment.code.includes( 'CasimirFragmentOutputs.' );
+		const psOutputDecl = hasCallerMrt
+			? `struct CasimirPSOutput {\n${ Array.from( { length: mrtCount }, ( _, idx ) => `\tfloat4 m${ idx } : SV_Target${ idx };` ).join( '\n' ) }\n};`
+			: 'struct CasimirPSOutput {\n\tfloat4 color : SV_Target0;\n};';
+		const psBody = hasCallerMrt
+			? `\tCasimirPSOutput CasimirFragmentOutputs = ( CasimirPSOutput )0;\n${ fragment.code }\n\treturn CasimirFragmentOutputs;`
+			: `${ fragment.code }\n\tCasimirPSOutput output;\n\toutput.color = ${ this.format( fragment.result, this.flowNodes.fragment.at( - 1 ).getNodeType( this ), 'vec4' ) };\n\treturn output;`;
+		this.vertexShader = `${ common }\nstruct CasimirVSInput {\n${ inputMembers }\n\tuint casimVertexIndex : SV_VertexID;\n\tuint casimInstanceIndex : SV_InstanceID;\n};\nstruct CasimirVSOutput {\n\tfloat4 position : SV_Position;\n${ varyingMembers }\n};\n${ this.getStructs( 'vertex' ) }\n${ vertexResources }\n${ this.getCodes( 'vertex' ) }\nCasimirVSOutput VSMain( CasimirVSInput input ) {\n\tuint casimirVertexIndex = input.casimVertexIndex;\n\tuint casimirInstanceIndex = input.casimInstanceIndex;\n${ attributeCopies }\n${ varyingVariables }\n${ this.getVars( 'vertex', true ) }\n${ vertex.code }\n\tCasimirVSOutput output;\n\toutput.position = ${ this.format( vertex.result, this.flowNodes.vertex.at( - 1 ).getNodeType( this ), 'vec4' ) };\n${ jitterShift }${ clipZRemap }${ varyingCopies }\n\treturn output;\n}\n`;
+		this.fragmentShader = `${ common }\nstruct CasimirPSInput {\n\tfloat4 position : SV_Position;\n${ varyingMembers }\n\tbool casimirFrontFacing : SV_IsFrontFace;\n};\n${ psOutputDecl }\n${ this.getStructs( 'fragment' ) }\n${ this.getCodes( 'fragment' ) }\nCasimirPSOutput PSMain( CasimirPSInput input ) {\n\tfloat2 casimirFragCoord = input.position.xy;\n\tbool casimirFrontFacing = input.casimirFrontFacing;\n${ varyingVariables }\n${ this.getVars( 'fragment', true ) }\n${ psBody }\n}\n`;
 
 	}
 

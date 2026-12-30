@@ -1,111 +1,130 @@
 import { waitShaderDiagnostic } from './UniformPacker.mjs';
-
-function shaderSource( format ) {
-
-	const srgb = format === 'rgba8unorm-srgb';
-	return `
-cbuffer MipParams : register(b0) {
-	uint sourceIndex; uint outputIndex; uint outputWidth; uint outputHeight;
-};
-float LinearToSrgb(float value) {
-	float c = saturate(value);
-	return c <= 0.0031308f ? c * 12.92f : 1.055f * pow(c, 1.0f / 2.4f) - 0.055f;
-}
-[numthreads(8, 8, 1)] void CSMain(uint3 id : SV_DispatchThreadID) {
-	if (id.x >= outputWidth || id.y >= outputHeight) return;
-	Texture2D<float4> source = ResourceDescriptorHeap[NonUniformResourceIndex(sourceIndex)];
-	RWTexture2D<float4> output = ResourceDescriptorHeap[NonUniformResourceIndex(outputIndex)];
-	int2 pixel = int2(id.xy * 2u);
-	uint sourceWidth, sourceHeight;
-	source.GetDimensions(sourceWidth, sourceHeight);
-	int2 maximum = int2(sourceWidth, sourceHeight) - 1;
-	float4 c = (source.Load(int3(clamp(pixel, int2(0, 0), maximum), 0)) +
-		source.Load(int3(clamp(pixel + int2(1, 0), int2(0, 0), maximum), 0)) +
-		source.Load(int3(clamp(pixel + int2(0, 1), int2(0, 0), maximum), 0)) +
-		source.Load(int3(clamp(pixel + int2(1, 1), int2(0, 0), maximum), 0))) * 0.25f;
-	${ srgb ? 'output[id.xy] = float4(LinearToSrgb(c.r), LinearToSrgb(c.g), LinearToSrgb(c.b), c.a);' :
-		'output[id.xy] = c;' }
-}`;
-
-}
+import { mipmapComputeShaderSource } from '../internal/renderer/MipmapComputeShaders.mjs';
 
 /** Synchronous, zero-readback GPU mip generation into single-mip UAVs. */
 export class GpuMipmapCompute {
 
+	/**
+	 * Creates a GPU mipmap compute generator bound to a native graphics device.
+	 * @param {import('@casimir-gpu/gpu').NativeGpuDevice} device - Native GPU device.
+	 */
 	constructor( device ) {
 
 		this.device = device; this.pipelines = new Map(); this._preparing = new Map();
 
 	}
 
-	async _prepareFormat( format ) {
+	async _prepareFormat( format, isArray = false ) {
 
-		if ( this.pipelines.has( format ) ) return this.pipelines.get( format );
-		if ( this._preparing.has( format ) ) return this._preparing.get( format );
+		const key = isArray ? `${format}:array` : format;
+		if ( this.pipelines.has( key ) ) return this.pipelines.get( key );
+		if ( this._preparing.has( key ) ) return this._preparing.get( key );
 		const pending = ( async () => {
 
-			const shader = this.device.createShaderModule( { source: shaderSource( format ),
+			const shader = this.device.createShaderModule( { source: mipmapComputeShaderSource( format, isArray ),
 				stage: 'compute', entryPoint: 'CSMain', target: 'cs_6_6' } );
-			await waitShaderDiagnostic( this.device, shader, `GPU mip generation ${format}` );
+			await waitShaderDiagnostic( this.device, shader, `GPU mip generation ${key}` );
 			const pipeline = this.device.createComputePipeline( { shader, bindless: true } );
-			if ( ! pipeline?.handle ) throw new Error( `GPU mip generation pipeline failed for ${format}` );
+			if ( ! pipeline?.handle ) throw new Error( `GPU mip generation pipeline failed for ${key}` );
 			const entry = { shader, pipeline };
-			this.pipelines.set( format, entry );
+			this.pipelines.set( key, entry );
 			return entry;
 
 		} )();
-		this._preparing.set( format, pending );
+		this._preparing.set( key, pending );
 		try {
 
 			return await pending;
 
 		} finally {
 
-			this._preparing.delete( format );
+			this._preparing.delete( key );
 
 		}
 
 	}
 
-	async prepare( formats = [ 'rgba8unorm', 'rgba8unorm-srgb', 'rgba16float', 'rgba32float' ] ) {
+	/**
+	 * Precompiles compute mipmap pipelines for the specified texture formats.
+	 * @param {readonly string[]} [formats] - Texture formats to precompile.
+	 * @param {Record<string, unknown>} [options] - Optional `includeArray` flag for Texture2DArray and CubeMap pipelines.
+	 * @returns {Promise<this>} This mipmap generator.
+	 */
+	async prepare( formats = [ 'rgba8unorm', 'rgba8unorm-srgb', 'rgba16float', 'rgba32float' ], options = {} ) {
 
-		await Promise.all( formats.map( ( format ) => this._prepareFormat( format ) ) );
+		const jobs = formats.map( ( format ) => this._prepareFormat( format, false ) );
+		if ( options.includeArray === true ) {
+
+			for ( const format of formats ) jobs.push( this._prepareFormat( format, true ) );
+
+		}
+
+		await Promise.all( jobs );
 		return this;
 
 	}
 
-	isPrepared( format ) {
+	/**
+	 * Reports whether a mipmap compute pipeline for the format and dimension is already compiled.
+	 * @param {string} format - Canonical texture format name.
+	 * @param {boolean} [isArray=false] - Whether to check the Texture2DArray/CubeMap variant.
+	 * @returns {boolean} True when the compute pipeline is ready.
+	 */
+	isPrepared( format, isArray = false ) {
 
-		return this.pipelines.has( format );
+		return this.pipelines.has( isArray ? `${format}:array` : format );
 
 	}
 
-	generate( resource, format, width, height ) {
+	/**
+	 * Records compute mipmap generation for a 2D, 2D-array, or cube texture resource.
+	 * @param {import('@casimir-gpu/gpu').TextureResource} resource - Target native texture resource.
+	 * @param {string} format - Canonical texture format name.
+	 * @param {number} width - Base mip width in texels.
+	 * @param {number} height - Base mip height in texels.
+	 * @param {Record<string, unknown>} [options] - Optional mip/layer bounds and caller command encoder.
+	 * @returns {boolean} True when mipmap dispatches succeeded.
+	 */
+	generate( resource, format, width, height, options = {} ) {
 
-		const entry = this.pipelines.get( format );
-		if ( ! entry ) throw new Error( `GPU mip generation pipeline is not prepared for ${format}` );
-		const encoder = this.device.createCommandEncoder();
-		const constants = new Uint32Array( 4 );
-		let sourceWidth = width, sourceHeight = height;
-		for ( let level = 1; sourceWidth > 1 || sourceHeight > 1; level ++ ) {
+		const totalLayers = Math.max( 1, Math.trunc( Number( resource?.arrayLayers ) || 1 ) );
+		const isArray = totalLayers > 1;
+		const key = isArray ? `${format}:array` : format;
+		const entry = this.pipelines.get( key ) || this.pipelines.get( format );
+		if ( ! entry ) throw new Error( `GPU mip generation pipeline is not prepared for ${key}` );
+		const callerEncoder = options.encoder || null;
+		const encoder = callerEncoder || this.device.createCommandEncoder();
+		const baseLayer = Math.max( 0, Math.min( totalLayers - 1, Math.trunc( Number( options.baseArrayLayer ) || 0 ) ) );
+		const layerCount = Math.max( 1, Math.min( totalLayers - baseLayer, Math.trunc( Number( options.layerCount ) || ( totalLayers - baseLayer ) ) ) );
+		const constants = new Uint32Array( isArray ? 6 : 4 );
+		const maxMips = Math.max( 1, Math.trunc( Number( options.mipCount ) || ( Math.floor( Math.log2( Math.max( width, height ) ) ) + 1 ) ) );
+		const startLevel = Math.max( 1, Math.trunc( Number( options.baseMip ) || 1 ) );
+		let sourceWidth = Math.max( 1, width >> ( startLevel - 1 ) );
+		let sourceHeight = Math.max( 1, height >> ( startLevel - 1 ) );
+		for ( let level = startLevel; level < maxMips && ( sourceWidth > 1 || sourceHeight > 1 ); level ++ ) {
 
 			const outputWidth = Math.max( 1, sourceWidth >> 1 );
 			const outputHeight = Math.max( 1, sourceHeight >> 1 );
 			constants[ 0 ] = this.device.getDescriptorIndex( resource, 'srv', level - 1 );
 			constants[ 1 ] = this.device.getDescriptorIndex( resource, 'uav', level );
 			constants[ 2 ] = outputWidth; constants[ 3 ] = outputHeight;
+			if ( isArray ) { constants[ 4 ] = baseLayer; constants[ 5 ] = layerCount; }
 			encoder.dispatchCompute( { pipeline: entry.pipeline,
-				workgroups: [ Math.ceil( outputWidth / 8 ), Math.ceil( outputHeight / 8 ), 1 ],
+				workgroups: [ Math.ceil( outputWidth / 8 ), Math.ceil( outputHeight / 8 ), isArray ? layerCount : 1 ],
 				constants } );
 			sourceWidth = outputWidth; sourceHeight = outputHeight;
 
 		}
 
-		if ( ! encoder.submit( false ) ) throw new Error( 'GPU mip generation dispatch failed' );
+		if ( ! callerEncoder && ! encoder.submit( false ) ) throw new Error( 'GPU mip generation dispatch failed' );
 		return true;
 
 	}
 
+	/**
+	 * Releases compiled mipmap compute shaders and pipelines owned by this generator.
+	 * @returns {void}
+	 */
 	dispose() {
 
 		for ( const entry of this.pipelines.values() ) {

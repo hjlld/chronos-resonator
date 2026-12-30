@@ -55,6 +55,11 @@ export class UpscalerPass {
 
 		this.type = type; this.id = options.id || type; this.name = options.name || this.id;
 		this.mode = options.mode || 'quality'; this.sharpness = Number( options.sharpness ?? 0 );
+		this.manageRenderScale = options.manageRenderScale !== false;
+		this.temporalJitter = options.temporalJitter !== false;
+		this.guideOverrides = options.guides || null;
+		this.cameraJumpThreshold = Number( options.cameraJumpThreshold ?? 0 );
+		this.lastSkippedReason = null;
 		this.renderer = null; this.needsGBuffer = true; this.dependencies = [ 'TransparentForwardPass' ];
 		this.isUpscalerPass = true; this.isTemporalUpscaler = true;
 		this.enabled = options.enabled !== false; this._registered = false; this._frame = 0;
@@ -130,19 +135,29 @@ export class UpscalerPass {
 		return this;
 
 	}
+	/**
+		* Requests temporal history reset on the next recorded frame (for example after a camera cut).
+		* @returns {this} This pass.
+		*/
+	reset() {
+
+		this._resetHistory = true;
+		return this;
+
+	}
 	_apply() {
 
 		if ( ! this.renderer || ! this.enabled ) return;
 		if ( ! this.isSupported() ) throw new UnsupportedCapabilityError( this.type, this.unsupportedReason() );
-		this.renderer.setRenderScale( this.settings.scale );
+		if ( this.manageRenderScale ) this.renderer.setRenderScale( this.settings.scale );
 		this._applied = true; this._resetHistory = true; this._frame = 0;
 
 	}
 	_restore() {
 
 		if ( ! this.renderer || ! this._applied ) return;
-		this.renderer.setRenderScale( 1 );
-		this.renderer.clearJitter();
+		if ( this.manageRenderScale ) this.renderer.setRenderScale( 1 );
+		if ( this.temporalJitter ) this.renderer.clearJitter();
 		this._applied = false; this._resetHistory = true;
 
 	}
@@ -169,6 +184,7 @@ export class UpscalerPass {
 
 		if ( ! this.enabled || ! this.isSupported() ) return;
 		if ( renderer !== this.renderer ) this.attach( renderer );
+		if ( ! this.temporalJitter ) return;
 		const dx = halton( this._frame + 1, 2 ), dy = halton( this._frame + 1, 3 );
 		this.lastJitter = [ dx, dy ];
 		renderer.setJitter( dx, dy );
@@ -251,11 +267,29 @@ export class UpscalerPass {
 		this._lastDimensions = dimensions;
 		const guides = this.guides( context, state );
 		const mvec = guides.mvec || guides.motion;
-		if ( ! state.displayTarget || ! guides.depth || ! mvec ) return;
+		const colorIn = this.guideOverrides?.color || state.colorTarget;
+		const colorOut = this.guideOverrides?.colorOut || state.displayTarget;
+		if ( ! colorOut || ! guides.depth || ! mvec ) {
+
+			this.lastSkippedReason = ! colorOut ? 'missing_display_target' : ! guides.depth ? 'missing_depth_guide' : 'missing_motion_vectors';
+			return;
+
+		}
+
+		this.lastSkippedReason = null;
 		const camera = context.camera;
 		const previous = context.previousCamera;
+		if ( this.cameraJumpThreshold > 0 && camera?.position && previous?.position ) {
+
+			const dx = camera.position.x - previous.position.x;
+			const dy = camera.position.y - previous.position.y;
+			const dz = camera.position.z - previous.position.z;
+			if ( Math.hypot( dx, dy, dz ) >= this.cameraJumpThreshold ) this._resetHistory = true;
+
+		}
+
 		encoder.runDenoiserPass( {
-			backend: this.backend, colorIn: state.colorTarget, colorOut: state.displayTarget,
+			backend: this.backend, colorIn, colorOut,
 			...guides, mvec, jitterX: this.lastJitter?.[ 0 ] || 0, jitterY: this.lastJitter?.[ 1 ] || 0,
 			frameTimeDeltaMs: Number( context.deltaSeconds || 1 / 60 ) * 1000,
 			dlssMode: this.settings.dlssMode, sharpness: this.sharpness,
@@ -267,7 +301,7 @@ export class UpscalerPass {
 			depthInverted: ( context.renderer || this.renderer )?.reversedDepthBuffer !== false,
 		} );
 		this._resetHistory = false;
-		state.colorTarget = state.displayTarget;
+		if ( ! this.guideOverrides?.colorOut ) state.colorTarget = colorOut;
 
 	}
 	/**
@@ -278,13 +312,16 @@ export class UpscalerPass {
 	guides( context ) {
 
 		const g = context.gBuffer || context.renderState?.gBuffer || {};
+		const o = this.guideOverrides || {};
+		const normalRoughness = o.normalRoughness ?? g.normalRoughness;
+		const albedoMetallic = o.albedoMetallic ?? g.albedoMetallic;
 		return {
-			depth: g.depth, mvec: g.motionVectors, normalRoughness: g.normalRoughness,
-			albedoMetallic: g.albedoMetallic,
-			diffAlbedo: g.diffuseAlbedo || g.albedoMetallic,
-			specAlbedo: g.specularAlbedo || g.albedoMetallic,
-			normalRough: g.normalRoughness,
-			...( g.specularHitDistance ? { specHitDist: g.specularHitDistance } : {} ),
+			depth: o.depth ?? g.depth, mvec: o.motionVectors ?? o.mvec ?? g.motionVectors,
+			normalRoughness, albedoMetallic,
+			diffAlbedo: o.diffAlbedo ?? g.diffuseAlbedo ?? albedoMetallic,
+			specAlbedo: o.specAlbedo ?? g.specularAlbedo ?? albedoMetallic,
+			normalRough: normalRoughness,
+			...( ( o.specHitDist ?? g.specularHitDistance ) ? { specHitDist: o.specHitDist ?? g.specularHitDistance } : {} ),
 		};
 
 	}

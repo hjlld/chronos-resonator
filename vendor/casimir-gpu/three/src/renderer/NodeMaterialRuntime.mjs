@@ -1,5 +1,5 @@
 import {
-	BlendMode, BufferUsage, CBufferPacker, CullMode, GpuTextureFormat, VertexFormat,
+	BlendMode, BufferUsage, CBufferPacker, CullMode, GpuTextureFormat,
 } from '@casimir-gpu/gpu';
 import { PerspectiveCamera } from '../upstream/cameras/PerspectiveCamera.mjs';
 import { AmbientLight } from '../upstream/lights/AmbientLight.mjs';
@@ -17,88 +17,15 @@ import NodeMaterial from '../upstream/materials/nodes/NodeMaterial.mjs';
 import { StorageBuffer } from './StorageBuffer.mjs';
 import { HLSLNodeBuilder } from '../tsl/HLSLNodeBuilder.mjs';
 import { canNodeMaterialMrtSplit } from '../tsl/HLSLNodeMrtHelper.mjs';
+import {
+	geometryLayoutSignature, hashSource, mergeNodeMaterialReflections, nodeVertexFormat,
+	packComputeRootConstants, streamsFor, vectorValue,
+} from '../internal/renderer/NodeMaterialHelpers.mjs';
+import { NodeUniformRing } from '../internal/renderer/NodeUniformRing.mjs';
+
+export { mergeNodeMaterialReflections, nodeVertexFormat, packComputeRootConstants };
 import { waitNextFrame, waitShaderDiagnostic } from './UniformPacker.mjs';
 import { depthCompareOf } from '../internal/renderer/DepthConvention.mjs';
-
-const vertexFormats = {
-	float: VertexFormat.FLOAT, float2: VertexFormat.FLOAT2, float3: VertexFormat.FLOAT3, float4: VertexFormat.FLOAT4,
-	int: VertexFormat.SINT, int2: VertexFormat.SINT2, int3: VertexFormat.SINT3, int4: VertexFormat.SINT4,
-	uint: VertexFormat.UINT, uint2: VertexFormat.UINT2, uint3: VertexFormat.UINT3, uint4: VertexFormat.UINT4,
-	vec2: VertexFormat.FLOAT2, vec3: VertexFormat.FLOAT3, vec4: VertexFormat.FLOAT4,
-	ivec2: VertexFormat.SINT2, ivec3: VertexFormat.SINT3, ivec4: VertexFormat.SINT4,
-	uvec2: VertexFormat.UINT2, uvec3: VertexFormat.UINT3, uvec4: VertexFormat.UINT4,
-	color: VertexFormat.FLOAT3, mat4: VertexFormat.FLOAT4,
-};
-
-/**
- * Resolves a reflected NodeAttribute vector spelling and backing BufferAttribute
- * TypedArray/normalized flag to its native hardware VertexFormat.
- * @param {string} type - TSL node attribute type.
- * @param {import('../upstream/core/BufferAttribute.mjs').BufferAttribute|null} [attribute=null] - Backing geometry attribute.
- * @returns {number} Native vertex format.
- */
-export function nodeVertexFormat( type, attribute = null ) {
-
-	const array = attribute?.isInterleavedBufferAttribute ? attribute.data?.array : attribute?.array;
-	if ( array ) {
-
-		const itemSize = Number( attribute.itemSize ) || 1;
-		const normalized = attribute.normalized === true;
-		if ( array instanceof Int16Array ) {
-
-			if ( normalized ) return itemSize <= 2 ? VertexFormat.SHORT2_SNORM : VertexFormat.SHORT4_SNORM;
-			return itemSize <= 2 ? VertexFormat.SHORT2 : VertexFormat.SHORT4;
-
-		}
-
-		if ( array instanceof Uint16Array ) {
-
-			if ( normalized ) return itemSize <= 2 ? VertexFormat.USHORT2_UNORM : VertexFormat.USHORT4_UNORM;
-			return itemSize <= 2 ? VertexFormat.USHORT2 : VertexFormat.USHORT4;
-
-		}
-
-		if ( array instanceof Int8Array ) {
-
-			return normalized ? VertexFormat.BYTE4_SNORM : VertexFormat.BYTE4;
-
-		}
-
-		if ( array instanceof Uint8Array || array instanceof Uint8ClampedArray ) {
-
-			return normalized ? VertexFormat.UCHAR4_NORMALIZED : VertexFormat.UCHAR4;
-
-		}
-
-		if ( array instanceof Int32Array ) {
-
-			return [ VertexFormat.SINT, VertexFormat.SINT2, VertexFormat.SINT3, VertexFormat.SINT4 ][ Math.min( 4, Math.max( 1, itemSize ) ) - 1 ];
-
-		}
-
-		if ( array instanceof Uint32Array ) {
-
-			return [ VertexFormat.UINT, VertexFormat.UINT2, VertexFormat.UINT3, VertexFormat.UINT4 ][ Math.min( 4, Math.max( 1, itemSize ) ) - 1 ];
-
-		}
-
-		if ( typeof Float16Array !== 'undefined' && array instanceof Float16Array ) {
-
-			return itemSize <= 2 ? VertexFormat.HALF2 : VertexFormat.HALF4;
-
-		}
-
-		if ( array instanceof Float32Array ) {
-
-			return [ VertexFormat.FLOAT, VertexFormat.FLOAT2, VertexFormat.FLOAT3, VertexFormat.FLOAT4 ][ Math.min( 4, Math.max( 1, itemSize ) ) - 1 ];
-
-		}
-
-	}
-
-	return vertexFormats[ type ] ?? VertexFormat.FLOAT;
-
-}
 
 AmbientLight.registerNode( AmbientLightNode );
 DirectionalLight.registerNode( DirectionalLightNode );
@@ -118,154 +45,6 @@ const MRT_SPLIT_COLOR_FORMATS = Object.freeze( [
 	GpuTextureFormat.RG16_FLOAT,
 ] );
 
-function hashSource( source ) {
-
-	let hash = 2166136261;
-	for ( let index = 0; index < source.length; index ++ ) {
-
-		hash ^= source.charCodeAt( index ); hash = Math.imul( hash, 16777619 );
-
-	}
-
-	return ( hash >>> 0 ).toString( 16 );
-
-}
-
-function resolveInstanceBufferStream( attribute, geometry, object, inputSlot ) {
-
-	const node = attribute.node;
-	const refProp = node?.isReferenceBufferAttributeNode ? node.referenceNode?.property : null;
-	if ( refProp === 'instanceMatrix' || ( ! refProp && object?.isInstancedMesh && geometry.instanceMatrix && attribute.type === 'vec4' && /^nodeAttribute\d+$/.test( attribute.name ) ) ) {
-
-		if ( ! geometry.instanceMatrix ) return null;
-		const floatOffset = Number( node?.bufferOffset ?? 0 );
-		const floatStride = Number( node?.bufferStride ?? 16 ) || 16;
-		return {
-			semanticName: attribute.semanticName, semanticIndex: attribute.semanticIndex ?? 0,
-			format: VertexFormat.FLOAT4, inputSlot, alignedByteOffset: 0,
-			stride: floatStride * 4, stepRate: 1, attributeName: attribute.name,
-			sourceKind: 'instanceMatrix', bufferOffset: floatOffset * 4,
-		};
-
-	}
-
-	if ( refProp === 'instanceColor' && geometry.instanceColor ) {
-
-		const floatOffset = Number( node?.bufferOffset ?? 0 );
-		const floatStride = Number( node?.bufferStride ?? 3 ) || 3;
-		return {
-			semanticName: attribute.semanticName, semanticIndex: attribute.semanticIndex ?? 0,
-			format: VertexFormat.FLOAT3, inputSlot, alignedByteOffset: 0,
-			stride: floatStride * 4, stepRate: 1, attributeName: attribute.name,
-			sourceKind: 'instanceColor', bufferOffset: floatOffset * 4,
-		};
-
-	}
-
-	return null;
-
-}
-
-function streamsFor( builder, geometry, object = null ) {
-
-	builder._ensureBufferAttributeSemantics?.();
-	return builder.getAttributesArray().map( ( attribute, inputSlot ) => {
-
-		const attrName = attribute.sourceName ?? attribute.name;
-		const view = geometry.attributes.get( attrName );
-		if ( view ) {
-
-			return {
-				semanticName: attribute.semanticName, semanticIndex: attribute.semanticIndex ?? 0,
-				format: nodeVertexFormat( attribute.type, view.attribute ), inputSlot, alignedByteOffset: 0,
-				stride: view.stride, stepRate: view.instance ? 1 : 0, attributeName: attrName,
-			};
-
-		}
-
-		const instStream = resolveInstanceBufferStream( attribute, geometry, object, inputSlot );
-		if ( instStream ) return instStream;
-		throw new Error( `NodeMaterial geometry is missing ${attrName}` );
-
-	} );
-
-}
-
-function vectorValue( value ) {
-
-	if ( value?.elements ) return value.elements;
-	if ( value?.isColor ) return [ value.r, value.g, value.b ];
-	if ( value?.isVector4 ) return [ value.x, value.y, value.z, value.w ];
-	if ( value?.isVector3 ) return [ value.x, value.y, value.z ];
-	if ( value?.isVector2 ) return [ value.x, value.y ];
-	return value;
-
-}
-
-/**
-	* Packs root constants with a strict 64-word D3D12 dispatch limit.
-	* @param {import('@casimir-gpu/gpu').ShaderReflection} reflection - Compute shader reflection.
-	* @param {Record<string, unknown>} values - Reflected cbuffer values keyed by field name.
-	* @returns {Uint8Array} Unpadded to 16-byte logical packed bytes, at most 256 bytes.
-	*/
-export function packComputeRootConstants( reflection, values ) {
-
-	const packer = new CBufferPacker( reflection, { cbuffer: 'CasimirNodeUniforms', alignment: 16 } );
-	for ( const [ name, value ] of Object.entries( values ) ) {
-
-		if ( value !== undefined && value !== null ) packer.set( name, value );
-
-	}
-
-	const bytes = packer.toUint8Array();
-	if ( bytes.byteLength > 256 ) {
-
-		throw new RangeError( `TSL compute root constants require ${bytes.byteLength} bytes; D3D12 dispatchCompute accepts at most 256 bytes (64 uint32 words).` );
-
-	}
-
-	return bytes;
-
-}
-
-/**
- * Combines the stage-specialized reflections of a NodeMaterial. DXC removes
- * stage-unused cbuffer members, so neither stage alone is a complete packing
- * description for a buffer shared by VS and PS.
- * @param {Record<string, unknown>} vertexReflection - Vertex shader reflection.
- * @param {Record<string, unknown>} fragmentReflection - Fragment shader reflection.
- * @returns {Record<string, unknown>} Reflection whose CasimirNodeUniforms descriptor contains the union.
- */
-export function mergeNodeMaterialReflections( vertexReflection, fragmentReflection ) {
-
-	const vertex = vertexReflection?.cbuffers?.find( ( entry ) => entry.name === 'CasimirNodeUniforms' );
-	const fragment = fragmentReflection?.cbuffers?.find( ( entry ) => entry.name === 'CasimirNodeUniforms' );
-	const source = [ vertex, fragment ].filter( Boolean );
-	if ( source.length === 0 ) return fragmentReflection || vertexReflection || {};
-	const vars = new Map();
-	for ( const cbuffer of source ) {
-
-		for ( const variable of cbuffer.vars || [] ) {
-
-			const key = `${variable.startOffset || 0}:${variable.name}`;
-			if ( ! vars.has( key ) ) vars.set( key, variable );
-
-		}
-
-	}
-
-	const cbuffer = {
-		...( fragment || vertex ), name: 'CasimirNodeUniforms',
-		sizeBytes: Math.max( ...source.map( ( entry ) => Number( entry.sizeBytes ) || 0 ) ),
-		vars: [ ...vars.values() ].sort( ( a, b ) => Number( a.startOffset || 0 ) - Number( b.startOffset || 0 ) ),
-	};
-	return { ...( fragmentReflection || vertexReflection || {} ),
-		ok: fragmentReflection?.ok !== false && vertexReflection?.ok !== false,
-		cbuffers: [ ...( ( fragmentReflection || vertexReflection )?.cbuffers || [] )
-			.filter( ( entry ) => entry.name !== 'CasimirNodeUniforms' ), cbuffer ] };
-
-}
-
 /** Runtime compiler, structural PSO cache, and reflected uniform packer for NodeMaterial. */
 export class NodeMaterialRuntime {
 
@@ -276,11 +55,29 @@ export class NodeMaterialRuntime {
 		this._inflightCompiles = new WeakMap();
 		this.computePipelines = new WeakMap();
 		this._pendingComputes = [];
+		this._uniformRing = new NodeUniformRing( device );
 		this.compiledShaders = 0; this.recompilations = 0; this.computeDispatches = 0;
 
 	}
 
-	async _compile( object, material, scene, camera, mrtSplit = false ) {
+	_geometryLayoutSignature( object, geometry ) {
+
+		const geo = geometry || ( object ? this.cache.getGeometry( object ) : null );
+		return geo ? geometryLayoutSignature( geo.attributes, Boolean( geo.instanceMatrix ), Boolean( geo.instanceColor ) ) : 'none';
+
+	}
+
+	isCompiled( material, object = null, geometry = null ) {
+
+		const compiled = this.materials.get( material );
+		if ( ! compiled || compiled.version !== material?.version ) return false;
+		if ( ! object && ! geometry ) return true;
+		const sig = this._geometryLayoutSignature( object, geometry );
+		return compiled.layoutSig === sig || Boolean( compiled.layoutVariants?.has( sig ) );
+
+	}
+
+	async _compile( object, material, scene, camera, mrtSplit = false, options = {} ) {
 
 		const builder = new HLSLNodeBuilder( object, this.renderer );
 		builder.mrtSplitLighting = mrtSplit === true;
@@ -294,13 +91,19 @@ export class NodeMaterialRuntime {
 		builder.build();
 		const source = `${ builder.vertexShader }\n${ builder.fragmentShader }`;
 		const structural = hashSource( source );
+		const geometry = this.cache.getGeometry( object );
+		const inputStreams = streamsFor( builder, geometry, object );
+		const streamSig = inputStreams.map( ( s ) => `${s.semanticName}${s.semanticIndex}:${s.format}:${s.stride}:${s.stepMode ?? 0}` ).join( '|' );
+		const customFormats = Array.isArray( options.colorFormats ) && options.colorFormats.length > 0 ? options.colorFormats : null;
+		const depthFormat = options.depthFormat ?? GpuTextureFormat.D32_FLOAT;
+		const blendStates = Array.isArray( options.blendStates ) && options.blendStates.length > 0 ? options.blendStates : null;
+		const layoutKey = `${ customFormats ? customFormats.join( ',' ) : 'default' }:${ depthFormat }:${ blendStates ? JSON.stringify( blendStates ) : '' }`;
 		const state = `${ material.transparent ? 't' : 'o'}:${ material.side ?? 0 }:${
-			material.depthTest === false ? 0 : 1 }:${ material.depthWrite === false ? 0 : 1 }:${ material.blending ?? BlendMode.OPAQUE }${ mrtSplit ? ':mrt4' : '' }`;
-		const key = `${ structural }:${ state }`;
+			material.depthTest === false ? 0 : 1 }:${ material.depthWrite === false ? 0 : 1 }:${ material.blending ?? BlendMode.OPAQUE }${ mrtSplit ? ':mrt4' : '' }:${ layoutKey }`;
+		const key = `${ structural }:${ state }:${ streamSig }`;
 		let pipeline = this.pipelines.get( key );
 		if ( ! pipeline ) {
 
-			const inputStreams = streamsFor( builder, this.cache.getGeometry( object ), object );
 			const vertexShader = this.device.createShaderModule( { source: builder.vertexShader, stage: 'vertex', entryPoint: 'VSMain', target: 'vs_6_6' } );
 			const fragmentShader = this.device.createShaderModule( { source: builder.fragmentShader, stage: 'fragment', entryPoint: 'PSMain', target: 'ps_6_6' } );
 			await waitShaderDiagnostic( this.device, vertexShader, `${material.type} vertex` );
@@ -314,7 +117,7 @@ export class NodeMaterialRuntime {
 			const errorBefore = Number( this.device.getLastError?.()?.seq ?? 0 );
 			const formatSpec = mrtSplit
 				? { colorFormats: MRT_SPLIT_COLOR_FORMATS }
-				: { colorFormat: GpuTextureFormat.RGBA16_FLOAT };
+				: ( customFormats ? { colorFormats: customFormats } : { colorFormat: GpuTextureFormat.RGBA16_FLOAT } );
 			const resolvedBlend = mrtSplit
 				? BlendMode.OPAQUE
 				: ( material.transparent ? ( material.blending === 2 ? BlendMode.ADDITIVE : BlendMode.ALPHA )
@@ -324,7 +127,8 @@ export class NodeMaterialRuntime {
 				cullMode: material.side === 0 ? CullMode.BACK : material.side === 1 ? CullMode.FRONT : CullMode.NONE,
 				depthTest: material.depthTest === false ? 0 : 1, depthWrite: material.depthWrite === false ? 0 : 1,
 				depthFunc: material.depthFunc ?? depthCompareOf( this.renderer ), blendMode: resolvedBlend,
-				...formatSpec, depthFormat: GpuTextureFormat.D32_FLOAT,
+				...( blendStates ? { blendStates } : {} ),
+				...formatSpec, depthFormat,
 			} );
 			await waitNextFrame( this.device );
 			const error = this.device.getLastError?.();
@@ -346,12 +150,21 @@ export class NodeMaterialRuntime {
 
 	}
 
-	async compile( object, material, scene, camera ) {
+	async compile( object, material, scene, camera, options = {} ) {
 
 		const wantMrtSplit = canNodeMaterialMrtSplit( material );
+		const layoutSig = this._geometryLayoutSignature( object );
+		const hasCustomLayout = Boolean( options?.colorFormats?.length || options?.blendStates?.length || options?.depthFormat !== undefined );
 		const current = this.materials.get( material );
-		if ( current && current.version === material.version && current.splitFlag === wantMrtSplit ) return current;
-		const inflightKey = `${material.version ?? 0}:${wantMrtSplit ? 1 : 0}`;
+		if ( ! hasCustomLayout && current && current.version === material.version && current.splitFlag === wantMrtSplit ) {
+
+			if ( current.layoutSig === layoutSig ) return current;
+			const variant = current.layoutVariants?.get( layoutSig );
+			if ( variant ) return variant;
+
+		}
+
+		const inflightKey = `${material.version ?? 0}:${wantMrtSplit ? 1 : 0}:${layoutSig}:${hasCustomLayout ? JSON.stringify( options ) : ''}`;
 		let inflightByVariant = this._inflightCompiles.get( material );
 		if ( inflightByVariant?.has( inflightKey ) ) return inflightByVariant.get( inflightKey );
 		if ( ! inflightByVariant ) {
@@ -364,10 +177,22 @@ export class NodeMaterialRuntime {
 		const job = ( async () => {
 
 			if ( current ) this.recompilations ++;
-			const forward = await this._compile( object, material, scene, camera, false );
-			const mrtSplit = wantMrtSplit ? await this._compile( object, material, scene, camera, true ) : null;
-			const record = { ...forward, mrtSplit, splitFlag: wantMrtSplit };
-			this.materials.set( material, record );
+			const forward = await this._compile( object, material, scene, camera, false, options );
+			const mrtSplit = wantMrtSplit && ! hasCustomLayout ? await this._compile( object, material, scene, camera, true ) : null;
+			const record = { ...forward, mrtSplit, splitFlag: wantMrtSplit, layoutSig };
+			const existing = this.materials.get( material );
+			if ( existing && existing.version === material.version && existing.splitFlag === wantMrtSplit ) {
+
+				if ( ! existing.layoutVariants ) existing.layoutVariants = new Map( [ [ existing.layoutSig, existing ] ] );
+				existing.layoutVariants.set( layoutSig, record );
+
+			} else {
+
+				record.layoutVariants = new Map( [ [ layoutSig, record ] ] );
+				this.materials.set( material, record );
+
+			}
+
 			return record;
 
 		} )().finally( () => {
@@ -390,15 +215,20 @@ export class NodeMaterialRuntime {
 
 		if ( ! scene ) return;
 		camera ||= new PerspectiveCamera( 60, 1, 0.1, 1000 ); camera.updateMatrixWorld?.();
-		const uniqueTargets = new Map();
+		const uniqueTargets = [];
+		const seenKeys = new Set();
 		const visit = ( object ) => {
 
 			if ( ! object?.material ) return;
+			const layoutSig = this._geometryLayoutSignature( object );
 			for ( const material of Array.isArray( object.material ) ? object.material : [ object.material ] ) {
 
-				if ( material?.isNodeMaterial && ! uniqueTargets.has( material ) ) {
+				if ( ! material?.isNodeMaterial ) continue;
+				const targetKey = `${material.uuid || material.id || uniqueTargets.length}:${layoutSig}`;
+				if ( ! seenKeys.has( targetKey ) ) {
 
-					uniqueTargets.set( material, object );
+					seenKeys.add( targetKey );
+					uniqueTargets.push( [ material, object ] );
 
 				}
 
@@ -416,15 +246,27 @@ export class NodeMaterialRuntime {
 
 		}
 
-		const entries = [ ...uniqueTargets.entries() ];
+		const entries = uniqueTargets;
 		const concurrency = Math.max( 1, Math.floor( Number( options.concurrency ) || 4 ) );
-		let cursor = 0;
+		const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+		const signal = options.signal || null;
+		const checkAbort = () => {
+
+			if ( signal?.aborted ) throw Object.assign( new Error( 'Shader compilation aborted' ), { name: 'AbortError' } );
+
+		};
+
+		checkAbort();
+		let cursor = 0, completed = 0;
 		const workers = Array.from( { length: Math.min( concurrency, entries.length ) }, async () => {
 
 			while ( cursor < entries.length ) {
 
+				checkAbort();
 				const [ material, object ] = entries[ cursor ++ ];
 				await this.compile( object, material, scene, camera );
+				completed ++;
+				onProgress?.( { completed, total: entries.length, material, object } );
 
 			}
 
@@ -486,8 +328,12 @@ export class NodeMaterialRuntime {
 		const uniforms = {};
 		for ( const uniform of builder._getAllUniforms() ) {
 
-			if ( uniform.type === 'texture' || uniform.type === 'depthTexture' || uniform.type === 'cubeTexture' ||
-				uniform.type === 'texture3D' || uniform.type === 'storageTexture' ) {
+			if ( uniform.type === 'storageTexture' ) {
+
+				uniforms[ `${ uniform.name }_srvIndex` ] = this.cache.getDescriptorIndex( this.cache.ensureTexture( uniform.node.value ), 'uav' );
+
+			} else if ( uniform.type === 'texture' || uniform.type === 'depthTexture' || uniform.type === 'cubeTexture' ||
+				uniform.type === 'texture3D' ) {
 
 				uniforms[ `${ uniform.name }_srvIndex` ] = this.cache.getDescriptorIndex( this.cache.ensureTexture( uniform.node.value ), 'srv' );
 
@@ -508,6 +354,11 @@ export class NodeMaterialRuntime {
 		uniforms.time = Number( frame.time ?? uniforms.time ?? 0 );
 		uniforms.deltaTime = Number( frame.deltaSeconds ?? uniforms.deltaTime ?? 0 );
 		uniforms.lightsIndex = frame.lights?.srvIndex ?? 0; uniforms.lightCount = frame.lights?.count ?? 0;
+		const jx = material?.receiveJitter === false ? 0 : Number( frame.jitter?.[ 0 ] ) || 0;
+		const jy = material?.receiveJitter === false ? 0 : Number( frame.jitter?.[ 1 ] ) || 0;
+		const rw = Math.max( 1, Number( frame.renderWidth ?? this.renderer?.renderWidth ?? 1 ) );
+		const rh = Math.max( 1, Number( frame.renderHeight ?? this.renderer?.renderHeight ?? 1 ) );
+		uniforms.casimirJitter = ( jx || jy ) ? [ jx * 2 / rw, - jy * 2 / rh, jx, jy ] : [ 0, 0, 0, 0 ];
 		if ( builder.mrtSplitLighting === true ) {
 
 			uniforms.casimirCurrUnjitteredVP = frame.unjitteredViewProj || frame.viewProj;
@@ -555,7 +406,15 @@ export class NodeMaterialRuntime {
 		const compiled = await this.compileCompute( computeNode ), values = {};
 		for ( const uniform of compiled.builder._getAllUniforms() ) {
 
-			if ( uniform.type === 'buffer' || uniform.type === 'storageBuffer' || uniform.type === 'indirectStorageBuffer' ) {
+			if ( uniform.type === 'storageTexture' ) {
+
+				values[ `${ uniform.name }_srvIndex` ] = this.cache.getDescriptorIndex( this.cache.ensureTexture( uniform.node.value ), 'uav' );
+
+			} else if ( uniform.type === 'texture' || uniform.type === 'depthTexture' || uniform.type === 'cubeTexture' || uniform.type === 'texture3D' ) {
+
+				values[ `${ uniform.name }_srvIndex` ] = this.cache.getDescriptorIndex( this.cache.ensureTexture( uniform.node.value ), 'srv' );
+
+			} else if ( uniform.type === 'buffer' || uniform.type === 'storageBuffer' || uniform.type === 'indirectStorageBuffer' ) {
 
 				values[ `${ uniform.name }_srvIndex` ] = this._bufferIndex( uniform );
 
@@ -571,10 +430,18 @@ export class NodeMaterialRuntime {
 		const bytes = packComputeRootConstants( compiled.reflection, values );
 		const constants = new Uint32Array( Math.ceil( bytes.byteLength / 4 ) );
 		new Uint8Array( constants.buffer ).set( bytes );
-		const count = Number( computeNode.count ?? computeNode.countNode?.value ?? 0 );
 		const groupSize = computeNode.workgroupSize || [ 64, 1, 1 ];
-		const workgroups = [ Math.ceil( count / groupSize[ 0 ] ), Math.ceil( 1 / ( groupSize[ 1 ] || 1 ) ),
-			Math.ceil( 1 / ( groupSize[ 2 ] || 1 ) ) ];
+		const gx = Math.max( 1, Math.trunc( Number( groupSize[ 0 ] ) || 64 ) );
+		const gy = Math.max( 1, Math.trunc( Number( groupSize[ 1 ] ) || 1 ) );
+		const gz = Math.max( 1, Math.trunc( Number( groupSize[ 2 ] ) || 1 ) );
+		const dispatchSize = Array.isArray( computeNode.dispatchSize ) ? computeNode.dispatchSize : null;
+		const workgroups = dispatchSize
+			? [
+				Math.max( 1, Math.ceil( ( Number( dispatchSize[ 0 ] ) || 1 ) / gx ) ),
+				Math.max( 1, Math.ceil( ( Number( dispatchSize[ 1 ] ) || 1 ) / gy ) ),
+				Math.max( 1, Math.ceil( ( Number( dispatchSize[ 2 ] ) || 1 ) / gz ) ),
+			]
+			: [ Math.max( 1, Math.ceil( Number( computeNode.count ?? computeNode.countNode?.value ?? 1 ) / gx ) ), 1, 1 ];
 		const encoder = this.device.createCommandEncoder();
 		this.lastCompute = { shader: compiled.builder.computeShader, constants: Array.from( constants ) };
 		if ( options.submit === false ) {
@@ -603,10 +470,24 @@ export class NodeMaterialRuntime {
 
 	}
 
+	beginUniformFrame() {
+
+		this._uniformRing.beginFrame();
+
+	}
+
+	flushUniformRing() {
+
+		return this._uniformRing.flush();
+
+	}
+
 	prepareDraw( encoderState, object, material, geometry, frame, useMrt = false ) {
 
-		const compiled = this.materials.get( material );
-		if ( ! compiled ) throw new Error( `NodeMaterial is not compiled: ${material.type}` );
+		const baseCompiled = this.materials.get( material );
+		if ( ! baseCompiled ) throw new Error( `NodeMaterial is not compiled: ${material.type}` );
+		const layoutSig = this._geometryLayoutSignature( object, geometry );
+		const compiled = baseCompiled.layoutVariants?.get( layoutSig ) || baseCompiled;
 		const active = ( useMrt && frame?.splitLightingActive === true && compiled.mrtSplit )
 			? compiled.mrtSplit : compiled;
 		active.builder._reflection = active.reflection;
@@ -625,19 +506,33 @@ export class NodeMaterialRuntime {
 
 		}
 
-		let entry = encoderState._uniforms.get( object )?.get( active.key );
-		if ( ! entry || entry.bytes < bytes.byteLength ) {
+		let cbvHandles, cbvOffsets = null, cbvSizes = null;
+		if ( this._uniformRing.active ) {
 
-			if ( entry?.buffer ) this.device.destroy( entry.buffer );
-			entry = { buffer: this.device.createBuffer( { sizeBytes: Math.max( bytes.byteLength, 256 ),
-				usage: BufferUsage.STORAGE | BufferUsage.COPY_DST, label: `${material.type} node uniforms` } ), bytes: Math.max( bytes.byteLength, 256 ) };
-			if ( ! encoderState._uniforms.has( object ) ) encoderState._uniforms.set( object, new Map() );
-			encoderState._uniforms.get( object ).set( active.key, entry );
-			encoderState._uniformEntries?.add( entry.buffer );
+			const slice = this._uniformRing.allocate( bytes );
+			cbvHandles = [ slice.buffer ];
+			cbvOffsets = [ slice.offset, 0, 0, 0, 0, 0, 0, 0 ];
+			cbvSizes = [ slice.size, 0, 0, 0, 0, 0, 0, 0 ];
+
+		} else {
+
+			let entry = encoderState._uniforms.get( object )?.get( active.key );
+			if ( ! entry || entry.bytes < bytes.byteLength ) {
+
+				if ( entry?.buffer ) this.device.destroy( entry.buffer );
+				entry = { buffer: this.device.createBuffer( { sizeBytes: Math.max( bytes.byteLength, 256 ),
+					usage: BufferUsage.STORAGE | BufferUsage.COPY_DST, label: `${material.type} node uniforms` } ), bytes: Math.max( bytes.byteLength, 256 ) };
+				if ( ! encoderState._uniforms.has( object ) ) encoderState._uniforms.set( object, new Map() );
+				encoderState._uniforms.get( object ).set( active.key, entry );
+				encoderState._uniformEntries?.add( entry.buffer );
+
+			}
+
+			if ( ! this.device.writeBuffer( entry.buffer, 0, bytes ) ) throw new Error( 'NodeMaterial uniform upload failed' );
+			cbvHandles = [ entry.buffer ];
 
 		}
 
-		if ( ! this.device.writeBuffer( entry.buffer, 0, bytes ) ) throw new Error( 'NodeMaterial uniform upload failed' );
 		const buffers = active.streams.map( ( stream ) => {
 
 			if ( stream.sourceKind === 'instanceMatrix' ) {
@@ -659,12 +554,13 @@ export class NodeMaterialRuntime {
 			return { buffer: view.resource, offset: view.offset, stride: view.stride };
 
 		} );
-		return { pipeline: active.pipeline, cbvHandles: [ entry.buffer ], vertexInputs: active.streams, vertexBuffers: buffers };
+		return { pipeline: active.pipeline, cbvHandles, cbvOffsets, cbvSizes, vertexInputs: active.streams, vertexBuffers: buffers };
 
 	}
 
 	dispose() {
 
+		this._uniformRing.dispose();
 		for ( const compiled of this.pipelines.values() ) for ( const resource of [ compiled.pipeline, compiled.vertexShader, compiled.fragmentShader ] ) this.device.destroy( resource );
 		this.pipelines.clear(); this.materials = new WeakMap();
 

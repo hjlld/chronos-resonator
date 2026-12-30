@@ -53,6 +53,7 @@ struct VgActiveInstance {
 	uint materialCount;
 	float maxWpoDisplacement;
 	uint pad1;
+	float4 instanceColor;
 };
 
 struct VgVisibleCluster {
@@ -87,6 +88,7 @@ struct VgSurfaceInput {
 	float time;
 	float deltaTime;
 	uint instanceId;
+	float3 instanceColor;
 	VgMaterialRecord material;
 };
 

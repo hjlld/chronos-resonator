@@ -1,6 +1,6 @@
 import {
-	BARRIER_KINDS, BARRIER_RESOURCE_KINDS, COMBINERS, COMPOSITE_MODES, OP, QUEUES,
-	RESOURCE_STATES, SHADING_RATES, constants, count, handle,
+	BARRIER_KINDS, BARRIER_RESOURCE_KINDS, COMBINERS, COMPOSITE_MODES, CONST_FLAG_EXPLICIT_SYNC,
+	CONST_FLAG_INDIRECT_STRIDE_20, OP, QUEUES, RESOURCE_STATES, SHADING_RATES, constants, count, handle,
 } from './binary-command-common.mjs';
 import { installBinaryCommandResourceMethods } from './binary-command-resource-methods.mjs';
 import { textureFormatEnum } from './src/helpers.mjs';
@@ -182,6 +182,26 @@ export class BinaryCommandEncoder {
 	}
 
 	/**
+		* Zero-fills a 4-byte-aligned sub-range of any raw or structured GPU buffer on the GPU timeline.
+		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["clearBuffer"]>[0]} buffer - Destination GPU buffer.
+		* @param {number} [offsetBytes=0] - 4-byte aligned byte offset into the buffer.
+		* @param {number} [sizeBytes=0] - 4-byte aligned byte length to clear (0 clears to the end of the buffer).
+		* @param {Record<string, unknown>} [options] - Target queue hint (`direct` or `compute`).
+		* @returns {this} This encoder.
+		*/
+	clearBuffer( buffer, offsetBytes = 0, sizeBytes = 0, options = {} ) {
+
+		const queue = QUEUES[ String( options.queue ?? 'direct' ).toLowerCase() ] ?? count( options.queue );
+		this._begin( OP.CLEAR_BUFFER )
+			._u32( handle( buffer ) )
+			._u32( count( offsetBytes ) )
+			._u32( count( sizeBytes ) )
+			._u32( queue );
+		return this._push( OP.CLEAR_BUFFER );
+
+	}
+
+	/**
 		* Begins a render pass and configures attachments.
 		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["beginRenderPass"]>[0]} [desc] - Color, depth, stencil, and optional shading-rate state.
 		* @returns {this} This encoder.
@@ -208,7 +228,20 @@ export class BinaryCommandEncoder {
 			._u32( stencil.clear ?? desc.stencilClear ?? 0 );
 		const renderWidth = Math.max( 0, Math.trunc( Number( desc.width ?? desc.renderWidth ?? 0 ) || 0 ) );
 		const renderHeight = Math.max( 0, Math.trunc( Number( desc.height ?? desc.renderHeight ?? 0 ) || 0 ) );
-		if ( colorCount === 0 && depthHandle === 0 && renderWidth > 0 && renderHeight > 0 ) {
+		const colorLayers = [ 0, 1, 2, 3 ].map( ( i ) => count( colors[ i ]?.arrayLayer ) );
+		const colorMips = [ 0, 1, 2, 3 ].map( ( i ) => count( colors[ i ]?.mipLevel ) );
+		const depthLayer = count( desc.depth?.arrayLayer );
+		const depthMip = count( desc.depth?.mipLevel );
+		const hasSubresource = depthLayer > 0 || depthMip > 0 ||
+			colorLayers.some( ( v ) => v > 0 ) || colorMips.some( ( v ) => v > 0 );
+		if ( hasSubresource ) {
+
+			payload._u32( renderWidth )._u32( renderHeight );
+			for ( let i = 0; i < 4; i ++ ) payload._u32( colorLayers[ i ] );
+			for ( let i = 0; i < 4; i ++ ) payload._u32( colorMips[ i ] );
+			payload._u32( depthLayer )._u32( depthMip );
+
+		} else if ( colorCount === 0 && depthHandle === 0 && renderWidth > 0 && renderHeight > 0 ) {
 
 			payload._u32( renderWidth )._u32( renderHeight );
 
@@ -356,8 +389,8 @@ export class BinaryCommandEncoder {
 	}
 
 	/**
-		* Encodes a GPU-driven bindless DrawIndexed ExecuteIndirect (24-byte stride: drawId + DrawIndexedArgs).
-		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["executeIndirectDrawIndexed"]>[0]} [desc] - Bindless graphics pipeline, index buffer, args/count buffers, and constants.
+		* Encodes a GPU-driven bindless DrawIndexed ExecuteIndirect (24-byte Casimir stride by default, or 20-byte standard D3D12/WebGPU stride when `argsStride === 20`).
+		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["executeIndirectDrawIndexed"]>[0]} [desc] - Bindless graphics pipeline, index buffer, args/count buffers, stride, and constants.
 		* @returns {this} This encoder.
 		*/
 	executeIndirectDrawIndexed( desc = {} ) {
@@ -372,7 +405,12 @@ export class BinaryCommandEncoder {
 			._u32( count( desc.maxCommandCount, 1 ) )
 			._u32( handle( desc.countBuffer ) )
 			._u32( count( desc.countOffsetBytes ) );
-		constants( payload, desc.constants, desc.explicitSync === true || desc.sync === 'explicit' );
+		const n = count( desc.constants?.length, 0, 64 );
+		let flags = n;
+		if ( desc.explicitSync === true || desc.sync === 'explicit' ) flags = ( flags | CONST_FLAG_EXPLICIT_SYNC ) >>> 0;
+		if ( Number( desc.argsStride ) === 20 || desc.drawId === false ) flags = ( flags | CONST_FLAG_INDIRECT_STRIDE_20 ) >>> 0;
+		payload._u32( flags );
+		for ( let index = 0; index < 64; index ++ ) payload._u32( desc.constants?.[ index ] ?? 0 );
 		return this._push( OP.EXECUTE_INDIRECT_DRAW_INDEXED );
 
 	}
@@ -508,6 +546,16 @@ export class BinaryCommandEncoder {
 			._u32( handle( texture ) )._u32( count( options.frameIndex ) )
 			._u32( loop )._f32( Number.isFinite( Number( options.playbackTimeSec ) )
 				? Number( options.playbackTimeSec ) : 0 ) );
+
+	}
+
+	/**
+		* Number of command bytes encoded so far in this encoder.
+		* @type {number}
+		*/
+	get byteLength() {
+
+		return this._cursor;
 
 	}
 

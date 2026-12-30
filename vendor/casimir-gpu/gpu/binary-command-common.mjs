@@ -29,9 +29,11 @@ export const OP = Object.freeze( {
 	RESOURCE_BARRIER: 51,
 	CLEAR_UAV_UINT: 52,
 	EXECUTE_INDIRECT_DRAW_INDEXED: 53,
+	CLEAR_BUFFER: 54,
 } );
 
 export const CONST_FLAG_EXPLICIT_SYNC = 0x80000000;
+export const CONST_FLAG_INDIRECT_STRIDE_20 = 0x40000000;
 
 export const RESOURCE_STATES = Object.freeze( {
 	common: 0,

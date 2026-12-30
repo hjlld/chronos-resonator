@@ -34,15 +34,35 @@ export function depthCompareOf( rendererOrFrame ) {
 }
 
 /**
- * Remaps an OpenGL [-1, 1] clip-space projection matrix in-place to D3D12 [0, 1]
+ * Remaps a camera projection matrix in-place to D3D12 [0, 1] clip-space depth
  * (Reversed-Z [1, 0] when reversedZ is true, Forward-Z [0, 1] when false).
+ * Handles both OpenGL [-1, 1] cameras (default) and WebGPU [0, 1] cameras
+ * (`coordinateSystem === 2001`, with optional `_reversedDepth`) without double-remapping.
  * @param {{ elements: number[] | Float32Array }} projection - Matrix4-like projection matrix.
  * @param {boolean} [reversedZ=true] - Whether to remap to Reversed-Z.
+ * @param {{ coordinateSystem?: number; _reversedDepth?: boolean } | null} [camera=null] - Optional source camera.
  * @returns {{ elements: number[] | Float32Array }} The mutated projection matrix.
  */
-export function remapProjectionToD3D12( projection, reversedZ = true ) {
+export function remapProjectionToD3D12( projection, reversedZ = true, camera = null ) {
 
 	const e = projection.elements;
+	const isWebGpuDepth = camera?.coordinateSystem === 2001;
+	if ( isWebGpuDepth ) {
+
+		const alreadyReversed = camera._reversedDepth === true;
+		if ( alreadyReversed === reversedZ ) return projection;
+		for ( let column = 0; column < 4; column ++ ) {
+
+			const zIndex = column * 4 + 2;
+			const wIndex = column * 4 + 3;
+			e[ zIndex ] = e[ wIndex ] - e[ zIndex ];
+
+		}
+
+		return projection;
+
+	}
+
 	for ( let column = 0; column < 4; column ++ ) {
 
 		const zIndex = column * 4 + 2;

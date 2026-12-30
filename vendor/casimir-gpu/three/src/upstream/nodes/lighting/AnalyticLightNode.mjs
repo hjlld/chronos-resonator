@@ -199,14 +199,13 @@ class AnalyticLightNode extends LightingNode {
 	setupShadow( builder ) {
 
 		const { renderer } = builder;
+		const customShadowNode = this.light?.shadow?.shadowNode;
 
-		if ( renderer.shadowMap.enabled === false ) return;
+		if ( customShadowNode === undefined && renderer.shadowMap.enabled === false ) return;
 
 		let shadowColorNode = this.shadowColorNode;
 
 		if ( shadowColorNode === null ) {
-
-			const customShadowNode = this.light.shadow.shadowNode;
 
 			let shadowNode;
 

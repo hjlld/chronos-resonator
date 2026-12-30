@@ -1,7 +1,8 @@
 import { RT_COMMON_HEADER } from './RTShaderLibrary.mjs';
 
 /**
-		* Builds the ReSTIR direct-illumination shader.
+		* Builds the ReSTIR direct-illumination shader with low-register proxy BSDF candidate
+		* selection, optional WorldLightGrid culling, and unbiased full multi-scatter BRDF shading.
 		* @returns {string} HLSL source.
 		*/
 export function buildRestirDiShader() {
@@ -32,6 +33,24 @@ float3 EvaluateDirectLight(RTSurface surface, LightData light,
 		if (any(isnan(rgb)) || any(isinf(rgb))) rgb = 0.0f;
 		targetPdf = max(DILuminance(rgb), 0.0f);
 		return rgb;
+}
+float EvaluateDirectLightProxy(RTSurface surface, LightData light, float3 viewDirection) {
+		float3 L;
+		float maxDist;
+		float attenuation = casimirEvaluateLightAttenuation(light, surface.position, L, maxDist);
+		if (attenuation <= 0.0f) return 0.0f;
+		float lightLum = RTLightLuminance(light.colorType.rgb) * attenuation;
+		return lightLum * RTProxyBrdfWeight(
+			surface.baseColor, surface.roughness, surface.metalness,
+			surface.normal, viewDirection, L);
+}
+void ClearBit128(inout uint4 mask, uint index) {
+		uint word = index >> 5u;
+		uint bit = ~(1u << (index & 31u));
+		if (word == 0u) mask.x &= bit;
+		else if (word == 1u) mask.y &= bit;
+		else if (word == 2u) mask.z &= bit;
+		else if (word == 3u) mask.w &= bit;
 }
 void MergeDI(inout DIReservoir current, DIReservoir old,
 		RTSurface surface, StructuredBuffer<LightData> lights,
@@ -82,27 +101,42 @@ bool DIConsistent(uint2 pixel, uint2 otherPixel, float centerDepth,
 		uint seed = id.x + id.y * g2.z + g3.w * 747796405u;
 		DIReservoir reservoir = (DIReservoir)0;
 		uint excludedPlusOne = asuint(jitter.z) >> 16u;
-		uint activeLightCount = (excludedPlusOne > 0u && lightCount > 1u) ? (lightCount - 1u) : lightCount;
-		if (!RTIsSkyDepth(centerDepth) && surface.alpha > 0.0f && lightCount > 0u && !(excludedPlusOne == 1u && lightCount == 1u)) {
-		float3 viewDirection = normalize(cameraPosition.xyz - surface.position);
-		float targetPdf = 0.0f;
-		uint candidates = min(8u, activeLightCount);
-		for (uint i = 0u; i < candidates; ++i) {
-		uint rawPick = min((uint)(RTUnit(seed + i * 97u) * float(activeLightCount)), activeLightCount - 1u);
-		uint lightIndex = (excludedPlusOne > 0u && rawPick >= (excludedPlusOne - 1u)) ? (rawPick + 1u) : rawPick;
-		lightIndex = min(lightIndex, lightCount - 1u);
-		float candidatePdf;
-		float3 contribution = EvaluateDirectLight(surface, lights[lightIndex],
-			viewDirection, candidatePdf);
-		float weight = candidatePdf * float(activeLightCount);
-		float total = reservoir.weightSum + weight;
-		if (RTUnit(seed + i * 193u + 7u) * max(total, 1.0e-6f) < weight) {
-			reservoir.lightIndex = lightIndex;
-			reservoir.targetPdf = candidatePdf;
-			reservoir.cachedContribution = contribution;
+		uint lightGridSrv = asuint(configPadding.z) >> 16u;
+		if (!RTIsSkyDepth(centerDepth) && surface.alpha > 0.0f && lightCount > 0u) {
+		uint4 activeMask = RTQueryWorldLightGrid(lightGridSrv, surface.position, lightCount);
+		if (excludedPlusOne > 0u && (excludedPlusOne - 1u) < lightCount) {
+			ClearBit128(activeMask, excludedPlusOne - 1u);
 		}
-		reservoir.weightSum = total;
-		reservoir.M++;
+		uint activeCount = RTCountMaskBits(activeMask);
+		if (activeCount > 0u) {
+		float3 viewDirection = normalize(cameraPosition.xyz - surface.position);
+		uint candidates = min(8u, activeCount);
+		float proxySum = 0.0f;
+		float chosenProxy = 0.0f;
+		uint chosenLight = 0u;
+		uint sampledM = 0u;
+		for (uint i = 0u; i < candidates; ++i) {
+		uint rank = min((uint)(RTUnit(seed + i * 97u) * float(activeCount)), activeCount - 1u);
+		uint lightIndex = min(RTSelectMaskBit(activeMask, rank), lightCount - 1u);
+		float proxyPdf = EvaluateDirectLightProxy(surface, lights[lightIndex], viewDirection);
+		float weight = proxyPdf * float(activeCount);
+		proxySum += weight;
+		sampledM++;
+		if (weight > 0.0f && RTUnit(seed + i * 193u + 7u) * max(proxySum, 1.0e-6f) < weight) {
+			chosenLight = lightIndex;
+			chosenProxy = proxyPdf;
+		}
+		}
+		if (chosenProxy > 1.0e-7f && sampledM > 0u) {
+			float exactPdf = 0.0f;
+			float3 exactContribution = EvaluateDirectLight(surface, lights[chosenLight],
+				viewDirection, exactPdf);
+			reservoir.lightIndex = chosenLight;
+			reservoir.targetPdf = exactPdf;
+			reservoir.cachedContribution = exactContribution;
+			// Preserve exact unbiased W = proxySum / (M * chosenProxy) under exact targetPdf.
+			reservoir.weightSum = (proxySum / chosenProxy) * exactPdf;
+			reservoir.M = sampledM;
 		}
 		if (g3.z != 0u) {
 		float2 previousUv = uv + RTLoad4(g1.y, id.xy).xy;
@@ -132,17 +166,15 @@ bool DIConsistent(uint2 pixel, uint2 otherPixel, float centerDepth,
 			}
 		}
 		}
-		if (reservoir.lightIndex < lightCount) {
+		if (reservoir.M > 0u && reservoir.lightIndex < lightCount) {
 		LightData light = lights[reservoir.lightIndex];
-		float3 toLight = light.directionIntensity.xyz;
-		float maximum = 10000.0f;
-		if (light.colorType.w > 0.5f) {
-			toLight = light.positionRange.xyz - surface.position;
-			maximum = max(length(toLight) - 0.01f, 0.0f);
-		}
+		float3 toLight;
+		float maximum;
+		casimirEvaluateLightAttenuation(light, surface.position, toLight, maximum);
 		if (RTTraceVisibility(tlas, table, surface.position +
-			surface.normal * config.y, normalize(toLight), maximum, 0x02u)) {
+			surface.normal * config.y, toLight, maximum, 0x02u)) {
 			reservoir.weightSum = 0.0f;
+		}
 		}
 		}
 		}

@@ -2,6 +2,7 @@ import {
 	BufferUsage,
 } from './cache-dependencies.mjs';
 import { TextureResourceStore } from './TextureResourceStore.mjs';
+import { resolveGeometryIndex } from '../internal/renderer/NodeMaterialHelpers.mjs';
 import { GeometryMorphStore } from './GeometryMorphStore.mjs';
 import { uploadCacheBuffer } from './GpuBufferUpload.mjs';
 
@@ -288,16 +289,7 @@ export class GpuResourceCache {
 
 		if ( geometry.index ) {
 
-			const attribute = geometry.index; const data = rawBytes( attribute );
-			const range = geometry.drawRange || { start: 0, count: Infinity };
-			const start = Math.max( 0, Math.min( attribute.count, Math.floor( range.start || 0 ) ) );
-			const available = Math.max( 0, attribute.count - start );
-			const count = Math.min( available, Math.max( 0, Math.floor( range.count ?? Infinity ) ) );
-			const bytesPerIndex = attribute.array.BYTES_PER_ELEMENT || 2;
-			record.index = { attribute: geometry.index, resource: this._buffer( { sizeBytes: data.byteLength, usage: BufferUsage.INDEX | BufferUsage.COPY_DST, bindless: true, label: 'indices' }, data ),
-				format: attribute.array instanceof Uint32Array ? 'uint32' : 'uint16',
-				offset: ( attribute.byteOffset ?? 0 ) + start * bytesPerIndex, count };
-			record.resources.push( record.index.resource );
+			record.index = resolveGeometryIndex( this, geometry, record, rawBytes );
 
 		} else {
 

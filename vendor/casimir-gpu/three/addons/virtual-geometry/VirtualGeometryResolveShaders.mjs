@@ -102,6 +102,7 @@ struct VgActiveInstance {
 	uint materialCount;
 	float maxWpoDisplacement;
 	uint skinBonesSrvs;
+	float4 instanceColor;
 };
 
 struct VgVisibleCluster {
@@ -377,7 +378,7 @@ void PbrResolveCS(uint3 tid : SV_DispatchThreadID) {
 	uint matIdx = inst.materialBase + min(matSlot, max(1u, inst.materialCount) - 1u);
 	VgMaterialRecord mat = materials[matIdx];
 
-	float3 base = mat.baseColor.rgb;
+	float3 base = mat.baseColor.rgb * inst.instanceColor.rgb;
 	if (mat.texMaps0.x != 0u) {
 		Texture2D<float4> baseTex = ResourceDescriptorHeap[NonUniformResourceIndex(mat.texMaps0.x)];
 		base *= baseTex.SampleGrad(CasimirLinearWrapSampler, uvFlip, uvDx, uvDy).rgb;

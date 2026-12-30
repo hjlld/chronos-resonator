@@ -77,13 +77,32 @@ export function installBufferReadbackBindings( device, context ) {
 		async readbackBufferAsync( buffer, offsetBytes = 0, sizeBytes = 0, options = {} ) {
 
 			const nativeBuffer = unwrap( buffer );
-			const nativeOffset = Math.max( 0, Math.trunc( Number( offsetBytes ) || 0 ) );
-			const nativeSize = Math.max( 0, Math.trunc( Number( sizeBytes ) || 0 ) );
+			const rawOffset = Number( offsetBytes );
+			const rawSize = Number( sizeBytes );
+			const nativeOffset = Math.trunc( rawOffset || 0 );
+			const nativeSize = Math.trunc( rawSize || 0 );
 			const requestId = Number( options.requestId ) || ( ( Math.random() * 0xFFFFFFFF ) >>> 0 ) || 1;
-			if ( ! context.raw || ! nativeBuffer || ! nativeSize ||
-			typeof context.raw.submitBinaryCommands !== 'function' ) {
+			if ( ! context.raw || typeof context.raw.submitBinaryCommands !== 'function' ) {
 
 				throw new Error( 'Buffer readback requires an initialized native GPU device' );
+
+			}
+
+			if ( ! nativeBuffer ) {
+
+				throw new TypeError( 'Buffer readback requires a valid buffer resource' );
+
+			}
+
+			if ( ! Number.isFinite( rawOffset ) || nativeOffset < 0 || ( nativeOffset % 4 ) !== 0 ) {
+
+				throw new RangeError( `Buffer readback offsetBytes (${offsetBytes}) must be a non-negative multiple of 4` );
+
+			}
+
+			if ( ! Number.isFinite( rawSize ) || nativeSize <= 0 || nativeSize > 65536 || ( nativeSize % 4 ) !== 0 ) {
+
+				throw new RangeError( `Buffer readback sizeBytes (${sizeBytes}) must be a multiple of 4 in (0, 65536]` );
 
 			}
 

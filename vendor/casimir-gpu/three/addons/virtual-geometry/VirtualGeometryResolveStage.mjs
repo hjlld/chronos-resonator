@@ -410,6 +410,11 @@ export function recordVirtualGeometryOutputStage( encoder, pass, opts ) {
 
 	}
 
-	if ( renderState ) renderState.targetsPrepopulated = true;
+	if ( renderState && renderState.offscreen !== true &&
+		( ! renderer?._renderState || renderState === renderer._renderState ) ) {
+
+		renderState.targetsPrepopulated = true;
+
+	}
 
 }

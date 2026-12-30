@@ -284,7 +284,8 @@ export class RTPassBase {
 		const temporalJitterActive = jitterActive && renderer.renderGraph?.passes?.some( ( entry ) =>
 			entry.enabled && entry.pass?.enabled !== false &&
 			( entry.pass?.isTemporalUpscaler === true || entry.pass?.isTemporalDenoiser === true ) );
-		if ( this._passKind === 'path' ) this.sampleCount = changed ? 1 : this.sampleCount + 1;
+		if ( this._passKind === 'path' && this.accumulation === 'none' ) this.sampleCount = 1;
+		else if ( this._passKind === 'path' ) this.sampleCount = changed ? 1 : this.sampleCount + 1;
 		else this.sampleCount = changed ? 1 : this.sampleCount + 1;
 		const constants = new Uint32Array( 64 );
 		const floats = new Float32Array( constants.buffer );
@@ -338,11 +339,18 @@ export class RTPassBase {
 		constants[ 13 ] = this._passKind === 'shadow'
 			? Math.max( 1, Math.min( 8, this.samplesPerPixel || 1 ) )
 			: ( this._passKind === 'path' && temporalJitterActive ? 1 : this.sampleCount );
+		const pathExtraFlags = this._passKind === 'path'
+			? ( ( this.primaryVisibility === 'gbuffer' ? 0x10 : 0 ) |
+				( this.accumulation === 'none' ? 0x20 : 0 ) |
+				( this.useWorldRadianceCache === true ? 0x40 : 0 ) |
+				( ( Math.max( 1, Math.min( 32, Math.trunc( Number( this.lightCandidates ) || 8 ) ) ) & 0x3f ) << 8 ) |
+				( ( ( Number( this._activeEmissiveSrv ) || 0 ) & 0xffff ) << 16 ) ) >>> 0
+			: 0;
 		constants[ 14 ] = reservoirs
 			? ( this._historyValid ? 1 : 0 )
 			: ( this._passKind === 'path'
-				? Math.max( 1, Math.min( 8, this.samplesPerFrame || 1 ) ) |
-			( this.toneMap !== false ? 8 : 0 )
+				? ( ( Math.max( 1, Math.min( 8, this.samplesPerFrame || 1 ) ) |
+			( this.toneMap !== false ? 8 : 0 ) ) | pathExtraFlags ) >>> 0
 				: ( Number.isInteger( this.lightIndex ) && this.lightIndex >= 0
 					? this.lightIndex : 0xffffffff ) );
 		constants[ 15 ] = this._frame;
@@ -360,7 +368,11 @@ export class RTPassBase {
 		const splitActive = renderer._needsSplitLighting?.() === true;
 		const reversedZ = renderer?.reversedDepthBuffer !== false;
 		const spp = Math.max( 1, Math.min( 8, Math.trunc( this.samplesPerPixel || 1 ) ) );
-		constants[ 22 ] = ( allOpaque ? 1 : 0 ) | ( env.isCube ? 2 : 0 ) | ( splitActive ? 4 : 0 ) | ( reversedZ ? 8 : 0 ) | ( spp << 8 );
+		const worldLightGrid = this.worldLightGrid || context.renderState?.worldLightGrid || renderer._worldLightGrid;
+		const lightGridSrv = worldLightGrid?.enabled && worldLightGrid.gridSrvIndex > 0
+			? ( worldLightGrid.gridSrvIndex & 0xffff ) : 0;
+		constants[ 22 ] = ( ( allOpaque ? 1 : 0 ) | ( env.isCube ? 2 : 0 ) | ( splitActive ? 4 : 0 ) |
+			( reversedZ ? 8 : 0 ) | ( spp << 8 ) | ( lightGridSrv << 16 ) ) >>> 0;
 		const gW = gBuffer.depth?.width || fullWidth;
 		const gH = gBuffer.depth?.height || fullHeight;
 		constants[ 23 ] = ( gW & 0xffff ) | ( ( gH & 0xffff ) << 16 );

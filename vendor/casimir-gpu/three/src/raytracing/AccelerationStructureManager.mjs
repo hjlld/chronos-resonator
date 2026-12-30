@@ -100,6 +100,7 @@ export class AccelerationStructureManager {
 		this._liveScenes = new Set();
 		this._blasBindings = new WeakMap();
 		this._updateMode = 'auto';
+		this._asyncBuild = false;
 		this._dirtyObjects = new WeakSet();
 		this.stats = {
 			createBLAS: 0, updateBLAS: 0, createTLAS: 0, updateTLAS: 0,
@@ -117,6 +118,18 @@ export class AccelerationStructureManager {
 	setUpdateMode( mode ) {
 
 		this._updateMode = mode === 'manual' ? 'manual' : 'auto';
+		return this;
+
+	}
+
+	/**
+	 * Enables or disables routing dynamic BLAS/TLAS updates onto the Async Compute Queue when an encoder is provided.
+	 * @param {boolean} enabled - Whether ensure() routes updates to the Async Compute Queue by default.
+	 * @returns {this} This manager.
+	 */
+	setAsyncBuild( enabled ) {
+
+		this._asyncBuild = enabled === true;
 		return this;
 
 	}
@@ -429,7 +442,9 @@ export class AccelerationStructureManager {
 			let updated = false;
 			if ( sceneRecord.pendingEncoder ) {
 
-				sceneRecord.pendingEncoder.updateBLAS( record.blas, build );
+				const updateDesc = sceneRecord.pendingQueue === 'compute'
+					? { ...build, queue: 'compute' } : build;
+				sceneRecord.pendingEncoder.updateBLAS( record.blas, updateDesc );
 				updated = true;
 
 			} else {
@@ -489,18 +504,19 @@ export class AccelerationStructureManager {
 
 	}
 
-	_collect( scene, encoder ) {
+	_collect( scene, encoder, queue = null ) {
 
 		const existing = this.scenes.get( scene );
 		const record = existing ?? {
 			blas: new Map(), tlas: null, instances: [], mapping: new Map(),
-			signature: 0, pendingEncoder: null, _instanceCount: 0,
+			signature: 0, pendingEncoder: null, pendingQueue: 'direct', _instanceCount: 0,
 			_collectVisible: null, _visibleObjects: [], _slots: new WeakMap(),
 			_initialized: false, _structureDirty: true,
 		};
 		this.scenes.set( scene, record );
 		this._liveScenes.add( scene );
 		record.pendingEncoder = encoder ?? null;
+		record.pendingQueue = queue ?? ( this._asyncBuild ? 'compute' : 'direct' );
 
 		if ( this._updateMode === 'manual' && record._initialized && ! record._structureDirty ) {
 
@@ -581,7 +597,9 @@ export class AccelerationStructureManager {
 		if ( ! scene?.traverseVisible ) throw new TypeError( 'ensure requires a Scene or Object3D' );
 		const encoder = typeof options.updateBLAS === 'function' || typeof options.updateTLAS === 'function'
 			? options : options.encoder;
-		const record = this._collect( scene, encoder ), instances = record.instances;
+		const queue = options?.queue === 'compute' ? 'compute'
+			: ( options?.queue === 'direct' ? 'direct' : ( this._asyncBuild ? 'compute' : 'direct' ) );
+		const record = this._collect( scene, encoder, queue ), instances = record.instances;
 		if ( ! instances.length ) return null;
 		let tlasSignature = 2166136261;
 		for ( let index = 0; index < instances.length; index ++ ) {
@@ -609,7 +627,7 @@ export class AccelerationStructureManager {
 		} else if ( record.signature !== tlasSignature ) {
 
 			const updated = encoder
-				? ( encoder.updateTLAS( record.tlas, instances ), true )
+				? ( encoder.updateTLAS( record.tlas, instances, queue === 'compute' ? { queue: 'compute' } : undefined ), true )
 				: this.device.updateTLAS( record.tlas, instances );
 			if ( ! updated ) throw new Error( 'Native GPU failed to update a TLAS' );
 			this.stats.updateTLAS ++;

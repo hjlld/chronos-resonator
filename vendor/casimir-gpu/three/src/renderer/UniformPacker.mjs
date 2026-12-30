@@ -13,22 +13,28 @@ export function waitNextFrame( device ) {
 
 export async function waitShaderDiagnostic( device, shader, label = 'shader' ) {
 
+	const stage = /vertex/i.test( label ) ? 'vertex' : /fragment/i.test( label ) ? 'fragment' : /compute/i.test( label ) ? 'compute' : 'shader';
+	const shaderHandle = Number( shader?.handle || 0 );
 	if ( typeof device?.waitForShader === 'function' ) {
 
-		const result = await device.waitForShader( shader, { label } );
-		return result.diagnostic;
+		try { return ( await device.waitForShader( shader, { label } ) ).diagnostic; } catch ( cause ) {
+
+			if ( cause && typeof cause === 'object' ) Object.assign( cause, { name: 'ShaderCompilationError', stage: cause.stage ?? stage, shaderHandle: cause.shaderHandle ?? shaderHandle } );
+			throw cause;
+
+		}
 
 	}
 
 	for ( let attempt = 0; attempt < 240; attempt ++ ) {
 
 		const diagnostic = device.getLastShaderDiag( shader );
-		if ( diagnostic && Number( diagnostic.shaderHandle ) === Number( shader?.handle ) && ! diagnostic.staleDiagnostic ) {
+		if ( diagnostic && Number( diagnostic.shaderHandle ) === shaderHandle && ! diagnostic.staleDiagnostic ) {
 
 			if ( diagnostic.ok === false || diagnostic.success === false || Number( diagnostic.errorCount ) > 0 ) {
 
-				const error = new Error( `${label} compilation failed: ${diagnostic.message || diagnostic.error || 'unknown DXC error'}` );
-				error.name = 'ShaderCompilationError'; error.diagnostic = diagnostic; throw error;
+				throw Object.assign( new Error( `${label} compilation failed: ${diagnostic.message || diagnostic.error || 'unknown DXC error'}` ),
+					{ name: 'ShaderCompilationError', stage, shaderHandle, diagnostic } );
 
 			}
 
@@ -40,7 +46,7 @@ export async function waitShaderDiagnostic( device, shader, label = 'shader' ) {
 
 	}
 
-	const error = new Error( `${label} compilation diagnostic timed out` ); error.name = 'ShaderCompilationError'; throw error;
+	throw Object.assign( new Error( `${label} compilation diagnostic timed out` ), { name: 'ShaderCompilationError', stage, shaderHandle } );
 
 }
 

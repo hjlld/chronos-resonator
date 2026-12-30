@@ -86,7 +86,28 @@ export function installAdapterBindings( device, context ) {
 			*/
 		getAdapterInfo() {
 
-			if ( context.raw ) return context.raw.getAdapterInfo();
+			if ( context.raw ) {
+
+				const info = context.raw.getAdapterInfo();
+				if ( info && typeof info === 'object' && info.features ) {
+
+					return {
+						...info,
+						features: {
+							...info.features,
+							dxr12: Number( info.dxrTier ) >= 12,
+							shaderExecutionReordering: Boolean( info.apiSupport?.rtExtensions?.ser ),
+							opacityMicroMaps: Boolean( info.apiSupport?.rtExtensions?.omm ),
+							asyncBvhBuild: Boolean( info.features.dxr && info.features.asyncCompute ),
+						},
+					};
+
+				}
+
+				return info;
+
+			}
+
 			return {
 				valid: false,
 				vendorId: 0,
@@ -99,6 +120,10 @@ export function installAdapterBindings( device, context ) {
 				deviceName: 'Standard Browser (Native GPU Unavailable)',
 				features: {
 					dxr: false,
+					dxr12: false,
+					shaderExecutionReordering: false,
+					opacityMicroMaps: false,
+					asyncBvhBuild: false,
 					dlss: false,
 					dlssRayReconstruction: false,
 					dlssFrameGen: false,

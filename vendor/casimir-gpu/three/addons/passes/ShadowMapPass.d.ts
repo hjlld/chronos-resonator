@@ -100,3 +100,6 @@ export class ShadowMapPass {
 	 */
 	dispose(): void;
 }
+
+/** Atomic SM 6.6 HLSL helper sampling the CSM `Texture2DArray` and params buffer published on `renderState.shadowMap`. */
+export const SHADOW_MAP_CSM_HLSL: string;

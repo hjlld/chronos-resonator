@@ -25,6 +25,28 @@ function materialTextures( material ) {
 
 }
 
+export function clearRendererTargets( renderer, color = true, depth = true, stencil = true ) {
+
+	if ( renderer._disposed || ! renderer.device?.createCommandEncoder ) return;
+	const colorTarget = renderer._activeRenderTarget?.texture?.gpuResource || renderer._frameTarget;
+	const depthTarget = renderer._activeRenderTarget?.depthTexture?.gpuResource || renderer._depthTarget;
+	if ( ! colorTarget && ! depthTarget ) return;
+	const c = typeof renderer.clearColor === 'number'
+		? [ ( ( renderer.clearColor >> 16 ) & 255 ) / 255, ( ( renderer.clearColor >> 8 ) & 255 ) / 255, ( renderer.clearColor & 255 ) / 255, renderer.clearAlpha ]
+		: [ renderer.clearColor?.r ?? 0, renderer.clearColor?.g ?? 0, renderer.clearColor?.b ?? 0, renderer.clearAlpha ];
+	const sub = renderer._activeRenderTarget
+		? { arrayLayer: renderer._activeCubeFace, mipLevel: renderer._activeMipmapLevel } : {};
+	const encoder = renderer.device.createCommandEncoder();
+	encoder.beginRenderPass( {
+		colors: colorTarget ? [ { texture: colorTarget, loadOp: color ? 'clear' : 'load', clear: c, ...sub } ] : [],
+		...( depthTarget ? { depth: { texture: depthTarget, loadOp: depth ? 'clear' : 'load', clear: renderer.depthClearValue, ...sub } } : {} ),
+		stencil: { loadOp: stencil ? 'clear' : 'load', clear: 0 },
+	} );
+	encoder.endRenderPass();
+	encoder.submit( false );
+
+}
+
 export function allocateRendererTargets( renderer ) {
 
 	if ( ! renderer.isNative || ! renderer._physicalSize ) return;
@@ -33,6 +55,7 @@ export function allocateRendererTargets( renderer ) {
 	const height = Math.max( 1, Math.round( displayHeight * renderer.renderScale ) );
 	renderer.renderWidth = width; renderer.renderHeight = height;
 	renderer._lastPresentedTarget = null;
+	if ( renderer.allocateTargets === false ) return;
 	for ( const resource of [ renderer._frameTarget, renderer._displayTarget, renderer._depthTarget,
 		renderer._mrtNormalRoughness, renderer._mrtAlbedoMetallic, renderer._mrtMotion ] ) {
 
@@ -63,9 +86,12 @@ export function allocateRendererTargets( renderer ) {
 
 }
 
-export async function prepareRenderer( renderer, scene ) {
+export async function prepareRenderer( renderer, scene, cameraOrOptions = null, options = {} ) {
 
 	if ( ! renderer.isNative ) return false;
+	const isCam = cameraOrOptions?.isCamera === true;
+	const camera = isCam ? cameraOrOptions : ( cameraOrOptions?.camera || null );
+	const opts = isCam ? ( options || {} ) : ( cameraOrOptions || options || {} );
 	await renderer.device.whenCanvasReady?.();
 	renderer._readyPromise ??= renderer.builtins.compile();
 	await renderer._readyPromise; renderer._ready = true;
@@ -75,7 +101,7 @@ export async function prepareRenderer( renderer, scene ) {
 		const textureStore = renderer.cache._textureResources;
 		await textureStore?.gpuMips?.prepare?.();
 		await textureStore?.gpuIbl?.prepare?.();
-		await renderer.nodeMaterials.ready( scene );
+		await renderer.nodeMaterials.ready( scene, camera, opts );
 		const textures = new Set();
 		for ( const material of renderer._materials( scene ) ) {
 
@@ -171,6 +197,18 @@ export async function prepareRenderer( renderer, scene ) {
 
 	await DLSS.whenReady( renderer.device, { renderer } );
 	return true;
+
+}
+
+export async function compileSceneMaterials( renderer, scene, camera = null, options = {} ) {
+
+	if ( renderer._disposed ) throw new Error( 'NativeRenderer is disposed' );
+	await renderer.nodeMaterials.ready( scene, camera, options );
+	for ( const material of renderer._materials( scene ) ) {
+
+		if ( material?.isHLSLMaterial ) await material.compile( renderer.device, renderer.cache );
+
+	}
 
 }
 

@@ -63,12 +63,12 @@ export function installBinaryCommandResourceMethods( BinaryCommandEncoder ) {
 		*/
 		updateBLAS( blas, desc = {} ) {
 
-			const geometryFlags = desc.geometryFlags ??
-		( desc.opaque === false ? 1 : 0 );
+			const baseFlags = ( desc.geometryFlags ?? ( desc.opaque === false ? 1 : 0 ) ) & 0x7fffffff;
+			const geometryFlags = ( desc.queue === 'compute' ? ( baseFlags | 0x80000000 ) : baseFlags ) >>> 0;
 			return this._push( OP.UPDATE_BLAS, this._begin( OP.UPDATE_BLAS )._u32( handle( blas ) )
 				._u32( handle( desc.vertexBuffer ) )._u32( count( desc.vertexCount ) )._u32( count( desc.vertexStride, 12 ) )
 				._u32( handle( desc.indexBuffer ) )._u32( count( desc.indexCount ) )._u32( count( desc.vertexByteOffset ) )
-				._u32( count( desc.indexByteOffset ) )._u32( count( geometryFlags ) ) );
+				._u32( count( desc.indexByteOffset ) )._u32( geometryFlags ) );
 
 		}
 
@@ -76,11 +76,13 @@ export function installBinaryCommandResourceMethods( BinaryCommandEncoder ) {
 		* Updates top-level instances from bottom-level acceleration structures.
 		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["updateTLAS"]>[0]} tlas - Top-level structure or handle.
 		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["updateTLAS"]>[1]} [instances] - Instance transforms and descriptors.
+		* @param {Parameters<import('@casimir-gpu/gpu').BinaryCommandEncoder["updateTLAS"]>[2]} [options] - Optional queue routing (`{ queue: 'direct' | 'compute' }`).
 		* @returns {this} This encoder.
 		*/
-		updateTLAS( tlas, instances = [] ) {
+		updateTLAS( tlas, instances = [], options = {} ) {
 
-			const payload = this._begin( OP.UPDATE_TLAS )._u32( handle( tlas ) )._u32( instances.length )._u32( 0 );
+			const queueToken = ( options?.queue === 'compute' ? 0x80000000 : 0 ) >>> 0;
+			const payload = this._begin( OP.UPDATE_TLAS )._u32( handle( tlas ) )._u32( instances.length )._u32( queueToken );
 			for ( const instance of instances ) {
 
 				payload._u32( handle( instance.blas ) )._u32( instance.instanceId ?? 0 )._u32( instance.mask ?? 0xFF )
@@ -150,7 +152,7 @@ export function installBinaryCommandResourceMethods( BinaryCommandEncoder ) {
 		*/
 		runRestirDiPass( desc = {} ) {
 
-			const p = this._begin( OP.RUN_RESTIR_DI )._u32( handle( desc.tlas ) )
+			this._begin( OP.RUN_RESTIR_DI )._u32( handle( desc.tlas ) )
 				._u32( handle( desc.lightsBuffer ) )._u32( handle( desc.colorOut ) )
 				._u32( count( desc.lightCount, 1 ) )._u32( ( desc.useCanvasDepth ? 1 : 0 ) | ( desc.resetHistory ? 2 : 0 ) |
 			( desc.splitCompare ? 4 : 0 ) )._floats( desc.invViewProj, 16 )._floats( desc.cameraPos || [ 0, 2, 6 ], 3 )
@@ -167,7 +169,7 @@ export function installBinaryCommandResourceMethods( BinaryCommandEncoder ) {
 		*/
 		runRestirGiPass( desc = {} ) {
 
-			const p = this._begin( OP.RUN_RESTIR_GI )._u32( handle( desc.tlas ) )._u32( handle( desc.colorOut ) )
+			this._begin( OP.RUN_RESTIR_GI )._u32( handle( desc.tlas ) )._u32( handle( desc.colorOut ) )
 				._u32( ( desc.useCanvasDepth ? 1 : 0 ) | ( desc.resetHistory ? 2 : 0 ) | ( desc.splitCompare ? 4 : 0 ) )._u32( 0 )
 				._floats( desc.invViewProj, 16 )._floats( desc.cameraPos || [ 0, 2, 6 ], 3 )._f32( desc.skyIntensity ?? 0.4 )
 				._floats( desc.sunDir || [ 0.35, 0.85, 0.35 ], 3 )._f32( desc.giStrength ?? 1.15 )

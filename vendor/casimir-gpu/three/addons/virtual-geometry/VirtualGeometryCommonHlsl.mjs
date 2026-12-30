@@ -17,7 +17,7 @@ cbuffer VgFrameUniforms : register(b0) {
 	float4x4 hzbViewProjRevZ;  // 48..63: MainPass = prevViewProjRevZ, PostPass = currViewProjRevZ
 };
 
-// 208-byte draw batch describing one VirtualGeometryMesh or InstancedVirtualGeometryMesh.
+// 224-byte draw batch describing one VirtualGeometryMesh or InstancedVirtualGeometryMesh.
 struct VgDrawBatch {
 	float4x4 worldMatrix;
 	float4x4 prevWorldMatrix;
@@ -35,9 +35,13 @@ struct VgDrawBatch {
 	uint materialBase;              // starting index in VgMaterialRecord[]
 	uint materialCount;             // material slot count for this batch
 	float maxWpoDisplacement;       // conservative WPO padding in local meters
+	uint instanceColorsSrv;         // 0 when unused, >0 for per-instance float3 RGB StructuredBuffer
+	uint padB0;
+	uint padB1;
+	uint padB2;
 };
 
-// 176-byte GPU-culled active instance with pre-composed current and previous world transforms.
+// 192-byte GPU-culled active instance with pre-composed current and previous world transforms.
 struct VgActiveInstance {
 	float4x4 model;
 	float4x4 prevModel;
@@ -50,6 +54,7 @@ struct VgActiveInstance {
 	uint materialCount;
 	float maxWpoDisplacement;
 	uint skinBonesSrvs;        // low16 = currBonesSrv, high16 = prevBonesSrv (0 = static)
+	float4 instanceColor;      // xyz = linear RGB tint (1,1,1 when unused), w = 1
 };
 
 struct VgGroupDesc {

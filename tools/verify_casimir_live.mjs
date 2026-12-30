@@ -251,6 +251,7 @@ async function installProbe() {
 	let requestId = 9000;
 	window.__chronosProbe = async ( targetOverride = null ) => {
 
+		await new Promise( ( resolve ) => requestAnimationFrame( resolve ) );
 		const target = targetOverride || engine.renderer._lastPresentedTarget ||
 			engine.renderer._frameTarget || engine.renderer._displayTarget ||
 			engine.renderer.getRecordTarget();
@@ -263,8 +264,22 @@ async function installProbe() {
 		if ( ! encoder.submit( true ) ) throw new Error( `Chronos output probe dispatch failed; ` +
 			`error=${JSON.stringify( device.getLastError?.() || null ) }; ` +
 			`history=${JSON.stringify( device.getErrorHistory?.( 0 ) || null )}` );
-		const bytes = await device._waitBufferReadbackAsync( id, dataBytes,
-			{ maxAttempts: 6000, intervalMs: 8 } );
+		let bytes;
+		const pumpTimer = setInterval( () => {
+
+			try { device.pumpFrame?.(); } catch {}
+
+		}, 32 );
+		try {
+
+			bytes = await device._waitBufferReadbackAsync( id, dataBytes,
+				{ maxAttempts: 6000, intervalMs: 8 } );
+
+		} finally {
+
+			clearInterval( pumpTimer );
+
+		}
 		const values = new Float32Array( bytes.buffer, bytes.byteOffset, samples * 4 );
 		const luma = new Float32Array( samples );
 		let sumR = 0, sumG = 0, sumB = 0, sumLuma = 0, centerSum = 0, centerCount = 0;
@@ -496,7 +511,7 @@ async function inspectIntegrity() {
 	return {
 		fastPatched: Boolean( renderer._chronosFastPatched ),
 		gbufPatched: Boolean( device._chronosGbufPatched ),
-		gbufferQueryVariant: renderer.gBufferPipeline?._lastQueryVariant || '',
+		gbufferQueryVariant: renderer.gBufferPipeline?._lastQueryVariant || renderer.gBuffer?.mode || null,
 		tier: engine.tier,
 		isNvidia,
 		dlssSupported: engine.capabilities.dlss === true,
@@ -661,9 +676,9 @@ async function runOpticalReadbacks() {
 	engine.toggleVolumetric( false ); await waitFrames( 10 ); const shaftsOff = await window.__chronosProbe();
 	engine.toggleVolumetric( true ); await waitFrames( 10 );
 	const volumetricUniforms = {
-		coreVec: Array.from( engine.volumetricPostPass.uniforms.coreVec ),
-		skyVec: Array.from( engine.volumetricPostPass.uniforms.skyVec ),
-		gradeVec: Array.from( engine.volumetricPostPass.uniforms.gradeVec ),
+		coreVec: Array.from( engine.volumetricPostPass.uniforms?.coreVec ?? engine.volumetricPostPass.coreVec ?? [] ),
+		skyVec: Array.from( engine.volumetricPostPass.uniforms?.skyVec ?? engine.volumetricPostPass.skyVec ?? [] ),
+		gradeVec: Array.from( engine.volumetricPostPass.uniforms?.gradeVec ?? engine.volumetricPostPass.gradeVec ?? [] ),
 	};
 	return { baseline, bloomOff, bloomOn, bloomProbe, preBloomProbe, toneProbe,
 		orderedPasses: engine.renderer.renderGraph._lastOrderedPasses.slice(),
@@ -771,7 +786,7 @@ try {
 	assert.equal( c1.volumetricType, 'ChronosGodRayPass' );
 	assert.ok( c1.gbufferQueryVariant === 'opaque' || c1.gbufferQueryVariant === 'mrt' || c1.gbufferQueryVariant === null );
 	assert.equal( c1.atmospherePassType, 'ChronosVolumetricAtmospherePass' );
-	assert.equal( c1.atmosphereParticleCount, 3072 );
+	assert.equal( c1.atmosphereParticleCount, 2560 );
 	const recorded = c1.recordedPasses;
 	assert.ok( recorded.indexOf( 'TransparentForwardPass' ) < recorded.indexOf( 'ChronosVolumetricAtmosphere' ) &&
 		recorded.indexOf( 'ChronosVolumetricAtmosphere' ) < recorded.indexOf( 'DLSSUpscaler' ) &&

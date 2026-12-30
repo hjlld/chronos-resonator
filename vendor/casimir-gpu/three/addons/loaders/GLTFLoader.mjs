@@ -46,10 +46,15 @@ export class GLTFLoader {
 
 	/**
 		* Creates a loader.
-		* @param {ConstructorParameters<typeof import('@casimir-gpu/three/addons/loaders/GLTFLoader').GLTFLoader>[0]} [options] - Device, KTX2 loader, base URL, and meshlet conversion settings.
+		* @param {ConstructorParameters<typeof import('@casimir-gpu/three/addons/loaders/GLTFLoader').GLTFLoader>[0]} [optionsOrManager] - Loader options or a Three.js LoadingManager.
+		* @param {ConstructorParameters<typeof import('@casimir-gpu/three/addons/loaders/GLTFLoader').GLTFLoader>[0]} [maybeOptions] - Optional loader options when the first argument is a LoadingManager.
 		*/
-	constructor( options = {} ) {
+	constructor( optionsOrManager = {}, maybeOptions = {} ) {
 
+		const isManager = optionsOrManager !== null && typeof optionsOrManager === 'object' &&
+			( optionsOrManager.isLoadingManager === true || typeof optionsOrManager.itemStart === 'function' );
+		this.manager = isManager ? optionsOrManager : ( optionsOrManager?.manager || null );
+		const options = isManager ? ( maybeOptions || {} ) : ( optionsOrManager || {} );
 		this.options = {
 			useMeshlets: options.useMeshlets === true,
 			meshletThreshold: Math.max( 0, Number( options.meshletThreshold ) || 0 ),

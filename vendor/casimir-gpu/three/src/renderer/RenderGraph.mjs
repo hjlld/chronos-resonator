@@ -225,13 +225,31 @@ export class RenderGraph {
 
 		}
 
-		const ready = [ ...byId.keys() ].filter( ( id ) => indegree.get( id ) === 0 ); const ordered = [];
+		const declOrder = new Map( [ ...byId.keys() ].map( ( id, index ) => [ id, index ] ) );
+		const ready = [ ...byId.keys() ].filter( ( id ) => indegree.get( id ) === 0 );
+		const ordered = [];
 		while ( ready.length ) {
 
-			const id = ready.shift(); ordered.push( byId.get( id ) );
+			let bestIdx = 0;
+			let bestOrder = declOrder.get( ready[ 0 ] );
+			for ( let i = 1; i < ready.length; i ++ ) {
+
+				const order = declOrder.get( ready[ i ] );
+				if ( order < bestOrder ) {
+
+					bestOrder = order;
+					bestIdx = i;
+
+				}
+
+			}
+
+			const id = ready.splice( bestIdx, 1 )[ 0 ];
+			ordered.push( byId.get( id ) );
 			for ( const consumer of edges.get( id ) ) {
 
-				indegree.set( consumer, indegree.get( consumer ) - 1 ); if ( indegree.get( consumer ) === 0 ) ready.push( consumer );
+				indegree.set( consumer, indegree.get( consumer ) - 1 );
+				if ( indegree.get( consumer ) === 0 ) ready.push( consumer );
 
 			}
 
@@ -466,8 +484,8 @@ export class RenderGraph {
 		const passes = this._passes.map( ( p ) => {
 
 			const recordedEntry = recorded.get( p.id );
-			const timing = findTiming( p, recordedEntry );
 			const executed = recorded.has( p.id );
+			const timing = executed ? findTiming( p, recordedEntry ) : null;
 			const inactive = ! p.enabled || p.pass?.enabled === false;
 			const skippedReason = inactive
 				? String( p.skippedReason ?? p.pass?.skippedReason ??

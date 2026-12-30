@@ -1,5 +1,5 @@
 import {
-	Float32BufferAttribute, Int16BufferAttribute, Int32BufferAttribute,
+	Float32BufferAttribute, Int8BufferAttribute, Int16BufferAttribute, Int32BufferAttribute,
 	Uint8BufferAttribute, Uint16BufferAttribute, Uint32BufferAttribute,
 } from '@casimir-gpu/three';
 
@@ -284,6 +284,7 @@ function attributeConstructor( array ) {
 	if ( array instanceof Uint16Array ) return Uint16BufferAttribute;
 	if ( array instanceof Int16Array ) return Int16BufferAttribute;
 	if ( array instanceof Int32Array ) return Int32BufferAttribute;
+	if ( array instanceof Int8Array ) return Int8BufferAttribute;
 	return Uint8BufferAttribute;
 
 }

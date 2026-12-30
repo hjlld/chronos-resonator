@@ -29,6 +29,7 @@ const CODECS = new Map( [
 	[ 'h264', 'h264' ], [ 'hevc', 'hevc' ],
 	[ 'hevc10', 'hevc-10bit' ], [ 'hevc-10bit', 'hevc-10bit' ],
 	[ 'hdr10', 'hevc-10bit' ],
+	[ 'av1', 'av1' ], [ 'av1-10', 'av1-10' ],
 ] );
 
 /**
@@ -219,6 +220,72 @@ function normalizeAudioUri( value, label ) {
 
 }
 
+function encodePcmWavDataUri( pcm, sampleRate ) {
+
+	let channels;
+	let rate = Number( sampleRate ) || 48000;
+	if ( pcm && typeof pcm.getChannelData === 'function' && Number( pcm.numberOfChannels ) > 0 ) {
+
+		rate = Number( pcm.sampleRate ) || rate;
+		channels = Array.from( { length: Math.min( 2, Math.trunc( pcm.numberOfChannels ) ) }, ( _, ch ) => pcm.getChannelData( ch ) );
+
+	} else if ( Array.isArray( pcm ) && pcm.length > 0 && pcm[ 0 ] instanceof Float32Array ) {
+
+		channels = pcm.slice( 0, 2 );
+
+	} else if ( pcm instanceof Float32Array ) {
+
+		channels = [ pcm ];
+
+	} else {
+
+		throw new TypeError( 'audio track pcm must be a Float32Array, Float32Array[], or AudioBuffer' );
+
+	}
+
+	const numChannels = channels.length;
+	const frameCount = channels[ 0 ].length;
+	const sr = Math.max( 8000, Math.min( 192000, Math.trunc( rate ) ) );
+	const dataBytes = frameCount * numChannels * 2;
+	const wav = new Uint8Array( 44 + dataBytes );
+	const dv = new DataView( wav.buffer );
+	const str = ( o, s ) => { for ( let i = 0; i < s.length; i ++ ) wav[ o + i ] = s.charCodeAt( i ); };
+	str( 0, 'RIFF' ); dv.setUint32( 4, 36 + dataBytes, true );
+	str( 8, 'WAVE' ); str( 12, 'fmt ' ); dv.setUint32( 16, 16, true );
+	dv.setUint16( 20, 1, true ); dv.setUint16( 22, numChannels, true );
+	dv.setUint32( 24, sr, true ); dv.setUint32( 28, sr * numChannels * 2, true );
+	dv.setUint16( 32, numChannels * 2, true ); dv.setUint16( 34, 16, true );
+	str( 36, 'data' ); dv.setUint32( 40, dataBytes, true );
+	let pos = 44;
+	for ( let i = 0; i < frameCount; i ++ ) {
+
+		for ( let c = 0; c < numChannels; c ++ ) {
+
+			const sample = Math.max( - 1, Math.min( 1, channels[ c ][ i ] || 0 ) );
+			dv.setInt16( pos, sample < 0 ? Math.round( sample * 32768 ) : Math.round( sample * 32767 ), true );
+			pos += 2;
+
+		}
+
+	}
+
+	let b64;
+	if ( typeof Buffer === 'function' ) {
+
+		b64 = Buffer.from( wav.buffer, wav.byteOffset, wav.byteLength ).toString( 'base64' );
+
+	} else {
+
+		let bin = '';
+		for ( let i = 0; i < wav.byteLength; i ++ ) bin += String.fromCharCode( wav[ i ] );
+		b64 = btoa( bin );
+
+	}
+
+	return `data:audio/wav;base64,${b64}`;
+
+}
+
 /**
 		* Normalizes recorder audio-track descriptions.
 		* @param {Parameters<typeof import('@casimir-gpu/three/addons/exporters/OfflineExportValidation').normalizeAudioTracks>[0]} [value] - Audio track inputs.
@@ -243,7 +310,9 @@ export function normalizeAudioTracks( value ) {
 
 		}
 
-		const assetUri = normalizeAudioUri( track.assetUri ?? track.uri, `audioTracks[${index}].uri` );
+		const assetUri = track.pcm !== undefined
+			? encodePcmWavDataUri( track.pcm, track.sampleRate )
+			: normalizeAudioUri( track.assetUri ?? track.uri, `audioTracks[${index}].uri` );
 		const startSec = Number( track.startSec ?? 0 );
 		const volume = Number( track.volume ?? 1 );
 		if ( ! Number.isFinite( startSec ) || startSec < 0 ) {

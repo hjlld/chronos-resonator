@@ -25,6 +25,16 @@ export interface OfflineAudioTrack {
 
   assetUri?: string;
   /**
+   * Optional in-memory PCM samples (`Float32Array`, channel array, or `AudioBuffer`-like) encoded as WAV.
+   */
+
+  pcm?: Float32Array | readonly Float32Array[] | { readonly numberOfChannels: number; readonly sampleRate: number; readonly length: number; getChannelData(channel: number): Float32Array };
+  /**
+   * Sample rate in Hz for in-memory `pcm` audio tracks (defaults to 48000).
+   */
+
+  sampleRate?: number;
+  /**
    * Start offset in seconds.
    */
 
@@ -102,7 +112,7 @@ export interface OfflineExportResult extends RecorderStats {
    * Selected state of `codec`.
    */
 
-  readonly codec: 'h264' | 'hevc' | 'hevc-10bit';
+  readonly codec: 'h264' | 'hevc' | 'hevc-10bit' | 'av1' | 'av1-10';
   /**
    * Total number of frames requested for the export or measurement.
    */
@@ -184,7 +194,22 @@ export interface OfflineExporterOptions {
    * Selected state of `codec`.
    */
 
-  codec?: 'h264' | 'hevc' | 'hevc-10bit' | 'hevc10';
+  codec?: 'h264' | 'hevc' | 'hevc-10bit' | 'hevc10' | 'hdr10' | 'av1' | 'av1-10';
+  /**
+   * Optional transfer function for 10-bit exports: `'sdr'` (default) or `'pq'` (HDR10 ST.2084 + BT.2020).
+   */
+
+  hdrTransfer?: 'sdr' | 'pq';
+  /**
+   * Optional custom frame-render callback decoupling recording from `NativeRenderer.render`.
+   */
+
+  renderFrame?: (step: { frameIndex: number; timeSec: number; dt: number; isWarmup: boolean }) => boolean | void;
+  /**
+   * Optional explicit GPU color texture or getter supplying the texture recorded each frame.
+   */
+
+  recordTarget?: { readonly handle: number } | (() => { readonly handle: number } | null);
   /**
    * Numeric setting or measurement for `bitrateMbps`.
    */
@@ -383,9 +408,9 @@ export class OfflineExporter {
    * @param {OfflineExporterOptions} options - Native tuning and limit overrides applied to the call.
    */
   constructor(
-    renderer: OfflineRecordTargetRenderer,
-    scene: Scene,
-    camera: Camera,
+    renderer: OfflineRecordTargetRenderer | null,
+    scene: Scene | null,
+    camera: Camera | null,
     options: OfflineExporterOptions,
   );
   /**
@@ -407,7 +432,7 @@ export class OfflineExporter {
    * Selected state of `codec`.
    */
 
-  readonly codec: 'h264' | 'hevc' | 'hevc-10bit';
+  readonly codec: 'h264' | 'hevc' | 'hevc-10bit' | 'av1' | 'av1-10';
   /**
    * Sanitized managed export filename.
    */
